@@ -25,8 +25,8 @@ import org.junit.jupiter.api.Test;
 
 /**
  * The split check (epic qits-2174, task qits-2215) against {@link FakeDeploymentDriver}'s labels and
- * attachments and {@link FakePublicEdgeProbe}: how the public edge's answer is classified, where the
- * probe is aimed, the cadence, and the door.
+ * attachments: the network findings, the cadence, and the door. It probes no public edge any more
+ * (qits-3262 T8), so a missing public edge is never a fault.
  */
 @QuarkusTest
 class PdSplitCheckTest {
@@ -41,7 +41,6 @@ class PdSplitCheckTest {
   @Inject SplitCheck check;
   @Inject EdgeRouteTables tables;
   @Inject FakeDeploymentDriver driver;
-  @Inject FakePublicEdgeProbe probe;
   @Inject FakeEdgeRouteClient edges;
   @Inject DeployService deployService;
 
@@ -52,7 +51,6 @@ class PdSplitCheckTest {
   void reset() throws Exception {
     deployService.awaitIdle();
     driver.reset();
-    probe.reset();
     edges.reset();
     check.forget();
     QuarkusTransaction.requiringNew().run(() -> PdEdgeRouteTable.deleteAll());
@@ -92,54 +90,15 @@ class PdSplitCheckTest {
   }
 
   @Test
-  void everyPrivateAppIsProbedOnTheApexWithItsOwnNameAndPath() {
+  void aCleanEstatePassesWithoutAnyPublicEdge() {
     aCleanEstate();
 
     SplitCheckDto result = check.run(T1).orElseThrow();
 
     assertTrue(result.ok(), result.toString());
     assertEquals(T1.toString(), result.checkedAt());
-    assertEquals(
-        List.of(
-            new FakePublicEdgeProbe.Probe(
-                "node." + DOMAIN, "sc-docs.qits." + DOMAIN, "/sc-docs/q/health/ready"),
-            new FakePublicEdgeProbe.Probe(
-                "node." + DOMAIN, "sc-stt.qits." + DOMAIN, "/sc-stt/q/health/ready")),
-        probe.probes(),
-        "the private table's apps only, never the public one");
-    assertEquals(
-        List.of(
-            new SplitCheckDto.PrivateApp("qits-sc-docs", "sc-docs", 404, null),
-            new SplitCheckDto.PrivateApp("qits-sc-stt", "sc-stt", 404, null)),
-        result.privateApps());
-  }
-
-  @Test
-  void fourHundredFourAndFourHundredTwentyOneAreRefusalsAndEverythingElseIsAnError() {
-    aCleanEstate();
-    probe.answer("sc-stt.qits." + DOMAIN, 421);
-    assertTrue(check.run(T1).orElseThrow().ok(), "421 is the public edge refusing a private name");
-
-    for (int served : List.of(200, 302, 401, 403, 502)) {
-      probe.answer("sc-stt.qits." + DOMAIN, served);
-      SplitCheckDto result = check.run(T1).orElseThrow();
-      assertFalse(result.ok(), served + " must fail the check");
-      assertEquals(served, app(result, "qits-sc-stt").status());
-      assertEquals(404, app(result, "qits-sc-docs").status(), "each app is recorded on its own");
-    }
-  }
-
-  @Test
-  void aProbeThatGetsNoAnswerFailsTheCheckAndSaysWhy() {
-    aCleanEstate();
-    probe.failWith("sc-docs.qits." + DOMAIN, "Connection refused");
-
-    SplitCheckDto result = check.run(T1).orElseThrow();
-
-    assertFalse(result.ok());
-    SplitCheckDto.PrivateApp docs = app(result, "qits-sc-docs");
-    assertNull(docs.status());
-    assertEquals("Connection refused", docs.error());
+    assertEquals(List.of(), result.privateApps(), "no private app is probed on a public edge");
+    assertEquals(List.of(), edges.pushesTo(EdgeRouteTables.PUBLIC));
   }
 
   @Test
@@ -165,11 +124,9 @@ class PdSplitCheckTest {
     SplitCheckDto first = check.run(T1).orElseThrow();
     driver.scriptLabelledServices(null);
     tables.rebuild(T1.plusSeconds(1));
-    probe.reset();
 
     assertTrue(check.run(T1.plusSeconds(1)).isEmpty());
     assertEquals(first, check.last().orElseThrow());
-    assertEquals(List.of(), probe.probes());
   }
 
   @Test
@@ -177,25 +134,24 @@ class PdSplitCheckTest {
     aCleanEstate();
 
     check.observe(T1);
-    assertEquals(2, probe.probes().size(), "the first pass checks");
+    assertEquals(T1.toString(), check.last().orElseThrow().checkedAt(), "the first pass checks");
     check.observe(T1.plus(every).minusSeconds(1));
-    assertEquals(2, probe.probes().size(), "inside the window: no check");
+    assertEquals(T1.toString(), check.last().orElseThrow().checkedAt(), "inside the window: no check");
     check.observe(T1.plus(every));
-    assertEquals(4, probe.probes().size(), "the window is over: a check");
+    assertEquals(
+        T1.plus(every).toString(), check.last().orElseThrow().checkedAt(), "the window is over");
   }
 
   @Test
   void aDeployOfEitherEdgeChecksAtOnceAndAnyOtherDeployDoesNot() {
     aCleanEstate();
     check.observe(T1);
-    probe.reset();
+    String first = check.last().orElseThrow().checkedAt();
 
     check.afterDeploy("qits-sc-web");
-    assertEquals(List.of(), probe.probes(), "not an edge");
+    assertEquals(first, check.last().orElseThrow().checkedAt(), "not an edge");
     check.afterDeploy(EdgeRouteTables.PRIVATE_EDGE_APPLICATION);
-    assertEquals(2, probe.probes().size());
-    check.afterDeploy(EdgeRouteTables.PUBLIC_EDGE_APPLICATION);
-    assertEquals(4, probe.probes().size());
+    assertTrue(check.last().orElseThrow().checkedAt().compareTo(first) > 0, "an edge deploy checks");
   }
 
   @Test
@@ -208,7 +164,7 @@ class PdSplitCheckTest {
 
     SplitCheckDto result = check.last().orElseThrow();
     assertTrue(result.ok(), result.toString());
-    assertEquals(List.of("qits-sc-obs"), result.privateApps().stream().map(SplitCheckDto.PrivateApp::application).toList());
+    assertEquals(List.of(), result.privateApps());
   }
 
   // --- the door ----------------------------------------------------------------------------------
@@ -228,7 +184,6 @@ class PdSplitCheckTest {
     aCleanEstate();
     driver.scriptAttachedNetworks("dev-qits-sc-web", Set.of("qits-net", "qits-private"));
     check.run(T1);
-    probe.reset();
 
     given()
         .header("Authorization", SuiteBearers.bearer("sc-agent", "qits:agent"))
@@ -242,11 +197,7 @@ class PdSplitCheckTest {
         .body("bridged[0].service", equalTo("dev-qits-sc-web"))
         .body("bridged[0].networks", equalTo(List.of("qits-net", "qits-private")))
         .body("misplaced[0].placement", equalTo("qits-net"))
-        .body("privateApps", hasSize(2))
-        .body("privateApps[0].application", equalTo("qits-sc-docs"))
-        .body("privateApps[0].host", equalTo("sc-docs"))
-        .body("privateApps[0].status", equalTo(404));
-    assertEquals(List.of(), probe.probes(), "a read runs no check");
+        .body("privateApps", hasSize(0));
   }
 
   @Test

@@ -87,6 +87,12 @@ public class EdgeRouteTables {
   /** The edges a table is pushed to, in push order; {@link #tableOf} names what each carries. */
   public static final List<String> TARGETS = List.of(PUBLIC, PRIVATE, OVERLAY);
 
+  /**
+   * The targets {@link EdgeRoutePusher} pushes and reads (qits-3262 T8): the private and overlay
+   * edges. The public edge is stripped of its route table and dialled no more.
+   */
+  public static final List<String> PUSH_TARGETS = List.of(PRIVATE, OVERLAY);
+
   /** The public edge's application, which is in no table. */
   public static final String PUBLIC_EDGE_APPLICATION = "qits-edge";
 

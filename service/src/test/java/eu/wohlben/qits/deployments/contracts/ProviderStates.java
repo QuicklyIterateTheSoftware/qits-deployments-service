@@ -12,7 +12,6 @@ import eu.wohlben.qits.deployments.deployments.control.EgressDeclarations;
 import eu.wohlben.qits.deployments.deployments.control.EgressGrantTables;
 import eu.wohlben.qits.deployments.deployments.control.FakeArtifactPurge;
 import eu.wohlben.qits.deployments.deployments.control.FakeDeploymentDriver;
-import eu.wohlben.qits.deployments.deployments.control.FakePublicEdgeProbe;
 import eu.wohlben.qits.deployments.deployments.control.FakeProjectDirectory;
 import eu.wohlben.qits.deployments.deployments.control.FakeSpecSource;
 import eu.wohlben.qits.deployments.deployments.control.ProjectEgressGrants;
@@ -347,7 +346,6 @@ public class ProviderStates {
   @Inject FakeProjectDirectory projectDirectory;
   @Inject ProjectEgressGrants projectGrants;
   @Inject SplitCheck splitCheck;
-  @Inject FakePublicEdgeProbe publicEdge;
 
   private final Map<String, Supplier<Setup>> states = new LinkedHashMap<>();
   private final List<String> removable = Collections.synchronizedList(new ArrayList<>());
@@ -608,7 +606,6 @@ public class ProviderStates {
   private Setup aSplitCheck(boolean bridged) {
     awaitIdle();
     driver.reset();
-    publicEdge.reset();
     splitCheck.forget();
     DeploymentDriver.LabelledService pub =
         placed(routed("contract-split-public", "public", "contract-split-pub", null), "qits-net");
