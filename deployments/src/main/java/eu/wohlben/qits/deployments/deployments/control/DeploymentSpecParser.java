@@ -643,7 +643,8 @@ public final class DeploymentSpecParser {
               "qits_shared_dot_claude",
               "qits_shared_m2",
               "qits_shared_pnpm",
-              "qits-edge-letsencrypt"));
+              "qits-edge-letsencrypt",
+              "qits-edge-private-wireguard"));
 
   /**
    * Shared volumes another application OWNS — its own {@code private:} volume, named in full — by
@@ -659,9 +660,13 @@ public final class DeploymentSpecParser {
    * from happening: each edge orders only while egress' alias resolves on its own network, and an
    * order is held under a lease file on the volume itself, so even an overlap orders once. A
    * read-write mount by any other application is refused, because none of it applies there.
+   *
+   * <p>{@code qits-edge-private-wireguard} is the private edge's WireGuard key and peer endpoints
+   * (its own {@code private:wireguard} volume). qits-gateway reads it once, read-only, to take the
+   * tunnel over with the same key (qits-3259), so every peer config stays valid.
    */
   private static final Map<String, String> OWNED_SHARED_VOLUMES =
-      Map.of("qits-edge-letsencrypt", "qits-edge");
+      Map.of("qits-edge-letsencrypt", "qits-edge", "qits-edge-private-wireguard", "qits-edge");
 
   /** The one option a mount may carry — {@link ServiceExtras.Mount}'s grammar, and no more. */
   private static final String READ_ONLY = "ro";

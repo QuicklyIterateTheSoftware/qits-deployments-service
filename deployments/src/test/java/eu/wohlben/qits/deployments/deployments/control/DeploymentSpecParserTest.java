@@ -1814,4 +1814,26 @@ class DeploymentSpecParserTest {
     assertFalse(parse("").access().dnsResolver());
     assertTrue(messageOf("dns_resolver: 1\n").contains("`dns_resolver` must be `true` or `false`"));
   }
+
+  // --- the gateway reads the edge's WireGuard key (qits-3259 T1.1) --------------------------------
+
+  @Test
+  void theGatewayMountsTheEdgesWireguardVolumeReadOnly() {
+    DeploymentSpec spec =
+        parse(
+            "application: qits-gateway\n"
+                + "volumes: private:state:/state, "
+                + "shared:qits-edge-private-wireguard:/import/edge-wireguard:ro\n");
+    VolumeSpec imported = spec.volumes().get(1);
+    assertEquals(VolumeSpec.Scope.SHARED, imported.scope());
+    assertEquals("qits-edge-private-wireguard", imported.name());
+    assertTrue(imported.readOnly());
+  }
+
+  @Test
+  void aReadWriteMountOfTheEdgesWireguardVolumeIsRefused() {
+    String message =
+        messageOf("volumes: shared:qits-edge-private-wireguard:/import/edge-wireguard\n");
+    assertTrue(message.contains("only read-only"), message);
+  }
 }
