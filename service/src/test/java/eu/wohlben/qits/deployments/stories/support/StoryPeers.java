@@ -87,6 +87,12 @@ public final class StoryPeers {
    */
   public static final String EGRESS_PATH = ".config/qits/egress.yml";
 
+  /**
+   * The public claim declaration (qits-3262): read beside the spec and the egress file at the same
+   * tag, the egress way, and answered 404 here — no story repository claims a public path.
+   */
+  public static final String PUBLIC_PATH = ".config/qits/public.yml";
+
   private static final String PORT_PROPERTY = "qits.test.story-peers.port";
 
   private static final String SOURCE_ID = "story-peers";
@@ -276,6 +282,19 @@ public final class StoryPeers {
   }
 
   /** The label an answered spec read renders as — what an assertion has to spell. */
+  public static String publicLabel(String repository, String version) {
+    return Labels.scrub(
+        "GET /git/"
+            + StoryTarget.PROJECT
+            + "/"
+            + repository
+            + "/blob/refs%2Ftags%2F"
+            + version
+            + "/"
+            + PUBLIC_PATH
+            + " -> 404");
+  }
+
   public static String specLabel(String repository, String version, int status) {
     return Labels.scrub(
         "GET /git/"
