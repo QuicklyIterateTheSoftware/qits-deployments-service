@@ -204,6 +204,9 @@ public class DeployService implements ReleaseAnnouncements {
   /** The release's {@code egress.yml}, read beside the spec (epic qits-2523). Never fails a deploy. */
   @Inject EgressDeclarations egress;
 
+  /** Ports one application took over from another (qits-3259 T1.3). */
+  @Inject PublishOwners publishOwners;
+
   @Inject ServiceCatalog catalog;
   @Inject EnvironmentService environments;
   @Inject ResourceProvisioning resourceProvisioning;
@@ -4276,6 +4279,18 @@ public class DeployService implements ReleaseAnnouncements {
       announceRetired(plan, cutover.finishedAt());
     }
     announceActive(plan, name, cutover.finishedAt());
+    // The ports it took over are its own from now on (qits-3259 T1.3).
+    if (plan.access().takesOverPublishesFrom() != null && plan.shape() != null) {
+      try {
+        publishOwners.record(
+            plan.environmentId(),
+            plan.applicationName(),
+            plan.access().takesOverPublishesFrom(),
+            plan.shape().publishes());
+      } catch (RuntimeException e) {
+        LOG.warnf(e, "Could not record the ports %s took over", plan.applicationName());
+      }
+    }
     // ...and then the predecessor itself, every step after the frames: see retireAfterCutover.
     retireAfterCutover(plan, rename, name);
     // ...and last the settings this image now ships as its own defaults — only here, past the
@@ -5128,8 +5143,9 @@ public class DeployService implements ReleaseAnnouncements {
         plan.volumes(),
         plan.stopGracePeriod(),
         // ...and the host-facing half the repository declared beside them. The driver unions it
-        // with deployment config's mounts, publishes and aliases while both sources are live.
-        plan.shape(),
+        // with deployment config's mounts, publishes and aliases while both sources are live. A
+        // port another application took over is left out (qits-3259 T1.3).
+        publishOwners.withoutTakenPorts(plan.environmentId(), plan.applicationName(), plan.shape()),
         // The declared predecessor, from which the driver derives the old wire address as an
         // alias; null for every spec without `renamed_from`, which renders exactly what it did.
         plan.renamedFrom(),

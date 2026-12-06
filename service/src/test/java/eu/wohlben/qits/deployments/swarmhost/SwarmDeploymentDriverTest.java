@@ -6558,4 +6558,80 @@ class SwarmDeploymentDriverTest {
     assertEquals(java.util.Optional.of(IMAGE + "@" + digest), driver.localDigest(IMAGE));
     assertEquals(0, cli.count("pull"), "no registry call");
   }
+
+  // --- takes_over_publishes_from (qits-3259 T1.3) -------------------------------------------------
+
+  private DeploymentDriver.ServiceSpec taker() {
+    DeploymentDriver.ServiceSpec base = spec();
+    return base.withShape(
+            new DeclaredShape(List.of(), List.of("47812:47812/udp"), List.of(), List.of(), List.of(), 1, null))
+        .withAccess(AccessShape.NONE.withTakesOverPublishesFrom("qits-edge-private"));
+  }
+
+  @Test
+  void aTakeOverFreesThePortBeforeTheTakerIsCreatedWithIt() {
+    SwarmDeploymentDriver driver = driver();
+    cli.script("--format {{.ID}} dev-qits-gateway", result(1, "no such service"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    cli.script("--format {{.ID}} dev-qits-edge-private", result(0, "edge123"));
+    cli.script(
+        SwarmDeploymentDriver.SPEC_PORTS_FORMAT + " dev-qits-edge-private",
+        result(0, "47812:47812/udp\n"));
+    cli.script("service.name=dev-qits-edge-private", result(0, "c1\n"), result(0, ""));
+
+    DeploymentDriver.ApplyResult applied = driver.apply(taker());
+
+    assertEquals(DeploymentDriver.ApplyOutcome.APPLIED, applied.outcome());
+    List<String> joined = cli.calls.stream().map(argv -> String.join(" ", argv)).toList();
+    int yielded = indexOf(joined, "service update --detach --publish-rm 47812:47812/udp");
+    int created = indexOf(joined, "service create");
+    assertTrue(yielded >= 0, joined.toString());
+    assertTrue(
+        joined.get(yielded).endsWith(
+            "--update-order start-first --stop-grace-period 2s dev-qits-edge-private"),
+        joined.get(yielded));
+    assertTrue(created > yielded, "the taker is created after the edge let go: " + joined);
+    assertEquals(2, cli.count("service.name=dev-qits-edge-private"), "waited for the old task");
+    assertTrue(cli.matching("service create").contains("published=47812,target=47812,protocol=udp,mode=host")
+        || String.join(" ", cli.matching("service create")).contains("47812"),
+        cli.matching("service create").toString());
+  }
+
+  @Test
+  void aTakeOverWithNoHolderIsAPlainCreate() {
+    SwarmDeploymentDriver driver = driver();
+    cli.script("--format {{.ID}} dev-qits-gateway", result(1, "no such service"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    cli.script("--format {{.ID}} dev-qits-edge-private", result(1, "no such service"));
+
+    driver.apply(taker());
+
+    assertEquals(0, cli.count("--publish-rm"), "a cold boot: nobody to take from");
+    assertEquals(1, cli.count("service create"));
+  }
+
+  @Test
+  void anExistingTakerGetsThePortByPublishAdd() {
+    SwarmDeploymentDriver driver = driver();
+    cli.script("--format {{.ID}} dev-qits-gateway", result(0, "gw123"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    cli.script("--format {{.ID}} dev-qits-edge-private", result(1, "no such service"));
+
+    driver.apply(taker());
+
+    List<String> update = cli.matching("service update");
+    assertEquals(
+        List.of("published=47812,target=47812,protocol=udp,mode=host"),
+        after(update, "--publish-add"),
+        update.toString());
+  }
+
+  private static int indexOf(List<String> calls, String contains) {
+    for (int i = 0; i < calls.size(); i++) {
+      if (calls.get(i).contains(contains)) {
+        return i;
+      }
+    }
+    return -1;
+  }
 }

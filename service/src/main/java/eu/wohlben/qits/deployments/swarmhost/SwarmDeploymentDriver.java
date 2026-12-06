@@ -1023,6 +1023,16 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
         return new ApplyResult(ApplyOutcome.REFUSED, twinStillStopping);
       }
     }
+    // `takes_over_publishes_from:` (qits-3259 T1.3): the image is already pulled (by digest when
+    // stop-first); the yielding application gives the ports up and its old task exits; only then
+    // does this service get them — created with them, or updated with --publish-add.
+    if (!self && spec.access().takesOverPublishesFrom() != null) {
+      List<ServiceExtras.Publish> wanted = shapeOf(spec, extrasOf(spec)).publishes();
+      takeOverPorts(spec, wanted);
+      if (updating) {
+        argv = withPublishAdditions(argv, missingPublishes(target, wanted), spec.publishMode());
+      }
+    }
     // Asked before the update, which restores the replica count: a service standing at 0 has no
     // slot for swarm's updater to roll, so its update writes no UpdateStatus (qits-2234).
     boolean stoodAtZero =
@@ -1079,6 +1089,137 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
           ApplyOutcome.HANDED_OFF, "the swarm manager arbitrates this service's own succession");
     }
     return new ApplyResult(ApplyOutcome.APPLIED, null);
+  }
+
+  /** A live service's published ports, one {@code <published>:<target>/<protocol>} per line. */
+  static final String SPEC_PORTS_FORMAT =
+      "{{range .Spec.EndpointSpec.Ports}}{{.PublishedPort}}:{{.TargetPort}}/{{.Protocol}}"
+          + "{{println}}{{end}}";
+
+  /** How long the yielding application's old task is waited for before this one goes ahead. */
+  static final Duration TAKEOVER_DEADLINE = Duration.ofMinutes(5);
+
+  /**
+   * Steps 2 and 3 of a take-over (qits-3259 T1.3): the yielding application's service is updated
+   * with {@code --publish-rm} for each port this spec publishes that it holds, {@code
+   * --update-order start-first --stop-grace-period 2s}; then its old task containers are waited
+   * for until they are gone, so the port is free. No yielding service, or one that holds none of
+   * the ports (a cold boot, a second deployment), is a plain deploy. A failure is a WARN: the new
+   * task then waits for the port, which swarm schedules by itself.
+   */
+  private void takeOverPorts(ServiceSpec spec, List<ServiceExtras.Publish> wanted) {
+    String from = spec.access().takesOverPublishesFrom();
+    String yielding = PdNetworks.alias(spec.environmentName(), from);
+    if (wanted.isEmpty() || !serviceExists(yielding)) {
+      LOG.infof("%s takes over from %s, which holds nothing: a plain deploy", spec.wireAlias(), yielding);
+      return;
+    }
+    Set<String> keys = new HashSet<>();
+    wanted.forEach(publish -> keys.add(publish.portKey()));
+    List<String> held = new ArrayList<>();
+    for (String port : livePorts(yielding)) {
+      if (keys.contains(portKeyOfLive(port))) {
+        held.add(port);
+      }
+    }
+    if (held.isEmpty()) {
+      LOG.infof("%s holds none of %s: nothing to take over", yielding, keys);
+      return;
+    }
+    List<String> before = lines(taskContainers(yielding));
+    List<String> argv = new ArrayList<>(List.of(runtime, "service", "update", "--detach"));
+    for (String port : held) {
+      argv.add("--publish-rm");
+      argv.add(port);
+    }
+    argv.addAll(
+        List.of("--update-order", "start-first", "--stop-grace-period", "2s", yielding));
+    LOG.infof("%s takes %s over from %s", spec.wireAlias(), held, yielding);
+    ContainerProcess.Result yielded = run(List.copyOf(argv), APPLY_TIMEOUT);
+    if (yielded.exitCode() != 0 || yielded.timedOut()) {
+      LOG.warnf("%s could not give up %s: %s", yielding, held, yielded.output());
+      return;
+    }
+    Instant started = clock.instant();
+    while (true) {
+      List<String> now = lines(taskContainers(yielding));
+      if (now.stream().noneMatch(before::contains)) {
+        LOG.infof("%s's old task is gone: %s is free", yielding, held);
+        return;
+      }
+      if (Duration.between(started, clock.instant()).compareTo(TAKEOVER_DEADLINE) >= 0) {
+        LOG.warnf(
+            "%s's old task still runs after %ss; %s goes ahead and waits for the port",
+            yielding, TAKEOVER_DEADLINE.toSeconds(), spec.wireAlias());
+        return;
+      }
+      try {
+        pause.pause(TWIN_DRAIN_WAIT);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        return;
+      }
+    }
+  }
+
+  private String taskContainers(String service) {
+    ContainerProcess.Result tasks =
+        run(
+            SwarmArgv.psQuiet(runtime, List.of(SwarmArgv.labelFilter(SWARM_SERVICE_LABEL, service))),
+            INSPECT_TIMEOUT);
+    return tasks.exitCode() == 0 ? safe(tasks.output()) : "";
+  }
+
+  private List<String> livePorts(String service) {
+    ContainerProcess.Result inspected =
+        run(SwarmArgv.serviceInspect(runtime, service, SPEC_PORTS_FORMAT), INSPECT_TIMEOUT);
+    return inspected.exitCode() == 0 ? lines(safe(inspected.output())) : List.of();
+  }
+
+  /** {@code <published>/<protocol>} of a {@link #SPEC_PORTS_FORMAT} line. */
+  static String portKeyOfLive(String line) {
+    String value = line.strip();
+    int colon = value.indexOf(':');
+    int slash = value.indexOf('/');
+    if (colon < 1 || slash < colon) {
+      return value;
+    }
+    return value.substring(0, colon) + value.substring(slash);
+  }
+
+  /** The publishes in {@code wanted} the live service does not have yet. */
+  private List<ServiceExtras.Publish> missingPublishes(
+      String service, List<ServiceExtras.Publish> wanted) {
+    Set<String> live = new HashSet<>();
+    livePorts(service).forEach(port -> live.add(portKeyOfLive(port)));
+    return wanted.stream().filter(publish -> !live.contains(publish.portKey())).toList();
+  }
+
+  /** {@code argv} with {@code --publish-add} per publish, right after {@code --detach}. */
+  static List<String> withPublishAdditions(
+      List<String> argv, List<ServiceExtras.Publish> publishes, PublishMode mode) {
+    if (publishes.isEmpty()) {
+      return argv;
+    }
+    List<String> flags = new ArrayList<>();
+    for (ServiceExtras.Publish publish : publishes) {
+      flags.add("--publish-add");
+      flags.add(
+          "published="
+              + publish.published()
+              + ",target="
+              + publish.target()
+              + ",protocol="
+              + (publish.protocol() == null ? "tcp" : publish.protocol())
+              + ",mode="
+              + mode.spelling());
+    }
+    int at = argv.indexOf("--detach");
+    int insert = at < 0 ? Math.min(3, argv.size()) : at + 1;
+    List<String> spliced = new ArrayList<>(argv.subList(0, insert));
+    spliced.addAll(flags);
+    spliced.addAll(argv.subList(insert, argv.size()));
+    return List.copyOf(spliced);
   }
 
   /**

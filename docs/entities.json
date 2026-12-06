@@ -789,6 +789,16 @@
       ]
     },
     {
+      "entity" : "eu.wohlben.qits.deployments.deployments.entity.PdPublishOwner",
+      "table" : "pd_publish_owner",
+      "marking" : "technical",
+      "reason" : "deployer bookkeeping: it only filters the publishes of later deployments",
+      "projectionOf" : null,
+      "knownGap" : null,
+      "dtos" : [ ],
+      "operations" : [ ]
+    },
+    {
       "entity" : "eu.wohlben.qits.deployments.deployments.entity.PdResource",
       "table" : "pd_resource",
       "marking" : "domain",

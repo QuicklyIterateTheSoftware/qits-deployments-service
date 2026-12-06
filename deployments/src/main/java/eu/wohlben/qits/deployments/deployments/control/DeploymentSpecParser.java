@@ -56,6 +56,7 @@ import java.util.regex.Pattern;
  * tls: wildcard                        # the service serves TLS on 443 with the platform certificate
  * public_name: true                    # default false; qits-dns writes the host as a public name
  * dns_resolver: true                   # default false; the service IS a resolver, never given --dns
+ * takes_over_publishes_from: qits-edge-private   # that application gives up the ports first
  * </pre>
  *
  * <p><b>{@code ingress}, {@code tls} and {@code public_name} are the direct-access keys</b>
@@ -502,6 +503,9 @@ public final class DeploymentSpecParser {
   /** The service is a resolver others are pointed at (qits-3256): it is never handed --dns. */
   private static final String DNS_RESOLVER = "dns_resolver";
 
+  /** The application whose published ports this one takes over (qits-3259). */
+  private static final String TAKES_OVER_PUBLISHES_FROM = "takes_over_publishes_from";
+
   /**
    * The capabilities {@code cap_add} may grant. Closed, and one word long on purpose: every entry
    * is a privilege a repository's own review hands its container, and {@code NET_ADMIN} is the one
@@ -736,6 +740,7 @@ public final class DeploymentSpecParser {
     boolean tlsWildcard = false;
     boolean publicName = false;
     boolean dnsResolver = false;
+    String takesOverPublishesFrom = null;
     int ingressLine = 0;
     Set<String> seen = new HashSet<>();
 
@@ -804,6 +809,13 @@ public final class DeploymentSpecParser {
         case TLS -> tlsWildcard = tls(value, source, lineNumber);
         case PUBLIC_NAME -> publicName = bool(key, value, source, lineNumber);
         case DNS_RESOLVER -> dnsResolver = bool(key, value, source, lineNumber);
+        case TAKES_OVER_PUBLISHES_FROM -> {
+          try {
+            takesOverPublishesFrom = PdIdentifiers.requireName(value, TAKES_OVER_PUBLISHES_FROM);
+          } catch (RuntimeException e) {
+            throw error(source, lineNumber, e.getMessage());
+          }
+        }
         default ->
             throw error(
                 source,
@@ -876,8 +888,10 @@ public final class DeploymentSpecParser {
                     + TLS
                     + ", "
                     + PUBLIC_NAME
+                    + ", "
+                    + DNS_RESOLVER
                     + " and "
-                    + DNS_RESOLVER);
+                    + TAKES_OVER_PUBLISHES_FROM);
       }
     }
 
@@ -892,6 +906,19 @@ public final class DeploymentSpecParser {
               + ": "
               + TLS_WILDCARD
               + "` — clients then reach the service itself, and it must serve TLS (qits-3260)");
+    }
+    if (takesOverPublishesFrom != null && publishes.isEmpty()) {
+      throw new SpecException(
+          source
+              + ": `"
+              + TAKES_OVER_PUBLISHES_FROM
+              + "` needs `"
+              + PUBLISHES
+              + "` — there is no port to take over (qits-3259)");
+    }
+    if (takesOverPublishesFrom != null && takesOverPublishesFrom.equals(application)) {
+      throw new SpecException(
+          source + ": `" + TAKES_OVER_PUBLISHES_FROM + "` names the application itself");
     }
     if (healthCmd != null && healthPath != null) {
       throw new SpecException(
@@ -1036,7 +1063,7 @@ public final class DeploymentSpecParser {
         variants,
         imageDefaults,
         new DeploymentDriver.InheritedSettings(null, inheritSettings),
-        new AccessShape(ingress, tlsWildcard, publicName, dnsResolver, null));
+        new AccessShape(ingress, tlsWildcard, publicName, dnsResolver, takesOverPublishesFrom));
   }
 
   /**

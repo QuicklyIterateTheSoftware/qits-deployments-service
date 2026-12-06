@@ -1863,4 +1863,32 @@ class DeploymentSpecParserTest {
         SOURCE);
     parse("application: qits-mirror\nvolumes: shared:qits-edge-letsencrypt:/c:ro\n");
   }
+
+  @Test
+  void takesOverPublishesFromNamesAnApplicationAndNeedsPorts() {
+    assertEquals(
+        "qits-edge-private",
+        parse("publishes: 47812:47812/udp\ntakes_over_publishes_from: qits-edge-private\n")
+            .access()
+            .takesOverPublishesFrom());
+    assertTrue(
+        messageOf("takes_over_publishes_from: qits-edge-private\n").contains("needs `publishes`"));
+    assertTrue(
+        messageOf(
+                "application: qits-gateway\npublishes: 1:1/udp\n"
+                    + "takes_over_publishes_from: qits-gateway\n")
+            .contains("names the application itself"));
+    assertTrue(messageOf("publishes: 1:1\ntakes_over_publishes_from: Bad_Name\n").contains("line 2"));
+  }
+
+  @Test
+  void theQitsPublicFileParses() {
+    // qits-3262's own deployments.yml shape: private, an ingress-mode publish, a public name.
+    DeploymentSpec spec =
+        parse(
+            "application: qits-public\nexposure: private\nhost: public\nroutes: /public\n"
+                + "public_name: true\npublishes: 9444:8443\npublish_mode: ingress\n");
+    assertTrue(spec.access().publicName());
+    assertEquals(DeploymentDriver.PublishMode.INGRESS, spec.publishMode());
+  }
 }
