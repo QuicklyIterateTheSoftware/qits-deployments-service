@@ -1168,7 +1168,7 @@ public class ResourceProvisioning {
    * 32 lowercase hex characters from {@link SecureRandom}. The charset is the point: it survives an
    * argv, a JDBC url and a SQL string literal without one escaping rule between them.
    */
-  private static String freshPassword() {
+  static String freshPassword() {
     // Created per call, not held in a static: a build-time SecureRandom lands in the native
     // image heap with a cached seed, and GraalVM refuses to build the image over it.
     // Provisioning is rare; the construction cost is nothing.

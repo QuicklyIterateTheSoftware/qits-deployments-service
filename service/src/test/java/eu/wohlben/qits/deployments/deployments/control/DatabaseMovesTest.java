@@ -1724,4 +1724,160 @@ class DatabaseMovesTest {
     assertEquals("private", claimOf("qits-stbig", "st-d", "db").server);
     assertEquals(List.of(), containers.createdVolumes());
   }
+
+  // --- adoption (qits-3244) ---------------------------------------------------------------------
+
+  /**
+   * {@code check} answering "exists" for {@code database} on the servers named by network ({@code
+   * qits-net} public, {@code qits-private} private), and the defaults for every other check.
+   */
+  private void existsOn(String database, String... networks) {
+    Set<String> on = Set.of(networks);
+    containers.script(
+        "check",
+        shot -> {
+          if (shot.script().contains(DatabaseScripts.ROLE_MARKER)) {
+            return FakeDatabaseContainers.noRole();
+          }
+          if (shot.script().contains(DatabaseScripts.DESCRIBE_MARKER)) {
+            return FakeDatabaseContainers.absent(shot.script());
+          }
+          boolean exists = shot.script().contains("'" + database + "'") && on.contains(shot.network());
+          return new DatabaseContainers.Outcome(0, DatabaseScripts.EXISTS_MARKER + (exists ? "t" : "f") + "\n", false);
+        });
+  }
+
+  private Optional<PdResource> findClaim(String application, String env, String name) {
+    return QuarkusTransaction.requiringNew().call(() -> resources.findOne(application, env, name));
+  }
+
+  @Test
+  void anUnclaimedPublicDatabaseOfAPrivateSeedAppIsAdoptedAndMovedRatherThanCreatedEmpty() {
+    // The reproduction: a node provisioned before qits-3210 keeps qits_adseed on the public server,
+    // the seed twin runs on it, and no claim exists. The first private deploy must move the data.
+    serversRunningIn("ad-a");
+    existsOn("qits_adseed", "qits-net");
+    driver.scriptLiveEnvironment(
+        "qits_ad-a-qits-adseed",
+        List.of(
+            "QITS_RESOURCE_DB_URL=jdbc:postgresql://ad-a-qits-oci-postgresql:5432/qits_adseed",
+            "QITS_RESOURCE_DB_USERNAME=qits_adseed",
+            "QITS_RESOURCE_DB_PASSWORD=the-seed-password"));
+
+    List<ResourceProvisioning.Resolved> effective =
+        moves.beforeProvisioning(
+            "qits-adseed", "ad-a", null, DeploymentDriver.Exposure.PRIVATE, one("db", "qits_adseed"));
+
+    PdResource claim = claimOf("qits-adseed", "ad-a", "db");
+    assertEquals("private", claim.server, "adopted on the public server, then moved");
+    assertEquals("qits_adseed", claim.databaseName);
+    assertEquals("the-seed-password", claim.password, "the role's real password, from the twin");
+    assertEquals("qits_adseed", effective.get(0).database());
+    PdDatabaseMove move = movesOf("qits-adseed").get(0);
+    assertEquals(PdDatabaseMoveState.SWITCHED, move.state);
+    assertEquals("public", move.sourceServer);
+    assertEquals("private", move.targetServer);
+    assertEquals("the-seed-password", containers.shots("ingest").get(0).secrets().get(DatabaseScripts.ROLE_PASSWORD));
+    assertTrue(containers.shots("provision").isEmpty(), "a known password rotates nothing");
+    // The first check asked the PUBLIC server whether the database was there.
+    DatabaseContainers.OneShot asked = containers.shots("check").get(0);
+    assertEquals("qits-net", asked.network());
+    assertTrue(asked.script().contains("qits_adseed"), asked.script());
+  }
+
+  @Test
+  void withoutALivePasswordTheAdoptedRoleIsRotatedToTheRecordedOne() {
+    serversRunningIn("ad-b");
+    existsOn("qits_adrot", "qits-net");
+
+    moves.beforeProvisioning(
+        "qits-adrot", "ad-b", null, DeploymentDriver.Exposure.PRIVATE, one("db", "qits_adrot"));
+
+    PdResource claim = claimOf("qits-adrot", "ad-b", "db");
+    assertEquals("private", claim.server);
+    List<DatabaseContainers.OneShot> provisions = containers.shots("provision");
+    assertEquals(1, provisions.size(), containers.shots().toString());
+    DatabaseContainers.OneShot rotate = provisions.get(0);
+    assertEquals("qits-net", rotate.network(), "on the server the database lives on");
+    assertEquals(claim.password, rotate.secrets().get(DatabaseScripts.ROLE_PASSWORD));
+    assertTrue(rotate.script().contains("ALTER ROLE qits_adrot WITH LOGIN PASSWORD"), rotate.script());
+    assertFalse(rotate.script().contains(claim.password));
+  }
+
+  @Test
+  void aDatabaseAnotherClaimOwnsIsNeverAdopted() {
+    serversRunningIn("ad-c");
+    existsOn("qits_adowned", "qits-net");
+    claim("qits-adother", "ad-c", "db", "qits_adowned", "public");
+
+    moves.beforeProvisioning(
+        "qits-adowned", "ad-c", null, DeploymentDriver.Exposure.PRIVATE, one("db", "qits_adowned"));
+
+    assertEquals(List.of(), containers.shots(), "nothing was even asked");
+    assertTrue(findClaim("qits-adowned", "ad-c", "db").isEmpty());
+    assertEquals(List.of(), movesOf("qits-adowned"));
+  }
+
+  @Test
+  void anOtherServerThatCannotAnswerRefusesTheDeploymentBeforeAnythingStops() {
+    serversRunningIn("ad-d");
+    containers.script("check", shot -> new DatabaseContainers.Outcome(2, "connection refused", false));
+    driver.scriptDeclaredReplicas("qits_ad-d-qits-adgone", 1);
+
+    ResourceException refused =
+        assertThrows(
+            ResourceException.class,
+            () ->
+                moves.beforeProvisioning(
+                    "qits-adgone", "ad-d", null, DeploymentDriver.Exposure.PRIVATE, one("db", "qits_adgone")));
+
+    assertTrue(refused.getMessage().contains("could not ask the public postgres in ad-d"), refused.getMessage());
+    assertTrue(refused.getMessage().contains("connection refused"), refused.getMessage());
+    assertTrue(findClaim("qits-adgone", "ad-d", "db").isEmpty());
+    assertTrue(driver.calls().stream().noneMatch(call -> call.startsWith("scale:")));
+  }
+
+  @Test
+  void nothingIsAdoptedWhenEitherServerIsNotDeployedOrTheDatabaseIsAbsent() {
+    // Only the public server runs: the rule's private server is missing, so no move could run.
+    driver.scriptRunningImage("ad-e-qits-oci-postgresql", PUBLIC_IMAGE);
+    existsOn("qits_adnone", "qits-net");
+    moves.beforeProvisioning(
+        "qits-adnone", "ad-e", null, DeploymentDriver.Exposure.PRIVATE, one("db", "qits_adnone"));
+    assertEquals(List.of(), containers.shots());
+    assertTrue(findClaim("qits-adnone", "ad-e", "db").isEmpty());
+
+    // A public app with no private server: nothing to adopt from.
+    moves.beforeProvisioning(
+        "qits-adnone", "ad-e", null, DeploymentDriver.Exposure.PUBLIC, one("db", "qits_adnone"));
+    assertEquals(List.of(), containers.shots());
+
+    // Both running and the database absent on the other server: one check, nothing recorded.
+    serversRunningIn("ad-e");
+    existsOn("qits_adnone");
+    moves.beforeProvisioning(
+        "qits-adnone", "ad-e", null, DeploymentDriver.Exposure.PRIVATE, one("db", "qits_adnone"));
+    assertEquals(1, containers.shots("check").size());
+    assertTrue(findClaim("qits-adnone", "ad-e", "db").isEmpty());
+  }
+
+  @Test
+  void aRefusedAdoptionMoveRecordsNoClaim() {
+    // The database is on both servers with no claim: the move's own refusal stops it, and the
+    // registry is left exactly as it was.
+    serversRunningIn("ad-f");
+    existsOn("qits_adboth", "qits-net", "qits-private");
+
+    ResourceException refused =
+        assertThrows(
+            ResourceException.class,
+            () ->
+                moves.beforeProvisioning(
+                    "qits-adboth", "ad-f", null, DeploymentDriver.Exposure.PRIVATE, one("db", "qits_adboth")));
+
+    assertTrue(refused.getMessage().contains("already exists there"), refused.getMessage());
+    assertTrue(findClaim("qits-adboth", "ad-f", "db").isEmpty());
+    assertTrue(containers.shots("provision").isEmpty());
+    assertTrue(driver.calls().stream().noneMatch(call -> call.startsWith("scale:")));
+  }
 }

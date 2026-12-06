@@ -62,7 +62,9 @@ import org.jboss.logging.Logger;
  * CLAIM is the application's own claim for that resource name, or — on a {@code renamed_from} deploy
  * with no claim of its own — the predecessor's claim for the same name. The TARGET is the rule's
  * server ({@link DatabaseServer#forExposure}) and the database {@code resolve()} answers. No claim:
- * provisioning as before. The same (server, database): as before, no move. Anything else: a move.
+ * provisioning as before — unless the database exists, unclaimed, on the OTHER server (an older boot
+ * left it there), which is adopted where it lives and moved like any claim (qits-3244, {@link
+ * #adoptable}). The same (server, database): as before, no move. Anything else: a move.
  *
  * <p><b>How — the five steps, each recorded durably in {@code pd_database_move}.</b>
  *
@@ -165,6 +167,7 @@ public class DatabaseMoves {
   @Inject ResourceProvisioning provisioning;
   @Inject DatabaseContainers containers;
   @Inject PostgresAdmin admin;
+  @Inject ContainerResourceProvisioner containerProvisioner;
   @Inject DeploymentDriver driver;
   @Inject SpecSource specs;
   @Inject EnvironmentService environments;
@@ -388,6 +391,7 @@ public class DatabaseMoves {
     DatabaseServer rule = DatabaseServer.forExposure(exposure);
 
     List<Planned> planned = new ArrayList<>();
+    List<Adoption> adoptions = new ArrayList<>();
     List<ResourceProvisioning.Resolved> effective = new ArrayList<>();
     for (ResourceProvisioning.Resolved resource : declared) {
       effective.add(resource);
@@ -403,7 +407,19 @@ public class DatabaseMoves {
         if (heldRow != null) {
           refuse(heldRow, "there is no claim of `" + name + "` left to move");
         }
-        continue;
+        // An unclaimed database an older boot left on the other server (qits-3244): adopted where
+        // it lives, so the move below takes the data to the rule's server instead of provisioning
+        // an empty one there. Not for a start on its claims, nor for the deployer's own databases,
+        // which BootResourceRegistration records.
+        Optional<Adoption> found =
+            staying || BootResourceRegistration.APPLICATION.equals(applicationName)
+                ? Optional.empty()
+                : adoptable(applicationName, environmentName, name, database, rule);
+        if (found.isEmpty()) {
+          continue;
+        }
+        adoptions.add(found.get());
+        claim = Optional.of(found.get().claim());
       }
       DatabaseServer targetServer =
           heldRow != null ? DatabaseServer.parse(heldRow.targetServer) : rule;
@@ -490,7 +506,200 @@ public class DatabaseMoves {
         throw new ResourceException(refusal);
       }
     }
+    // Only now, with every refusal passed, are the adopted claims recorded (qits-3244): a refused
+    // move leaves the registry as it found it, and the next deployment asks again.
+    for (Adoption adoption : adoptions) {
+      recordAdoption(adoption);
+    }
     return new Pending(List.copyOf(effective), List.copyOf(planned));
+  }
+
+  // --- adoption (qits-3244) ---------------------------------------------------------------------
+
+  /**
+   * An unclaimed database found on the server the rule does not pick, taken as this resource's
+   * claim. {@code rotate} is true when no live service told the role's password, so {@link
+   * #recordAdoption} sets the role to the claim's fresh one before recording it.
+   */
+  record Adoption(String resourceName, String environmentName, Claimed claim, boolean rotate) {}
+
+  /** The seed stack's prefix on a service name — {@code SwarmDeploymentDriver.SEED_STACK_PREFIX}. */
+  static final String SEED_STACK_PREFIX = "qits_";
+
+  /**
+   * Whether a deployment with no claim for {@code name} should adopt a database already on the
+   * OTHER server than {@code rule} (qits-3244) — a node provisioned before qits-3210 keeps private
+   * seed applications' databases on the public server with no claim, and without one the deployment
+   * would provision an empty database on the private server and start green on it.
+   *
+   * <p>Adopts only a database nobody claims: any postgres claim of the same name in this tier (or a
+   * tier-less row), on either server and for any application, means nothing is adopted and
+   * provisioning answers as it always did. Asks only when a move could run — both servers deployed
+   * — and asks one thing, whether the database exists there. A server that is deployed and does not
+   * answer refuses the deployment before anything stops: carrying on would be the silent empty
+   * database this exists to prevent.
+   */
+  private Optional<Adoption> adoptable(
+      String applicationName, String environmentName, String name, String database, DatabaseServer rule) {
+    DatabaseServer other = rule == DatabaseServer.PUBLIC ? DatabaseServer.PRIVATE : DatabaseServer.PUBLIC;
+    boolean claimed =
+        QuarkusTransaction.requiringNew()
+            .call(
+                () ->
+                    resources.listByDatabase(database).stream()
+                        .filter(row -> ResourceProvisioning.RESOURCE_TYPE.equals(row.resourceType))
+                        .anyMatch(
+                            row -> row.environmentName == null || row.environmentName.equals(environmentName)));
+    if (claimed
+        || !admin.deployed(rule, environmentName)
+        || !admin.deployed(other, environmentName)) {
+      return Optional.empty();
+    }
+    String refusal =
+        "could not ask the "
+            + other.wire()
+            + " postgres in "
+            + environmentName
+            + " whether an unclaimed `"
+            + database
+            + "` from an earlier boot is there, so nothing was provisioned — a new database on the "
+            + rule.wire()
+            + " server would leave that data behind; deploy again once it answers";
+    DatabaseContainers.Outcome asked;
+    try {
+      asked =
+          containers.run(
+              admin.shot(
+                  "check",
+                  other,
+                  environmentName,
+                  admin.image(other, environmentName),
+                  null,
+                  Map.of(),
+                  DatabaseScripts.exists(database)),
+              ContainerResourceProvisioner.TIMEOUT);
+    } catch (RuntimeException unreachable) {
+      throw new ResourceException(refusal + ": " + unreachable.getMessage());
+    }
+    Boolean exists = asked.ok() ? DatabaseScripts.existsAnswer(asked.output()) : null;
+    if (exists == null) {
+      throw new ResourceException(refusal + ": " + tail(asked.output()));
+    }
+    if (!exists) {
+      return Optional.empty();
+    }
+    Optional<String> live = livePassword(applicationName, environmentName, name, database, other);
+    Claimed adopted =
+        new Claimed(
+            Ids.newId().toString(),
+            applicationName,
+            database,
+            other,
+            live.orElseGet(ResourceProvisioning::freshPassword));
+    LOG.infof(
+        "%s (%s) has no claim of `%s`, and %s exists unclaimed — adopting it there and moving it to"
+            + " the %s server rather than provisioning an empty one (%s)",
+        applicationName,
+        environmentName,
+        name,
+        where(other, database),
+        rule.wire(),
+        live.isPresent() ? "with the password its running service holds" : "with a fresh password");
+    return Optional.of(new Adoption(name, environmentName, adopted, live.isEmpty()));
+  }
+
+  /**
+   * The password the running service — the wire alias, or the seed stack's twin of it — holds for
+   * this resource, when its {@code _URL} names exactly {@code database} on {@code server} and its
+   * {@code _USERNAME} is the database (the role convention). That is the role's real password, the
+   * one {@code BootResourceRegistration} records for the deployer for the same reason: with it, an
+   * abort or a rollback that starts the old service again still finds a role it can log in to.
+   */
+  private Optional<String> livePassword(
+      String applicationName, String environmentName, String name, String database, DatabaseServer server) {
+    String alias = PdNetworks.alias(environmentName, applicationName);
+    String url = BootResourceRegistration.variable(name, "URL");
+    String username = BootResourceRegistration.variable(name, "USERNAME");
+    String password = BootResourceRegistration.variable(name, "PASSWORD");
+    for (String service : List.of(alias, SEED_STACK_PREFIX + alias)) {
+      Optional<List<String>> environment;
+      try {
+        environment = driver.liveEnvironment(service);
+      } catch (RuntimeException e) {
+        LOG.debugf(e, "Could not read the environment of %s", service);
+        continue;
+      }
+      if (environment == null || environment.isEmpty()) {
+        continue;
+      }
+      Map<String, String> values = new LinkedHashMap<>();
+      for (String entry : environment.get()) {
+        int equals = entry.indexOf('=');
+        if (equals > 0) {
+          values.put(entry.substring(0, equals), entry.substring(equals + 1));
+        }
+      }
+      String held = values.get(password);
+      if (held != null
+          && !held.isBlank()
+          && values.get(url) != null
+          && SelfMove.hostAndDatabase(values.get(url)).equals(server.host(environmentName) + "/" + database)
+          && database.equals(values.get(username))) {
+        return Optional.of(held);
+      }
+    }
+    return Optional.empty();
+  }
+
+  /**
+   * Record an adopted claim where its database lives — after the role was set to the claim's
+   * password, when no live service told it (the provisioning seam's reconcile arm, on that server).
+   */
+  private void recordAdoption(Adoption adoption) {
+    Claimed claim = adoption.claim();
+    if (adoption.rotate()) {
+      ResourceProvisioner.Result rotated =
+          containerProvisioner.ensureOn(
+              claim.server(),
+              new ResourceProvisioner.Request(
+                  claim.server().host(adoption.environmentName()),
+                  ResourceProvisioning.POSTGRES_PORT,
+                  admin.adminUsername(),
+                  admin.requireAdminPassword(),
+                  claim.database(),
+                  claim.database(),
+                  null,
+                  claim.password()));
+      if (!rotated.ok()) {
+        throw new ResourceException(
+            "could not adopt "
+                + where(claim.server(), claim.database())
+                + " — setting its role's password failed, so nothing was recorded or moved: "
+                + rotated.detail());
+      }
+    }
+    QuarkusTransaction.requiringNew()
+        .run(
+            () -> {
+              PdResource row = new PdResource();
+              row.id = claim.id();
+              row.applicationName = claim.applicationName();
+              row.environmentName = adoption.environmentName();
+              row.resourceName = adoption.resourceName();
+              row.resourceType = ResourceProvisioning.RESOURCE_TYPE;
+              row.databaseName = claim.database();
+              row.roleName = claim.database();
+              row.server = claim.server().wire();
+              row.password = claim.password();
+              row.createdAt = Instant.now();
+              resources.persist(row);
+            });
+    LOG.infof(
+        "Adopted %s as `%s` of %s (%s)",
+        where(claim.server(), claim.database()),
+        adoption.resourceName(),
+        claim.applicationName(),
+        adoption.environmentName());
   }
 
   /**
