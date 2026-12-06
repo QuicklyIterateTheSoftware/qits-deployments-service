@@ -23,7 +23,9 @@ import org.jboss.logging.Logger;
  *
  * <p>Two references are the same repository when their storage ids match, or when their project and
  * name match (a git host may re-key its storage). They differ only when one of those pairs is known
- * on both sides and neither matches; a row that knows too little binds nothing.
+ * on both sides and neither matches; a row that knows too little binds nothing. Only rows written
+ * from V30 on, which carry the repository's name, bind at all ({@code
+ * PdDeploymentRequestRepository#latestWithRepositoryOf}).
  */
 @ApplicationScoped
 public class ApplicationBindings {

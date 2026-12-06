@@ -335,6 +335,46 @@ public class PdSwarmDeployFlowTest {
   }
 
   @Test
+  public void rowsWrittenBeforeTheRepositoryNameBindNothing() {
+    // qits-3259 review: a row from before V30 has no repo_name, and its repo_id may be the
+    // repository NAME pre-identity releases stored. Such a row must not refuse the next release.
+    String environmentId = createEnvironment("swarm-legacy");
+    for (String repo : List.of("legacy-a", "legacy-b", "legacy-c")) {
+      specs.script(
+          repo, DeploymentSpecParser.parse("application: swarm-legacy-app\n", "deployments.yml of " + repo));
+    }
+    postRelease("run-legacy-a", "repo-legacy-a", "qits", "legacy-a");
+    awaitSettled(environmentId, 1);
+    QuarkusTransaction.requiringNew()
+        .run(
+            () ->
+                eu.wohlben.qits.deployments.deployments.entity.PdDeploymentRequest.update(
+                    "repoName = null, repoId = ?1 where applicationName = ?2",
+                    "qits-legacy-name",
+                    "swarm-legacy-app"));
+
+    postRelease("run-legacy-b", "repo-legacy-b", "qits", "legacy-b");
+    List<Map<String, Object>> rows = awaitSettled(environmentId, 2);
+    assertTrue(
+        rows.stream()
+            .anyMatch(row -> "run-legacy-b".equals(row.get("runId")) && "ACTIVE".equals(row.get("status"))),
+        "a legacy row refuses nothing: " + rows);
+
+    // ...and the release after this version binds the application.
+    postRelease("run-legacy-c", "repo-legacy-c", "qits", "legacy-c");
+    List<Map<String, Object>> after = awaitSettled(environmentId, 3);
+    Map<String, Object> refused =
+        after.stream()
+            .filter(row -> "run-legacy-c".equals(row.get("runId")))
+            .findFirst()
+            .orElseThrow(() -> new AssertionError(after.toString()));
+    assertEquals("FAILED", refused.get("status"), refused.toString());
+    assertTrue(
+        String.valueOf(refused.get("detail")).contains("belongs to the repository qits/legacy-b"),
+        refused.toString());
+  }
+
+  @Test
   public void anApplicationIsBoundToTheRepositoryThatReleasedItFirst() {
     String environmentId = createEnvironment("swarm-bound");
     specs.script(

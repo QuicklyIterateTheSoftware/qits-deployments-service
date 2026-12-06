@@ -27,22 +27,19 @@ public class PdDeploymentRequestRepository
   }
 
   /**
-   * The project the application was last released from (qits-2907): the {@code projectId} of its
-   * newest request that names one, as its {@code SoftwareRelease} carried it. Empty for an
-   * application no request ever named a project for — a hand-announced or bootstrapped one.
-   */
-  /**
-   * The newest request of {@code applicationName} that names its repository (by id or by name) and
+   * The newest request of {@code applicationName} that names its repository by NAME (V30 on) and
    * whose deployment went live: the repository the application is bound to (qits-3259). A request
    * that never ran — refused, failed, held — binds nothing, so a refused squatter cannot take the
-   * name over by being refused. Empty for an application never live from a named repository.
+   * name over by being refused. A row written before V30 binds nothing either: its {@code repo_id}
+   * alone cannot be trusted (pre-identity rows stored the repository NAME there), so each
+   * application's binding starts with its first release after this version.
    */
   public Optional<PdDeploymentRequest> latestWithRepositoryOf(String applicationName) {
     return getEntityManager()
         .createQuery(
             "select r from PdDeploymentRequest r, PdDeployment d where d.id = r.deploymentId"
                 + " and r.applicationName = :applicationName"
-                + " and (r.repoId is not null or r.repoName is not null)"
+                + " and r.repoName is not null"
                 + " and d.status in :live order by r.seq desc",
             PdDeploymentRequest.class)
         .setParameter("applicationName", applicationName)
@@ -58,6 +55,11 @@ public class PdDeploymentRequestRepository
         .findFirst();
   }
 
+  /**
+   * The project the application was last released from (qits-2907): the {@code projectId} of its
+   * newest request that names one, as its {@code SoftwareRelease} carried it. Empty for an
+   * application no request ever named a project for — a hand-announced or bootstrapped one.
+   */
   public Optional<String> latestProjectIdOf(String applicationName) {
     return getEntityManager()
         .createQuery(
