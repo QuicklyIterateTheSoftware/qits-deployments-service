@@ -96,9 +96,9 @@ public class GitHostSpecSource implements SpecSource {
 
   /**
    * The application the git host deploys under — the break-glass's key for its internal address.
-   * It is the Go githost, {@code qits-githost-goservice} (epic qits-3133): after the cutover
-   * (qits-3156) {@code http://<env>-qits-githost:8080} still reaches the old Java githost, which
-   * would answer with stale specs, and after a cold boot nothing answers there at all.
+   * It is the Go githost, {@code qits-githost-goservice} (epic qits-3133): the old Java githost's
+   * wire alias, {@code http://<env>-qits-githost:8080}, answers nothing at all since the qits-3156
+   * cutover — only the Go service runs — so this is the one alias the break-glass may dial.
    */
   public static final String GIT_HOST_APPLICATION = "qits-githost-goservice";
 
