@@ -1764,4 +1764,46 @@ class DeploymentSpecParserTest {
     assertTrue(parse("").variantOf("qits-edge").inheritSettings().isEmpty());
     assertNull(parse("").variantOf("qits-edge").inheritSettings().from());
   }
+
+  // --- the direct-access keys (qits-3260, qits-3262) ---------------------------------------------
+
+  @Test
+  void aFileWithoutTheAccessKeysIsRoutedByTheEdge() {
+    assertEquals(AccessShape.NONE, parse("").access());
+    assertEquals(AccessShape.NONE, parse("routes: /ci\n").access());
+    assertNull(parse("").access().ingressWire());
+    assertNull(parse("").access().publicNameWire());
+  }
+
+  @Test
+  void ingressTlsAndPublicNameAreRead() {
+    AccessShape access =
+        parse("routes: /mirror\ningress: direct\ntls: wildcard\npublic_name: true\n").access();
+    assertEquals(AccessShape.Ingress.DIRECT, access.ingress());
+    assertTrue(access.tlsWildcard());
+    assertTrue(access.publicName());
+    assertEquals("direct", access.ingressWire());
+    assertEquals(Boolean.TRUE, access.publicNameWire());
+
+    AccessShape edge = parse("ingress: edge\ntls: wildcard\n").access();
+    assertEquals(AccessShape.Ingress.EDGE, edge.ingress());
+    assertNull(edge.ingressWire(), "edge is the default and travels as nothing");
+    assertTrue(edge.tlsWildcard(), "release A: TLS served, the name still on the edge");
+  }
+
+  @Test
+  void ingressDirectWithoutTlsIsRefused() {
+    String message = messageOf("ingress: direct\n");
+    assertTrue(message.contains("`ingress: direct` needs `tls: wildcard`"), message);
+    assertTrue(message.contains("line 1"), message);
+  }
+
+  @Test
+  void theAccessKeysTakeOnlyTheirWords() {
+    assertTrue(messageOf("ingress: tunnel\n").contains("`ingress` must be `edge` or `direct`"));
+    assertTrue(messageOf("ingress:\n").contains("`ingress` must be `edge` or `direct`"));
+    assertTrue(messageOf("tls: letsencrypt\n").contains("`tls` must be `wildcard`"));
+    assertTrue(messageOf("public_name: yes\n").contains("`public_name` must be `true` or `false`"));
+    assertTrue(messageOf("ingress: edge\ningress: edge\n").contains("duplicate key `ingress`"));
+  }
 }

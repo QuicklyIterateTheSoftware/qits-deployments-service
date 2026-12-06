@@ -52,7 +52,14 @@ import java.util.regex.Pattern;
  * navigation: Artifacts:3              # the one-entry predecessor of the key above, kept forever
  * api-docs: /artifacts/q/swagger-ui    # optional; where the browsable API document lives
  * deploy_branches: environment/prod    # RETIRED, accepted and ignored — see below
+ * ingress: direct                      # default edge; direct = qits-dns answers the service's VIP
+ * tls: wildcard                        # the service serves TLS on 443 with the platform certificate
+ * public_name: true                    # default false; qits-dns writes the host as a public name
  * </pre>
+ *
+ * <p><b>{@code ingress}, {@code tls} and {@code public_name} are the direct-access keys</b>
+ * (qits-3260, qits-3262), read into {@link AccessShape}. {@code ingress: direct} without {@code
+ * tls: wildcard} is refused: a name that points at the service must find TLS there.
  *
  * <p><b>{@code application} is what this repository deploys AS, and it decouples the deployed
  * identity from the repository's name.</b> Absent — which is every file that exists today — the
@@ -480,6 +487,17 @@ public final class DeploymentSpecParser {
   /** A variant's settings read from its main application. See the class javadoc (qits-2784). */
   private static final String INHERIT_SETTINGS = "inherit_settings";
 
+  /** Who routes the service's names (qits-3260). See {@link AccessShape}. */
+  private static final String INGRESS = "ingress";
+
+  /** The service serves TLS itself (qits-3260). The one value is {@link #TLS_WILDCARD}. */
+  private static final String TLS = "tls";
+
+  private static final String TLS_WILDCARD = "wildcard";
+
+  /** qits-dns writes the service's host as a public name (qits-3262). */
+  private static final String PUBLIC_NAME = "public_name";
+
   /**
    * The capabilities {@code cap_add} may grant. Closed, and one word long on purpose: every entry
    * is a privilege a repository's own review hands its container, and {@code NET_ADMIN} is the one
@@ -695,6 +713,10 @@ public final class DeploymentSpecParser {
     String host = null;
     List<NavigationEntry> navigationEntries = List.of();
     String apiDocs = null;
+    AccessShape.Ingress ingress = AccessShape.Ingress.EDGE;
+    boolean tlsWildcard = false;
+    boolean publicName = false;
+    int ingressLine = 0;
     Set<String> seen = new HashSet<>();
 
     String[] lines = (yaml == null ? "" : yaml).split("\\R", -1);
@@ -755,6 +777,12 @@ public final class DeploymentSpecParser {
             navigationEntries = navigationEntries(value, source, lineNumber);
         case NAVIGATION -> navigationEntries = List.of(navigation(value, source, lineNumber));
         case API_DOCS -> apiDocs = apiDocs(value, source, lineNumber);
+        case INGRESS -> {
+          ingress = ingress(value, source, lineNumber);
+          ingressLine = lineNumber;
+        }
+        case TLS -> tlsWildcard = tls(value, source, lineNumber);
+        case PUBLIC_NAME -> publicName = bool(key, value, source, lineNumber);
         default ->
             throw error(
                 source,
@@ -819,11 +847,29 @@ public final class DeploymentSpecParser {
                     + NAVIGATION_ENTRIES
                     + ", "
                     + NAVIGATION
+                    + ", "
+                    + API_DOCS
+                    + ", "
+                    + INGRESS
+                    + ", "
+                    + TLS
                     + " and "
-                    + API_DOCS);
+                    + PUBLIC_NAME);
       }
     }
 
+    if (ingress == AccessShape.Ingress.DIRECT && !tlsWildcard) {
+      throw error(
+          source,
+          ingressLine,
+          "`"
+              + INGRESS
+              + ": direct` needs `"
+              + TLS
+              + ": "
+              + TLS_WILDCARD
+              + "` — clients then reach the service itself, and it must serve TLS (qits-3260)");
+    }
     if (healthCmd != null && healthPath != null) {
       throw new SpecException(
           source
@@ -963,7 +1009,8 @@ public final class DeploymentSpecParser {
         image,
         variants,
         imageDefaults,
-        new DeploymentDriver.InheritedSettings(null, inheritSettings));
+        new DeploymentDriver.InheritedSettings(null, inheritSettings),
+        new AccessShape(ingress, tlsWildcard, publicName, false, null));
   }
 
   /**
@@ -2328,6 +2375,23 @@ public final class DeploymentSpecParser {
         + ":<volume>:<target>[:"
         + READ_ONLY
         + "]`";
+  }
+
+  /** {@code ingress}: {@code edge} or {@code direct}. */
+  private static AccessShape.Ingress ingress(String value, String source, int line) {
+    AccessShape.Ingress parsed = value.isBlank() ? null : AccessShape.Ingress.of(value);
+    if (parsed == null) {
+      throw error(source, line, "`" + INGRESS + "` must be `edge` or `direct`, got: " + value);
+    }
+    return parsed;
+  }
+
+  /** {@code tls}: {@code wildcard}, the one certificate the deployer hands out today. */
+  private static boolean tls(String value, String source, int line) {
+    if (!TLS_WILDCARD.equals(value)) {
+      throw error(source, line, "`" + TLS + "` must be `" + TLS_WILDCARD + "`, got: " + value);
+    }
+    return true;
   }
 
   private static boolean bool(String key, String value, String source, int line) {

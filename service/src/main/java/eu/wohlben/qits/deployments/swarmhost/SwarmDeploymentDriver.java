@@ -8,6 +8,7 @@ import eu.wohlben.qits.containers.driver.swarm.ServiceSpec.Mount;
 import eu.wohlben.qits.containers.driver.swarm.ServiceSpec.Publish;
 import eu.wohlben.qits.containers.driver.swarm.ServiceSpec.UpdatePolicy;
 import eu.wohlben.qits.containers.driver.swarm.ServiceUpdate;
+import eu.wohlben.qits.deployments.deployments.control.AccessShape;
 import eu.wohlben.qits.deployments.deployments.control.DatabaseMoves;
 import eu.wohlben.qits.deployments.deployments.control.DeclaredShape;
 import eu.wohlben.qits.deployments.deployments.control.DeployedIdentity;
@@ -668,6 +669,21 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
    */
   @ConfigProperty(name = "qits.deployments.swarm.private-edge.resolv-conf")
   String resolvConf;
+
+  /**
+   * The volume a {@code tls: wildcard} service gets read-only at {@link
+   * DeploymentDriver#TLS_MOUNT_TARGET} (qits-3260) — {@code qits-edge-letsencrypt} shipped.
+   */
+  @ConfigProperty(name = "qits.deployments.tls.volume", defaultValue = "qits-edge-letsencrypt")
+  String tlsVolume = "qits-edge-letsencrypt";
+
+  /** The certificate chain, relative to the mount — {@code QITS_TLS_CERT_FILE}. */
+  @ConfigProperty(name = "qits.deployments.tls.cert-file", defaultValue = "current/lets-encrypt.crt")
+  String tlsCertFile = "current/lets-encrypt.crt";
+
+  /** The key, relative to the mount — {@code QITS_TLS_KEY_FILE}. */
+  @ConfigProperty(name = "qits.deployments.tls.key-file", defaultValue = "current/lets-encrypt.key")
+  String tlsKeyFile = "current/lets-encrypt.key";
 
   /**
    * How long a {@link #derivedUpstreams} answer is reused (qits-2586): a burst of applies costs the
@@ -2162,6 +2178,14 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     // The repository's own volumes first, and what they cover is what deployment config no longer
     // contributes. See `volumeFlags` for why the order and the dedupe are the whole migration.
     Set<String> declaredTargets = volumeFlags(service, spec);
+    // The platform certificate for `tls: wildcard` (qits-3260), read-only, at a target nothing
+    // else may claim: deployment config's mounts at it are dropped like a declared volume's.
+    if (spec.access().tlsWildcard()) {
+      service.mount(
+          Mount.volume(
+              DeploymentIdentifiers.requireVolumeSource(tlsVolume.strip()), TLS_MOUNT_TARGET, true));
+      declaredTargets.add(TLS_MOUNT_TARGET);
+    }
     extras(service, extras, spec.publishMode(), declaredTargets);
     // The placement and routing labels, on the SERVICE alone (qits-2174) — see `serviceLabels`.
     return withServiceLabels(
@@ -3104,14 +3128,17 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     } else if (wantsPrivateEdgeResolvers(spec)) {
       LOG.warnf("%s gets no private-edge resolver: %s", name, resolvers.why());
     }
-    RouteLabels routing = spec.routing();
-    return withMountRemovals(
-        withServiceLabels(
-            withUpdateParallelism(SwarmArgv.serviceUpdate(runtime, service, delta.build()), spec),
-            serviceLabels(spec, networks),
-            "--label-add",
-            routing.absent()),
-        retiredMountRemovals(spec, name));
+    MountDelta mounts = mountDelta(spec, name);
+    return withMountAdditions(
+        withMountRemovals(
+            withServiceLabels(
+                withUpdateParallelism(
+                    SwarmArgv.serviceUpdate(runtime, service, delta.build()), spec),
+                serviceLabels(spec, networks),
+                "--label-add",
+                absentLabels(spec)),
+            mounts.removals()),
+        mounts.additions());
   }
 
   /**
@@ -3245,13 +3272,17 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     ServiceUpdate.Builder delta = ServiceUpdate.builder();
     eu.wohlben.qits.containers.driver.swarm.ServiceSpec service = updateSpec(spec, name, delta);
     extraNetworks.forEach(delta::networkRemoval);
-    return withMountRemovals(
-        withServiceLabels(
-            withUpdateParallelism(SwarmArgv.serviceUpdate(runtime, service, delta.build()), spec),
-            serviceLabels(spec, collapse(spec)),
-            "--label-add",
-            spec.routing().absent()),
-        retiredMountRemovals(spec, name));
+    MountDelta mounts = mountDelta(spec, name);
+    return withMountAdditions(
+        withMountRemovals(
+            withServiceLabels(
+                withUpdateParallelism(
+                    SwarmArgv.serviceUpdate(runtime, service, delta.build()), spec),
+                serviceLabels(spec, collapse(spec)),
+                "--label-add",
+                absentLabels(spec)),
+            mounts.removals()),
+        mounts.additions());
   }
 
   /**
@@ -3261,7 +3292,7 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
    * WARN, and the next deployment asks again. The extras snapshot is read only when there is a
    * candidate, so a service without the retired mount costs exactly that inspect.
    */
-  private List<String> retiredMountRemovals(ServiceSpec spec, String name) {
+  private MountDelta mountDelta(ServiceSpec spec, String name) {
     ContainerProcess.Result inspected =
         run(SwarmArgv.serviceInspect(runtime, name, SPEC_MOUNTS_FORMAT), INSPECT_TIMEOUT);
     if (inspected.exitCode() != 0 || inspected.timedOut()) {
@@ -3269,9 +3300,67 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
           "Could not read the mounts of %s, so a retired mount it may still carry stays one more"
               + " deployment: %s",
           name, inspected.output());
-      return List.of();
+      return MountDelta.NONE;
     }
     List<String> live = lines(inspected.output());
+    List<String> removals = new ArrayList<>(retiredMountRemovals(spec, name, live));
+    List<String> additions = new ArrayList<>();
+    String tlsSource = liveSourceAt(live, TLS_MOUNT_TARGET);
+    if (spec.access().tlsWildcard()) {
+      String wanted = DeploymentIdentifiers.requireVolumeSource(tlsVolume.strip());
+      if (!wanted.equals(tlsSource)) {
+        // `--mount-add` of a target the service already mounts replaces that mount, so one flag
+        // covers a first certificate and a moved one. A rolling update, never a recreate.
+        additions.add(tlsMountSpelling(wanted));
+        LOG.infof("%s mounts the platform certificate %s at %s", name, wanted, TLS_MOUNT_TARGET);
+      }
+    } else if (tlsSource != null) {
+      removals.add(TLS_MOUNT_TARGET);
+      LOG.infof("%s no longer declares `tls: wildcard`; its certificate mount goes", name);
+    }
+    return new MountDelta(List.copyOf(removals), List.copyOf(additions));
+  }
+
+  /** What one update adds to and removes from a live service's mounts, by target. */
+  record MountDelta(List<String> removals, List<String> additions) {
+    static final MountDelta NONE = new MountDelta(List.of(), List.of());
+  }
+
+  /** The source of the live mount at {@code target}, or null when there is none. */
+  static String liveSourceAt(List<String> liveMounts, String target) {
+    for (String line : liveMounts) {
+      int bar = line.lastIndexOf('|');
+      if (bar > 0 && line.substring(bar + 1).strip().equals(target)) {
+        return line.substring(0, bar).strip();
+      }
+    }
+    return null;
+  }
+
+  /** The certificate mount as {@code --mount}/{@code --mount-add} spells it (qits-3260). */
+  static String tlsMountSpelling(String volume) {
+    return Mount.volume(volume, TLS_MOUNT_TARGET, true).spelling();
+  }
+
+  /** {@code argv} with {@code --mount-add <spelling>} per addition, right after {@code --detach}. */
+  static List<String> withMountAdditions(List<String> argv, List<String> additions) {
+    if (additions.isEmpty()) {
+      return argv;
+    }
+    List<String> flags = new ArrayList<>();
+    for (String spelling : additions) {
+      flags.add("--mount-add");
+      flags.add(spelling);
+    }
+    int at = argv.indexOf("--detach");
+    int insert = at < 0 ? Math.min(3, argv.size()) : at + 1;
+    List<String> spliced = new ArrayList<>(argv.subList(0, insert));
+    spliced.addAll(flags);
+    spliced.addAll(argv.subList(insert, argv.size()));
+    return List.copyOf(spliced);
+  }
+
+  private List<String> retiredMountRemovals(ServiceSpec spec, String name, List<String> live) {
     if (retiredMountRemovals(live, Set.of()).isEmpty()) {
       return List.of();
     }
@@ -3389,7 +3478,7 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     service.envOverrides(extras.env());
     // ...and what the service still carries that nothing above states any more. See envRemovals:
     // an update that only ever added is why a deleted entry outlived every deployment.
-    delta.envRemovals(envRemovals(name, extras));
+    delta.envRemovals(envRemovals(name, extras, spec));
     return service.build();
   }
 
@@ -3625,7 +3714,36 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
       labels.add(PLACEMENT_LABEL + "=" + networks.get(0));
     }
     labels.addAll(spec.routing().labels());
+    // The direct-access labels (qits-3260, qits-3262), only when they say something: absent is
+    // `ingress: edge` and `public_name: false`, so every other service's labels stay as they were.
+    if (spec.access().ingressWire() != null) {
+      labels.add(INGRESS_LABEL + "=" + spec.access().ingressWire());
+    }
+    if (spec.access().tlsWildcard()) {
+      labels.add(TLS_LABEL + "=wildcard");
+    }
+    if (spec.access().publicName()) {
+      labels.add(PUBLIC_NAME_LABEL + "=true");
+    }
     return List.copyOf(labels);
+  }
+
+  /**
+   * The optional service labels this spec does NOT state — what an update {@code --label-rm}s: the
+   * routing ones ({@link RouteLabels#absent()}) and the direct-access ones (qits-3260).
+   */
+  static List<String> absentLabels(ServiceSpec spec) {
+    List<String> absent = new ArrayList<>(spec.routing().absent());
+    if (spec.access().ingressWire() == null) {
+      absent.add(INGRESS_LABEL);
+    }
+    if (!spec.access().tlsWildcard()) {
+      absent.add(TLS_LABEL);
+    }
+    if (!spec.access().publicName()) {
+      absent.add(PUBLIC_NAME_LABEL);
+    }
+    return List.copyOf(absent);
   }
 
   /**
@@ -3900,6 +4018,11 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
           .filter(password -> !password.isEmpty())
           .ifPresent(password -> variables.add(SERVER_PASSWORD_VARIABLE + "=" + password));
     }
+    // Where `tls: wildcard`'s certificate is (qits-3260): two files under the read-only mount.
+    if (spec.access().tlsWildcard()) {
+      variables.add(TLS_CERT_VARIABLE + "=" + TLS_MOUNT_TARGET + "/" + tlsCertFile.strip());
+      variables.add(TLS_KEY_VARIABLE + "=" + TLS_MOUNT_TARGET + "/" + tlsKeyFile.strip());
+    }
     for (ResourceBinding binding : spec.resources()) {
       String key =
           PdIdentifiers.requireResourceName(binding.name())
@@ -4142,8 +4265,14 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
    * <p><b>Only an update does this.</b> A create has no predecessor to diff against, and {@code
    * service create} has no such flag.
    */
-  private List<String> envRemovals(String name, ServiceExtras extras) {
+  private List<String> envRemovals(String name, ServiceExtras extras, ServiceSpec spec) {
     Set<String> stated = new HashSet<>();
+    // The certificate pair is the deployer's own while the spec says `tls: wildcard`, and removed
+    // like any unstated key once it stops saying it (qits-3260).
+    if (spec.access().tlsWildcard()) {
+      stated.add(TLS_CERT_VARIABLE);
+      stated.add(TLS_KEY_VARIABLE);
+    }
     for (String variable : extras.env()) {
       int equals = variable.indexOf('=');
       stated.add(equals > 0 ? variable.substring(0, equals) : variable);
@@ -4455,6 +4584,59 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     } catch (RuntimeException e) {
       return Optional.empty();
     }
+  }
+
+  /**
+   * The three direct-access labels of a live service (qits-3260), one per line: {@link
+   * DeploymentDriver#INGRESS_LABEL}, {@link DeploymentDriver#TLS_LABEL}, then {@link
+   * DeploymentDriver#PUBLIC_NAME_LABEL}. A label the service does not carry prints {@code <no
+   * value>}.
+   */
+  static final String ACCESS_LABELS_FORMAT =
+      "{{index .Spec.Labels \"" + INGRESS_LABEL + "\"}}\n{{index .Spec.Labels \""
+          + TLS_LABEL + "\"}}\n{{index .Spec.Labels \""
+          + PUBLIC_NAME_LABEL + "\"}}";
+
+  /**
+   * {@link #ACCESS_LABELS_FORMAT} read back. Empty when the inspect fails or the ingress label
+   * holds a word this build does not know.
+   */
+  @Override
+  public Optional<AccessShape> liveAccess(String name) {
+    try {
+      String service = resolveService(name);
+      if (service == null) {
+        return Optional.empty();
+      }
+      ContainerProcess.Result inspected =
+          run(SwarmArgv.serviceInspect(runtime, service, ACCESS_LABELS_FORMAT), INSPECT_TIMEOUT);
+      if (inspected.exitCode() != 0 || inspected.timedOut()) {
+        return Optional.empty();
+      }
+      return accessOf(safe(inspected.output()));
+    } catch (RuntimeException e) {
+      return Optional.empty();
+    }
+  }
+
+  /** The {@link #ACCESS_LABELS_FORMAT} output as an {@link AccessShape}. Package-private for tests. */
+  static Optional<AccessShape> accessOf(String output) {
+    String[] lines = output.split("\\R", -1);
+    String ingress = lines.length > 0 ? labelValue(lines[0]) : null;
+    String tls = lines.length > 1 ? labelValue(lines[1]) : null;
+    String publicName = lines.length > 2 ? labelValue(lines[2]) : null;
+    AccessShape.Ingress parsed = AccessShape.Ingress.of(ingress);
+    if (parsed == null) {
+      return Optional.empty();
+    }
+    return Optional.of(
+        new AccessShape(
+            parsed, "wildcard".equals(tls), "true".equals(publicName), false, null));
+  }
+
+  private static String labelValue(String line) {
+    String value = line.strip();
+    return value.isEmpty() || "<no value>".equals(value) ? null : value;
   }
 
   /**

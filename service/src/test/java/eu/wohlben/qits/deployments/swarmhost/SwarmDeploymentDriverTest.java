@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import eu.wohlben.qits.containers.driver.docker.ContainerProcess;
+import eu.wohlben.qits.deployments.deployments.control.AccessShape;
 import eu.wohlben.qits.deployments.deployments.control.DeclaredShape;
 import eu.wohlben.qits.deployments.deployments.control.DeploymentDriver;
 import eu.wohlben.qits.deployments.deployments.control.DeploymentExtrasSource;
@@ -5873,11 +5874,22 @@ class SwarmDeploymentDriverTest {
                     "qits.platform.deployments.placement=qits-net",
                     "qits.platform.deployments.routes=/gateway,/v2")),
         routed.toString());
-    assertEquals(List.of(), after(routed, "--label-rm"));
+    assertEquals(
+        List.of(
+            "qits.platform.deployments.ingress",
+            "qits.platform.deployments.tls",
+            "qits.platform.deployments.public-name"),
+        after(routed, "--label-rm"),
+        "the routing labels are all stated; the access labels are not");
 
     List<String> bare = driver.buildUpdateArgv(spec(), "dev-qits-gateway");
     assertEquals(
-        List.of("qits.platform.deployments.api-docs", "qits.platform.deployments.navigation"),
+        List.of(
+            "qits.platform.deployments.api-docs",
+            "qits.platform.deployments.navigation",
+            "qits.platform.deployments.ingress",
+            "qits.platform.deployments.tls",
+            "qits.platform.deployments.public-name"),
         after(bare, "--label-rm"));
     assertTrue(
         after(bare, "--container-label-add").stream()
@@ -6286,5 +6298,154 @@ class SwarmDeploymentDriverTest {
       return (int)
           calls.stream().filter(argv -> String.join(" ", argv).contains(argvContains)).count();
     }
+  }
+
+  // --- the direct-access keys (qits-3260, qits-3262) ---------------------------------------------
+
+  private static final AccessShape DIRECT =
+      new AccessShape(AccessShape.Ingress.DIRECT, true, true, false, null);
+
+  @Test
+  void aDirectServiceIsLabelledAndGetsTheCertificateReadOnlyOnCreate() {
+    SwarmDeploymentDriver driver = driver();
+    DeploymentDriver.ServiceSpec spec = spec().withAccess(DIRECT);
+
+    List<String> argv = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+
+    assertTrue(
+        after(argv, "--label")
+            .containsAll(
+                List.of(
+                    "qits.platform.deployments.ingress=direct",
+                    "qits.platform.deployments.tls=wildcard",
+                    "qits.platform.deployments.public-name=true")),
+        argv.toString());
+    assertTrue(
+        after(argv, "--mount")
+            .contains("type=volume,source=qits-edge-letsencrypt,target=/run/qits/tls,readonly"),
+        argv.toString());
+    assertTrue(
+        after(argv, "--env")
+            .containsAll(
+                List.of(
+                    "QITS_TLS_CERT_FILE=/run/qits/tls/current/lets-encrypt.crt",
+                    "QITS_TLS_KEY_FILE=/run/qits/tls/current/lets-encrypt.key")),
+        argv.toString());
+  }
+
+  @Test
+  void aServiceWithoutTheKeysCarriesNoneOfIt() {
+    SwarmDeploymentDriver driver = driver();
+    List<String> argv = driver.buildCreateArgv(spec(), "dev-qits-gateway", driver.collapse(spec()));
+    assertTrue(argv.stream().noneMatch(token -> token.contains("/run/qits/tls")), argv.toString());
+    assertTrue(argv.stream().noneMatch(token -> token.contains("ingress=")), argv.toString());
+    assertTrue(argv.stream().noneMatch(token -> token.startsWith("QITS_TLS_")), argv.toString());
+  }
+
+  @Test
+  void theCertificateVolumeAndFilesAreDeployerConfiguration() {
+    SwarmDeploymentDriver driver = driver();
+    driver.tlsVolume = "qits-certificates-public";
+    driver.tlsCertFile = "public/chain.pem";
+    driver.tlsKeyFile = "public/key.pem";
+    DeploymentDriver.ServiceSpec spec = spec().withAccess(DIRECT);
+
+    List<String> argv = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+
+    assertTrue(
+        after(argv, "--mount")
+            .contains("type=volume,source=qits-certificates-public,target=/run/qits/tls,readonly"),
+        argv.toString());
+    assertTrue(
+        after(argv, "--env").contains("QITS_TLS_CERT_FILE=/run/qits/tls/public/chain.pem"),
+        argv.toString());
+  }
+
+  @Test
+  void anUpdateAddsTheCertificateMountWithoutARecreate() {
+    SwarmDeploymentDriver driver = driver();
+    cli.script("--format {{.ID}} dev-qits-gateway", result(0, "svc123"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+
+    DeploymentDriver.ApplyResult applied = driver.apply(spec().withAccess(DIRECT));
+
+    assertEquals(DeploymentDriver.ApplyOutcome.APPLIED, applied.outcome());
+    assertTrue(cli.matching("service rm").isEmpty(), "a rolling update, never a recreate");
+    List<String> update = cli.matching("service update");
+    assertEquals(
+        List.of("type=volume,source=qits-edge-letsencrypt,target=/run/qits/tls,readonly"),
+        after(update, "--mount-add"),
+        update.toString());
+    assertTrue(
+        after(update, "--label-add").contains("qits.platform.deployments.ingress=direct"),
+        update.toString());
+    assertFalse(after(update, "--label-rm").contains("qits.platform.deployments.ingress"));
+    assertEquals("dev-qits-gateway", update.get(update.size() - 1));
+  }
+
+  @Test
+  void anUpdateOfAServiceAlreadyHoldingTheCertificateAddsNoMount() {
+    SwarmDeploymentDriver driver = driver();
+    cli.script("--format {{.ID}} dev-qits-gateway", result(0, "svc123"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    cli.script("ContainerSpec.Mounts", result(0, "qits-edge-letsencrypt|/run/qits/tls\n"));
+
+    driver.apply(spec().withAccess(DIRECT));
+
+    List<String> update = cli.matching("service update");
+    assertFalse(update.contains("--mount-add"), update.toString());
+    assertFalse(update.contains("--mount-rm"), update.toString());
+  }
+
+  @Test
+  void droppingTlsRemovesTheMountAndItsVariables() {
+    SwarmDeploymentDriver driver = driver();
+    cli.script("--format {{.ID}} dev-qits-gateway", result(0, "svc123"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    cli.script("ContainerSpec.Mounts", result(0, "qits-edge-letsencrypt|/run/qits/tls\n"));
+    cli.script(
+        "ContainerSpec.Env",
+        result(
+            0,
+            "QITS_TLS_CERT_FILE=/run/qits/tls/current/lets-encrypt.crt\n"
+                + "QITS_TLS_KEY_FILE=/run/qits/tls/current/lets-encrypt.key\n"));
+
+    driver.apply(spec());
+
+    List<String> update = cli.matching("service update");
+    assertEquals(List.of("/run/qits/tls"), after(update, "--mount-rm"), update.toString());
+    assertTrue(
+        after(update, "--env-rm").containsAll(List.of("QITS_TLS_CERT_FILE", "QITS_TLS_KEY_FILE")),
+        update.toString());
+  }
+
+  @Test
+  void aServiceKeepingTlsKeepsItsVariables() {
+    SwarmDeploymentDriver driver = driver();
+    cli.script("--format {{.ID}} dev-qits-gateway", result(0, "svc123"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    cli.script("ContainerSpec.Mounts", result(0, "qits-edge-letsencrypt|/run/qits/tls\n"));
+    cli.script(
+        "ContainerSpec.Env",
+        result(0, "QITS_TLS_CERT_FILE=/run/qits/tls/current/lets-encrypt.crt\n"));
+
+    driver.apply(spec().withAccess(DIRECT));
+
+    List<String> update = cli.matching("service update");
+    assertFalse(after(update, "--env-rm").contains("QITS_TLS_CERT_FILE"), update.toString());
+  }
+
+  @Test
+  void theLiveAccessLabelsReadBack() {
+    assertEquals(
+        java.util.Optional.of(DIRECT),
+        SwarmDeploymentDriver.accessOf("direct\nwildcard\ntrue\n"));
+    assertEquals(
+        java.util.Optional.of(AccessShape.NONE),
+        SwarmDeploymentDriver.accessOf("<no value>\n<no value>\n<no value>\n"));
+    assertEquals(
+        java.util.Optional.empty(),
+        SwarmDeploymentDriver.accessOf("sideways\n<no value>\n<no value>\n"),
+        "a word this build does not know is not a guess");
   }
 }

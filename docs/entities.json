@@ -1313,10 +1313,22 @@
           "site" : "DeployService.alreadyRegistered(String, String, String)"
         },
         {
+          "type" : "eu.wohlben.qits.deployments.deployments.control.DeploymentDriver$ServiceSpec",
+          "kind" : "assembler",
+          "via" : null,
+          "site" : "DeployService.predecessorSpec(Plan, Rename, List)"
+        },
+        {
           "type" : "eu.wohlben.qits.deployments.deployments.control.RepositoryRef",
           "kind" : "via",
           "via" : "eu.wohlben.qits.deployments.deployments.control.DeployService$Target",
           "site" : "DeployService.approvalOf(PdDeploymentRequest)"
+        },
+        {
+          "type" : "eu.wohlben.qits.deployments.deployments.dto.PdSettingsPreviewDto",
+          "kind" : "via",
+          "via" : "eu.wohlben.qits.deployments.deployments.control.DeploymentDriver$ServiceSpec",
+          "site" : "SettingsPreview.preview(String, String)"
         },
         {
           "type" : "eu.wohlben.qits.deployments.environments.control.ServiceCatalog$ApplicationView",
@@ -1421,6 +1433,14 @@
           "dto" : "eu.wohlben.qits.deployments.api.PdServiceController$ListServicesResponse",
           "kind" : "returns",
           "cardinality" : "collection"
+        },
+        {
+          "operationId" : "previewSettings",
+          "method" : "GET",
+          "path" : "/settings/preview/{application}/{environment}",
+          "dto" : "eu.wohlben.qits.deployments.deployments.dto.PdSettingsPreviewDto",
+          "kind" : "returns",
+          "cardinality" : "single"
         },
         {
           "operationId" : "softwareReleased",

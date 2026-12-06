@@ -311,10 +311,12 @@ public interface SpecSource {
       String image,
       List<String> variants,
       Map<String, String> imageDefaults,
-      DeploymentDriver.InheritedSettings inheritSettings) {
+      DeploymentDriver.InheritedSettings inheritSettings,
+      AccessShape access) {
 
     /** A null list and an empty one are the same statement: the file named none. */
     public DeploymentSpec {
+      access = access == null ? AccessShape.NONE : access;
       inheritSettings =
           inheritSettings == null ? DeploymentDriver.InheritedSettings.NONE : inheritSettings;
       // Ordered and unmodifiable: Map.copyOf would lose the order the file wrote the pairs in.
@@ -335,6 +337,58 @@ public interface SpecSource {
           navigationEntries == null ? List.of() : List.copyOf(navigationEntries);
       stopGracePeriod =
           stopGracePeriod == null ? DeploymentDriver.DEFAULT_STOP_GRACE_PERIOD : stopGracePeriod;
+    }
+
+    /** The shape before the direct-access keys (qits-3260): {@link AccessShape#NONE}. */
+    public DeploymentSpec(
+        boolean availableOnEnv,
+        List<String> deployBranches,
+        String healthPath,
+        String healthCmd,
+        List<ResourceSpec> resources,
+        List<VolumeSpec> volumes,
+        DeploymentDriver.UpdateOrder updateOrder,
+        DeploymentDriver.PublishMode publishMode,
+        List<String> routes,
+        int upstreamPort,
+        String host,
+        boolean browserHostDeclared,
+        List<NavigationEntry> navigationEntries,
+        String apiDocs,
+        String application,
+        String renamedFrom,
+        Duration stopGracePeriod,
+        DeclaredShape shape,
+        DeploymentDriver.Exposure exposure,
+        String image,
+        List<String> variants,
+        Map<String, String> imageDefaults,
+        DeploymentDriver.InheritedSettings inheritSettings) {
+      this(
+          availableOnEnv,
+          deployBranches,
+          healthPath,
+          healthCmd,
+          resources,
+          volumes,
+          updateOrder,
+          publishMode,
+          routes,
+          upstreamPort,
+          host,
+          browserHostDeclared,
+          navigationEntries,
+          apiDocs,
+          application,
+          renamedFrom,
+          stopGracePeriod,
+          shape,
+          exposure,
+          image,
+          variants,
+          imageDefaults,
+          inheritSettings,
+          null);
     }
 
     /** The shape before {@code inherit_settings} (qits-2784): a file that inherits no setting. */
@@ -416,7 +470,8 @@ public interface SpecSource {
           image,
           variants,
           imageDefaults,
-          inheritSettings.readFrom(mainApplication));
+          inheritSettings.readFrom(mainApplication),
+          access);
     }
 
     /** The shape before {@code image_defaults}: an image whose defaults retire no setting. */

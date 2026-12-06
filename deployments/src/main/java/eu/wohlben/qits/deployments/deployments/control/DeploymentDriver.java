@@ -247,6 +247,27 @@ public interface DeploymentDriver {
   /** The spec's {@code navigation-entries}, verbatim ({@code slot.Label:pos[=subpath]}), or absent. */
   String NAVIGATION_LABEL = "qits.platform.deployments.navigation";
 
+  /**
+   * {@code ingress: direct} (qits-3260): qits-dns answers the service's names with its VIP. Written
+   * only for {@code direct}; absent is {@code edge}.
+   */
+  String INGRESS_LABEL = "qits.platform.deployments.ingress";
+
+  /** {@code public_name: true} (qits-3262). Written only when true. */
+  String PUBLIC_NAME_LABEL = "qits.platform.deployments.public-name";
+
+  /** {@code tls: wildcard} (qits-3260). Written only for a service that declares it. */
+  String TLS_LABEL = "qits.platform.deployments.tls";
+
+  /** {@code tls: wildcard} (qits-3260): where the certificate volume is mounted. */
+  String TLS_MOUNT_TARGET = "/run/qits/tls";
+
+  /** The certificate chain file, under {@link #TLS_MOUNT_TARGET}. */
+  String TLS_CERT_VARIABLE = "QITS_TLS_CERT_FILE";
+
+  /** The certificate key file, under {@link #TLS_MOUNT_TARGET}. */
+  String TLS_KEY_VARIABLE = "QITS_TLS_KEY_FILE";
+
   /** The upstream port a spec that states none is served on — the parser's own default. */
   int DEFAULT_UPSTREAM_PORT = 8080;
 
@@ -716,6 +737,26 @@ public interface DeploymentDriver {
   }
 
   /**
+   * The live service's {@link #INGRESS_LABEL}, {@link #TLS_LABEL} and {@link #PUBLIC_NAME_LABEL} as
+   * an {@link AccessShape} (qits-3260), for the startup sweep's adoption and the settings preview: a
+   * row records none of them. Empty when
+   * the runtime cannot say; the caller then announces {@link AccessShape#NONE}.
+   */
+  default Optional<AccessShape> liveAccess(String name) {
+    return Optional.empty();
+  }
+
+  /**
+   * The image reference pinned to the digest the local image store holds for {@code imageRef} —
+   * {@code <repo>:<tag>@sha256:…} — or empty when the store has no registry digest for it
+   * (qits-3259). A stop-first update deploys this, so swarm finds the image local and does not pull
+   * it again while the old task is already gone.
+   */
+  default Optional<String> localDigest(String imageRef) {
+    return Optional.empty();
+  }
+
+  /**
    * The live service's own {@code stop_grace_period} — how long swarm waits between SIGTERM and
    * SIGKILL for one of its tasks — or empty when the runtime cannot say (no such service, an
    * inspect that failed, a service created with none stated). A database move's {@code awaitDrained}
@@ -984,10 +1025,12 @@ public interface DeploymentDriver {
       String variant,
       Map<String, String> imageDefaults,
       RouteLabels routing,
-      InheritedSettings inherited) {
+      InheritedSettings inherited,
+      AccessShape access) {
 
     /** Null lists and empty ones are the same statement: this application declared none. */
     public ServiceSpec {
+      access = access == null ? AccessShape.NONE : access;
       exposure = exposure == null ? Exposure.PUBLIC : exposure;
       routing = routing == null ? RouteLabels.NONE : routing;
       inherited = inherited == null ? InheritedSettings.NONE : inherited;
@@ -1125,6 +1168,132 @@ public interface DeploymentDriver {
           InheritedSettings.NONE);
     }
 
+    /** The shape before {@code access} (qits-3260): {@link AccessShape#NONE}. */
+    public ServiceSpec(
+        String environmentId,
+        String environmentName,
+        String applicationId,
+        String applicationName,
+        String deploymentId,
+        String commitSha,
+        String version,
+        String deploymentName,
+        String wireAlias,
+        List<String> networks,
+        String imageRef,
+        String healthPath,
+        String healthCmd,
+        boolean availableOnEnv,
+        UpdateOrder updateOrder,
+        PublishMode publishMode,
+        List<ResourceBinding> resources,
+        List<VolumeMount> volumes,
+        Duration stopGracePeriod,
+        DeclaredShape shape,
+        String renamedFrom,
+        boolean takesOverPredecessor,
+        Exposure exposure,
+        String variant,
+        Map<String, String> imageDefaults,
+        RouteLabels routing,
+        InheritedSettings inherited) {
+      this(
+          environmentId,
+          environmentName,
+          applicationId,
+          applicationName,
+          deploymentId,
+          commitSha,
+          version,
+          deploymentName,
+          wireAlias,
+          networks,
+          imageRef,
+          healthPath,
+          healthCmd,
+          availableOnEnv,
+          updateOrder,
+          publishMode,
+          resources,
+          volumes,
+          stopGracePeriod,
+          shape,
+          renamedFrom,
+          takesOverPredecessor,
+          exposure,
+          variant,
+          imageDefaults,
+          routing,
+          inherited,
+          AccessShape.NONE);
+    }
+
+    /** This spec with the direct-access keys its file declared (qits-3260). */
+    public ServiceSpec withAccess(AccessShape declared) {
+      return new ServiceSpec(
+          environmentId,
+          environmentName,
+          applicationId,
+          applicationName,
+          deploymentId,
+          commitSha,
+          version,
+          deploymentName,
+          wireAlias,
+          networks,
+          imageRef,
+          healthPath,
+          healthCmd,
+          availableOnEnv,
+          updateOrder,
+          publishMode,
+          resources,
+          volumes,
+          stopGracePeriod,
+          shape,
+          renamedFrom,
+          takesOverPredecessor,
+          exposure,
+          variant,
+          imageDefaults,
+          routing,
+          inherited,
+          declared);
+    }
+
+    /** This spec with another shape — publishes another application owns dropped (qits-3259). */
+    public ServiceSpec withShape(DeclaredShape replaced) {
+      return new ServiceSpec(
+          environmentId,
+          environmentName,
+          applicationId,
+          applicationName,
+          deploymentId,
+          commitSha,
+          version,
+          deploymentName,
+          wireAlias,
+          networks,
+          imageRef,
+          healthPath,
+          healthCmd,
+          availableOnEnv,
+          updateOrder,
+          publishMode,
+          resources,
+          volumes,
+          stopGracePeriod,
+          replaced,
+          renamedFrom,
+          takesOverPredecessor,
+          exposure,
+          variant,
+          imageDefaults,
+          routing,
+          inherited,
+          access);
+    }
+
     /** This spec with its routing labels — what a deployment knows from the spec it read. */
     public ServiceSpec withRouting(RouteLabels labels) {
       return new ServiceSpec(
@@ -1154,7 +1323,8 @@ public interface DeploymentDriver {
           variant,
           imageDefaults,
           labels,
-          inherited);
+          inherited,
+          access);
     }
 
     /**

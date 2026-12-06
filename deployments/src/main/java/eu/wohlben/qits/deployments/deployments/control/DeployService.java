@@ -1241,6 +1241,7 @@ public class DeployService implements ReleaseAnnouncements {
     if (snapshot == null) {
       return; // said why at the point it decided
     }
+    AccessShape access = liveAccess(row.containerName());
     announce(
         row.deploymentId(),
         announcer ->
@@ -1263,7 +1264,9 @@ public class DeployService implements ReleaseAnnouncements {
                     // A row records no variant; an adopted deployment is announced as the
                     // application it is, which is all the edges read.
                     null)
-                    .withProjectId(projectSlugs.ofApplication(row.applicationName())),
+                    .withProjectId(projectSlugs.ofApplication(row.applicationName()))
+                    // Nor ingress or public_name: the live service's labels say them (qits-3260).
+                    .withAccess(access.ingressWire(), access.publicNameWire()),
                 row.causationId()));
   }
 
@@ -1284,6 +1287,19 @@ public class DeployService implements ReleaseAnnouncements {
     } catch (RuntimeException e) {
       LOG.debugf(e, "Could not read the exposure of %s; announcing it public", serviceName);
       return DeploymentDriver.Exposure.PUBLIC;
+    }
+  }
+
+  /** The live service's access labels (qits-3260) for an adopted row; NONE when unknown. */
+  private AccessShape liveAccess(String serviceName) {
+    if (serviceName == null || serviceName.isBlank()) {
+      return AccessShape.NONE;
+    }
+    try {
+      return driver.liveAccess(serviceName).orElse(AccessShape.NONE);
+    } catch (RuntimeException e) {
+      LOG.debugf(e, "Could not read the access labels of %s; announcing ingress edge", serviceName);
+      return AccessShape.NONE;
     }
   }
 
@@ -1830,10 +1846,12 @@ public class DeployService implements ReleaseAnnouncements {
       String image,
       String variant,
       Map<String, String> imageDefaults,
-      DeploymentDriver.InheritedSettings inherited) {
+      DeploymentDriver.InheritedSettings inherited,
+      AccessShape access) {
 
     /** Null and empty say the same thing: the file declared no image defaults. */
     Target {
+      access = access == null ? AccessShape.NONE : access;
       imageDefaults = imageDefaults == null ? Map.of() : imageDefaults;
       inherited = inherited == null ? DeploymentDriver.InheritedSettings.NONE : inherited;
     }
@@ -2938,7 +2956,9 @@ public class DeployService implements ReleaseAnnouncements {
         // its own rows, after its own deployment converged.
         spec.imageDefaults(),
         // A variant's inherit_settings:, naming the main application it reads them from (qits-2784).
-        spec.inheritSettings());
+        spec.inheritSettings(),
+        // The direct-access keys (qits-3256 .. qits-3262): labels, the certificate, the event.
+        spec.access());
   }
 
   /**
@@ -3287,6 +3307,8 @@ public class DeployService implements ReleaseAnnouncements {
                 // ...and no image defaults: nothing converges off one of them, so nothing retires.
                 Map.of(),
                 // ...and no inherited settings: nothing is started off one of them.
+                null,
+                // ...and no access keys: nothing is announced live off one of them.
                 null));
       }
     }
@@ -3660,6 +3682,11 @@ public class DeployService implements ReleaseAnnouncements {
     /** A variant's {@code inherit_settings:}, NONE for every other place (qits-2784). */
     DeploymentDriver.InheritedSettings inherited() {
       return target.inherited();
+    }
+
+    /** The direct-access keys (qits-3260), {@link AccessShape#NONE} for nearly every file. */
+    AccessShape access() {
+      return target.access();
     }
 
     /**
@@ -5099,7 +5126,9 @@ public class DeployService implements ReleaseAnnouncements {
         // port, the API document and the navigation entries — the route tables' one source.
         plan.routeLabels(),
         // The main application's settings a variant reads (qits-2784); NONE for everything else.
-        plan.inherited());
+        plan.inherited(),
+        // ingress, tls, public_name and the rest of the direct-access keys (qits-3260).
+        plan.access());
   }
 
   /**
@@ -5648,7 +5677,8 @@ public class DeployService implements ReleaseAnnouncements {
                     plan.endpoints(),
                     plan.exposure().wire(),
                     plan.variant())
-                    .withProjectId(projectSlugs.ofApplication(plan.applicationName())),
+                    .withProjectId(projectSlugs.ofApplication(plan.applicationName()))
+                    .withAccess(plan.access().ingressWire(), plan.access().publicNameWire()),
                 plan.cause()));
   }
 

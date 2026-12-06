@@ -50,6 +50,13 @@ import java.util.UUID;
  * — reads a non-null variant as "not the release's own deployment". It goes last, after {@code
  * exposure}, and is absent from the payload when null.
  *
+ * <p><b>{@code ingress} and {@code publicName} are the last two components</b> (qits-3260,
+ * qits-3262), and both are absent from the payload in the common case. {@code ingress} is {@code
+ * "direct"} when the repository declares {@code ingress: direct}: qits-dns then answers the
+ * application's names with its own VIP. Absent, null or blank means {@code "edge"}. {@code
+ * publicName} is {@code true} when the repository declares {@code public_name: true}: qits-dns then
+ * writes the application's host as a public name. Absent means false.
+ *
  * <p>{@code occurredAt} is {@code finishedAt}, the value the cutover bookkeeping wrote on the row.
  * The predecessor it decommissioned announces nothing: a deployment being replaced is this event
  * seen from the other side, and a consumer that wants "what is live" reads the newest event per
@@ -75,14 +82,22 @@ public record DeploymentActive(
     List<DeploymentEndpoint> endpoints,
     String exposure,
     String variant,
-    String projectId)
+    String projectId,
+    String ingress,
+    Boolean publicName)
     implements QitsEvent {
+
+  /** What {@code ingress} means when a frame names none: the edges route the names. */
+  public static final String EDGE = "edge";
 
   /** What a frame that names no exposure means: every frame recorded before the field existed. */
   public static final String PUBLIC = "public";
 
   public DeploymentActive {
     exposure = exposure == null || exposure.isBlank() ? PUBLIC : exposure;
+    // Absent on the wire in the common case, so a frame without them reads exactly as before.
+    ingress = ingress == null || ingress.isBlank() || EDGE.equals(ingress) ? null : ingress;
+    publicName = Boolean.TRUE.equals(publicName) ? Boolean.TRUE : null;
     if (eventId == null) {
       eventId = Ids.newId();
     }
@@ -320,6 +335,47 @@ public record DeploymentActive(
         null);
   }
 
+  /** The shape before {@code ingress} and {@code publicName} (qits-3260): an edge-routed frame. */
+  public DeploymentActive(
+      UUID eventId,
+      String deploymentId,
+      String applicationName,
+      String environmentId,
+      String environmentName,
+      String version,
+      String commitSha,
+      String runId,
+      String containerName,
+      Instant finishedAt,
+      String browserHost,
+      String apiDocsPath,
+      List<NavigationEntry> navigation,
+      List<DeploymentEndpoint> endpoints,
+      String exposure,
+      String variant,
+      String projectId) {
+    this(
+        eventId,
+        deploymentId,
+        applicationName,
+        environmentId,
+        environmentName,
+        version,
+        commitSha,
+        runId,
+        containerName,
+        finishedAt,
+        browserHost,
+        apiDocsPath,
+        navigation,
+        endpoints,
+        exposure,
+        variant,
+        projectId,
+        null,
+        null);
+  }
+
   /**
    * This event with the project slug of the application it concerns (qits-2907): the payload's
    * {@code projectId}, which the events store filters by ({@code attr=projectid=<slug>}). Null
@@ -343,7 +399,42 @@ public record DeploymentActive(
         endpoints,
         exposure,
         variant,
-        projectId);
+        projectId,
+        ingress,
+        publicName);
+  }
+
+  /**
+   * This event with the direct-access facts of its deployment (qits-3260, qits-3262): {@code
+   * ingress} ({@code "direct"}, or null for edge) and {@code publicName} (true, or null). Null
+   * leaves each out of the payload.
+   */
+  public DeploymentActive withAccess(String ingress, Boolean publicName) {
+    return new DeploymentActive(
+        eventId,
+        deploymentId,
+        applicationName,
+        environmentId,
+        environmentName,
+        version,
+        commitSha,
+        runId,
+        containerName,
+        finishedAt,
+        browserHost,
+        apiDocsPath,
+        navigation,
+        endpoints,
+        exposure,
+        variant,
+        projectId,
+        ingress,
+        publicName);
+  }
+
+  /** {@code ingress} as a reader means it: {@code "edge"} when the frame names none. */
+  public String ingressOrEdge() {
+    return ingress == null ? EDGE : ingress;
   }
 
   @Override

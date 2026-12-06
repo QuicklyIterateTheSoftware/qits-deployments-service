@@ -104,6 +104,13 @@ public class SettingsPreview {
             null,
             resources.recordedBindings(app, env),
             List.of());
+    // `tls: wildcard` adds two variables of the deployer's own (qits-3260). The live labels say
+    // whether the place declares it, so the preview does not show them as going.
+    String liveName =
+        place.serviceName() == null || place.serviceName().isBlank()
+            ? driver.nameOf(spec)
+            : place.serviceName();
+    spec = spec.withAccess(driver.liveAccess(liveName).orElse(AccessShape.NONE));
 
     // Without the extras: the settings rows ARE the extras now, and they are overlaid below with
     // their secret flags, which the extras grammar does not carry.
