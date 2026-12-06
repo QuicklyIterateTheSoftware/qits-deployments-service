@@ -2125,6 +2125,43 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     return new PullResult(missing ? PullOutcome.IMAGE_MISSING : PullOutcome.ERROR, output);
   }
 
+  /** The registry digests of a local image, one {@code <repo>@sha256:…} per line. */
+  static final String REPO_DIGESTS_FORMAT = "{{range .RepoDigests}}{{println .}}{{end}}";
+
+  /**
+   * {@code imageRef} as {@code <repo>:<tag>@sha256:…}, from the digest the local store recorded
+   * when it pulled that repository (qits-3259 T1.2). Empty when the store holds none for it.
+   */
+  @Override
+  public Optional<String> localDigest(String imageRef) {
+    ContainerProcess.Result inspected =
+        run(
+            List.of(runtime, "image", "inspect", "--format", REPO_DIGESTS_FORMAT, imageRef),
+            INSPECT_TIMEOUT);
+    if (inspected.exitCode() != 0 || inspected.timedOut()) {
+      return Optional.empty();
+    }
+    return pinnedTo(imageRef, lines(safe(inspected.output())));
+  }
+
+  /** The digest line of {@code imageRef}'s own repository, appended to it. Package-private. */
+  static Optional<String> pinnedTo(String imageRef, List<String> repoDigests) {
+    if (imageRef == null || imageRef.contains("@")) {
+      return Optional.empty();
+    }
+    int colon = imageRef.lastIndexOf(':');
+    String repository =
+        colon > imageRef.lastIndexOf('/') ? imageRef.substring(0, colon) : imageRef;
+    for (String line : repoDigests) {
+      String entry = line.strip();
+      int at = entry.indexOf("@sha256:");
+      if (at > 0 && entry.substring(0, at).equals(repository)) {
+        return Optional.of(imageRef + entry.substring(at));
+      }
+    }
+    return Optional.empty();
+  }
+
   // --- the argv ------------------------------------------------------------------------------
 
   /**

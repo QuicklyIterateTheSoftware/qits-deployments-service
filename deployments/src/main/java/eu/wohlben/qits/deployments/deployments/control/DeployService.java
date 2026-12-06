@@ -3955,6 +3955,11 @@ public class DeployService implements ReleaseAnnouncements {
         /* fall through */
       }
     }
+    // A stop-first update deploys the image it just warmed up BY DIGEST (qits-3259 T1.2). Swarm
+    // pulls a tag again, after the old task is already gone — the 31 s registry timeout of
+    // qits-2826 — but finds a digest it already holds locally and starts at once. The tag stays in
+    // the reference, so everything that reads the version off the running image still can.
+    imageRef = pinnedForStopFirst(plan, imageRef);
 
     // THE STOP, the move and the switch — the only part of a deploy that may take a service down
     // before its successor exists. A refused or aborted move fails this row; an abort has already
@@ -5129,6 +5134,27 @@ public class DeployService implements ReleaseAnnouncements {
         plan.inherited(),
         // ingress, tls, public_name and the rest of the direct-access keys (qits-3260).
         plan.access());
+  }
+
+  /**
+   * {@code imageRef} pinned to the local digest for a stop-first deployment ({@code
+   * <repo>:<tag>@sha256:…}), else unchanged. A store with no registry digest for it — a seed image
+   * built on the host — or a runtime that cannot say keeps the tag.
+   */
+  private String pinnedForStopFirst(Plan plan, String imageRef) {
+    if (plan.updateOrder() != DeploymentDriver.UpdateOrder.STOP_FIRST) {
+      return imageRef;
+    }
+    try {
+      Optional<String> pinned = driver.localDigest(imageRef);
+      if (pinned.isPresent()) {
+        LOG.infof("%s is stop-first: deploying %s by its local digest", plan.applicationName(), pinned.get());
+        return pinned.get();
+      }
+    } catch (RuntimeException e) {
+      LOG.debugf(e, "Could not read the local digest of %s; deploying it by tag", imageRef);
+    }
+    return imageRef;
   }
 
   /**

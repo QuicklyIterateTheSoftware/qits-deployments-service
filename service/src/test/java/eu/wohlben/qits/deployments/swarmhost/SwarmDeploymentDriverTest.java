@@ -6533,4 +6533,29 @@ class SwarmDeploymentDriverTest {
     assertEquals(List.of("10.231.0.5"), after(update, "--dns-rm"), update.toString());
     assertEquals(List.of("10.231.0.9"), after(update, "--dns-add"), update.toString());
   }
+
+  // --- stop-first by digest (qits-3259 T1.2) ------------------------------------------------------
+
+  @Test
+  void theLocalDigestOfTheImagesOwnRepositoryPinsIt() {
+    String digest = "sha256:" + "b".repeat(64);
+    assertEquals(
+        java.util.Optional.of(IMAGE + "@" + digest),
+        SwarmDeploymentDriver.pinnedTo(
+            IMAGE,
+            List.of(
+                "mirror.example/qits/qits-gateway@sha256:" + "c".repeat(64),
+                "qits-platform-artifacts:8080/qits/qits-gateway@" + digest)));
+    assertEquals(java.util.Optional.empty(), SwarmDeploymentDriver.pinnedTo(IMAGE, List.of()));
+  }
+
+  @Test
+  void theDigestIsReadFromTheLocalStoreWithoutAPull() {
+    SwarmDeploymentDriver driver = driver();
+    String digest = "sha256:" + "d".repeat(64);
+    cli.script("image inspect", result(0, "qits-platform-artifacts:8080/qits/qits-gateway@" + digest + "\n"));
+
+    assertEquals(java.util.Optional.of(IMAGE + "@" + digest), driver.localDigest(IMAGE));
+    assertEquals(0, cli.count("pull"), "no registry call");
+  }
 }

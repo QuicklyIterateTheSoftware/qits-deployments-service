@@ -268,6 +268,30 @@ public class PdDeployPublishTest {
   }
 
   @Test
+  public void aStopFirstDeploymentRunsTheWarmedUpImageByDigest() {
+    String environmentId = createEnvironment("pub-digest");
+    String digest = "sha256:" + "a".repeat(64);
+    driver.scriptDigest(digest);
+    specs.script(
+        "repo-pub-digest",
+        eu.wohlben.qits.deployments.deployments.control.DeploymentSpecParser.parse(
+            "update_order: stop-first\n", "test"));
+    specs.script(
+        "repo-pub-tag",
+        eu.wohlben.qits.deployments.deployments.control.DeploymentSpecParser.parse("", "test"));
+
+    postRelease("run-pub-digest", "repo-pub-digest", null);
+    awaitSettled(environmentId, 1);
+    String pinned = driver.applied().get(0).imageRef();
+    assertTrue(pinned.endsWith(":" + VERSION + "@" + digest), pinned);
+
+    postRelease("run-pub-tag", "repo-pub-tag", null);
+    awaitSettled(environmentId, 2);
+    String tagged = driver.applied().get(1).imageRef();
+    assertTrue(tagged.endsWith(":" + VERSION), "start-first keeps the tag: " + tagged);
+  }
+
+  @Test
   public void aHostTheFileDoesNotStateIsDerivedFromTheApplicationName() {
     // The derivation the parser cannot do, because it never knows which application it read for:
     // the name without its platform prefix. It happens at registration, where the name is in hand.

@@ -144,6 +144,7 @@ public class FakeDeploymentDriver implements DeploymentDriver {
       new java.util.concurrent.ConcurrentLinkedDeque<>();
 
   public void reset() {
+    digests.clear();
     attachedNetworks.clear();
     queuedConvergences.clear();
     labelledServices = List.of();
@@ -393,6 +394,24 @@ public class FakeDeploymentDriver implements DeploymentDriver {
   @Override
   public String nameOf(ServiceSpec spec) {
     return spec.wireAlias();
+  }
+
+  /** Local digests by tag reference (qits-3259 T1.2): what {@link #localDigest} answers. */
+  private final java.util.Map<String, String> digests = new java.util.concurrent.ConcurrentHashMap<>();
+
+  /** Every pulled image has this local digest from now on; null is none. */
+  public void scriptDigest(String digest) {
+    digests.clear();
+    if (digest != null) {
+      digests.put("*", digest);
+    }
+  }
+
+  @Override
+  public Optional<String> localDigest(String imageRef) {
+    calls.add("digest:" + imageRef);
+    String digest = digests.get("*");
+    return digest == null ? Optional.empty() : Optional.of(imageRef + "@" + digest);
   }
 
   @Override
