@@ -44,6 +44,14 @@ public interface SpecSource {
   }
 
   /**
+   * Where an application declares its public claims (qits-3262): {@link #PUBLIC_PATH} for the main
+   * application, {@code .config/qits/public.<variant>.yml} for a variant — its own, like egress.
+   */
+  static String publicPath(String variant) {
+    return variant == null ? PUBLIC_PATH : ".config/qits/public." + variant + ".yml";
+  }
+
+  /**
    * The rev a released version is read at — <b>fully qualified, and that is the point</b>.
    *
    * <p>The git host resolves a bare {@code 2026.903.113443} perfectly well, but a bare name is
@@ -93,6 +101,9 @@ public interface SpecSource {
    * "no routes".
    */
   String EGRESS_PATH = ".config/qits/egress.yml";
+
+  /** The public claim declaration (qits-3262 C1). */
+  String PUBLIC_PATH = ".config/qits/public.yml";
 
   /**
    * The raw text of {@code path} at {@code rev}, unparsed — the egress declaration's read ({@link

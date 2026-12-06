@@ -337,6 +337,24 @@
           "kind" : "via",
           "via" : "eu.wohlben.qits.deployments.deployments.dto.PdSettingsPreviewDto",
           "site" : "PdSettingsPreviewDto.added()"
+        },
+        {
+          "type" : "eu.wohlben.qits.deployments.deployments.dto.PublicClaimTableDto",
+          "kind" : "assembler",
+          "via" : null,
+          "site" : "PublicClaimTables.current(Instant)"
+        },
+        {
+          "type" : "eu.wohlben.qits.deployments.deployments.dto.PublicClaimTableDto$Claim",
+          "kind" : "mapper",
+          "via" : null,
+          "site" : "PublicClaimTables.contentOf(List, Map, Map, List)"
+        },
+        {
+          "type" : "eu.wohlben.qits.deployments.deployments.dto.PublicClaimTableDto$Refused",
+          "kind" : "mapper",
+          "via" : null,
+          "site" : "PublicClaimTables.contentOf(List, Map, Map, List)"
         }
       ],
       "operations" : [
@@ -378,6 +396,14 @@
           "path" : "/egress-grants",
           "dto" : "eu.wohlben.qits.deployments.deployments.dto.EgressGrantTableDto",
           "kind" : "returns",
+          "cardinality" : "collection"
+        },
+        {
+          "operationId" : "getPublicClaims",
+          "method" : "GET",
+          "path" : "/public-claims",
+          "dto" : "eu.wohlben.qits.deployments.deployments.dto.PublicClaimTableDto",
+          "kind" : "schema",
           "cardinality" : "collection"
         },
         {
@@ -785,6 +811,82 @@
           "dto" : "eu.wohlben.qits.deployments.deployments.control.DeployHold",
           "kind" : "body",
           "cardinality" : "single"
+        }
+      ]
+    },
+    {
+      "entity" : "eu.wohlben.qits.deployments.deployments.entity.PdPublicClaimTable",
+      "table" : "pd_public_claim_table",
+      "marking" : "domain",
+      "reason" : null,
+      "projectionOf" : null,
+      "knownGap" : null,
+      "dtos" : [
+        {
+          "type" : "eu.wohlben.qits.deployments.deployments.dto.PublicClaimTableDto",
+          "kind" : "factory",
+          "via" : null,
+          "site" : "PublicClaimTableDto.of(PdPublicClaimTable, ObjectMapper)"
+        },
+        {
+          "type" : "eu.wohlben.qits.deployments.deployments.dto.PublicClaimTableDto$Claim",
+          "kind" : "via",
+          "via" : "eu.wohlben.qits.deployments.deployments.dto.PublicClaimTableDto",
+          "site" : "PublicClaimTableDto.claims()"
+        },
+        {
+          "type" : "eu.wohlben.qits.deployments.deployments.dto.PublicClaimTableDto$Refused",
+          "kind" : "via",
+          "via" : "eu.wohlben.qits.deployments.deployments.dto.PublicClaimTableDto",
+          "site" : "PublicClaimTableDto.refused()"
+        }
+      ],
+      "operations" : [
+        {
+          "operationId" : "getPublicClaims",
+          "method" : "GET",
+          "path" : "/public-claims",
+          "dto" : "eu.wohlben.qits.deployments.deployments.dto.PublicClaimTableDto",
+          "kind" : "schema",
+          "cardinality" : "collection"
+        }
+      ]
+    },
+    {
+      "entity" : "eu.wohlben.qits.deployments.deployments.entity.PdPublicDeclaration",
+      "table" : "pd_public_declaration",
+      "marking" : "domain",
+      "reason" : null,
+      "projectionOf" : null,
+      "knownGap" : null,
+      "dtos" : [
+        {
+          "type" : "eu.wohlben.qits.deployments.deployments.dto.PublicClaimTableDto",
+          "kind" : "via",
+          "via" : "eu.wohlben.qits.deployments.deployments.dto.PublicClaimTableDto$Claim",
+          "site" : "PublicClaimTableDto.<init>(long, List, List)"
+        },
+        {
+          "type" : "eu.wohlben.qits.deployments.deployments.dto.PublicClaimTableDto$Claim",
+          "kind" : "mapper",
+          "via" : null,
+          "site" : "PublicClaimTables.contentOf(List, Map, Map, List)"
+        },
+        {
+          "type" : "eu.wohlben.qits.deployments.deployments.dto.PublicClaimTableDto$Refused",
+          "kind" : "mapper",
+          "via" : null,
+          "site" : "PublicClaimTables.contentOf(List, Map, Map, List)"
+        }
+      ],
+      "operations" : [
+        {
+          "operationId" : "getPublicClaims",
+          "method" : "GET",
+          "path" : "/public-claims",
+          "dto" : "eu.wohlben.qits.deployments.deployments.dto.PublicClaimTableDto",
+          "kind" : "schema",
+          "cardinality" : "collection"
         }
       ]
     },

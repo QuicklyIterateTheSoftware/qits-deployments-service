@@ -204,6 +204,9 @@ public class DeployService implements ReleaseAnnouncements {
   /** The release's {@code egress.yml}, read beside the spec (epic qits-2523). Never fails a deploy. */
   @Inject EgressDeclarations egress;
 
+  /** The release's {@code public.yml}, read beside the spec (qits-3262). Never fails a deploy. */
+  @Inject PublicDeclarations publicClaims;
+
   /** The repository each application is bound to (qits-3259). */
   @Inject ApplicationBindings bindings;
 
@@ -2302,6 +2305,8 @@ public class DeployService implements ReleaseAnnouncements {
     // that is absent, refused or unreadable is a version with no routes — never this deployment's
     // failure; record() swallows everything.
     egress.record(repository, applicationName, version, SpecSource.egressPath(variant));
+    // The path prefixes it may claim on qits-public (qits-3262), the same way: never a failure.
+    publicClaims.record(repository, applicationName, version, SpecSource.publicPath(variant));
 
     List<Target> targets;
     try {

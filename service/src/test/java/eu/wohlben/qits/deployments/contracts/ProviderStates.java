@@ -190,6 +190,15 @@ public class ProviderStates {
   public static final String AN_EGRESS_GRANT_TABLE_WITH_ONE_ROUTE =
       "an egress grant table with one route";
 
+  /**
+   * The public claim table (qits-3262) holding one claim: {@code qits-onboarding-service}, deployed
+   * ACTIVE at {@link #EGRESS_VERSION} in a tier of its own, whose {@code public.yml} claims {@code
+   * /onboarding/api/redeem}. Every other public declaration is cleared first, and the table is built
+   * at {@link #EGRESS_TABLE_BUILT_AT}, so its version is that instant's epoch millis every run.
+   */
+  public static final String A_PUBLIC_CLAIM_TABLE_WITH_ONE_CLAIM =
+      "a public claim table with one claim";
+
   /** The egress grant table with no route and no refusal, built at {@link #EGRESS_TABLE_BUILT_AT}. */
   public static final String AN_EMPTY_EGRESS_GRANT_TABLE = "an empty egress grant table";
 
@@ -333,6 +342,8 @@ public class ProviderStates {
   @Inject EdgeRouteTables edgeRouteTables;
   @Inject EgressDeclarations egressDeclarations;
   @Inject EgressGrantTables egressGrants;
+  @Inject eu.wohlben.qits.deployments.deployments.control.PublicDeclarations publicDeclarations;
+  @Inject eu.wohlben.qits.deployments.deployments.control.PublicClaimTables publicClaims;
   @Inject FakeProjectDirectory projectDirectory;
   @Inject ProjectEgressGrants projectGrants;
   @Inject SplitCheck splitCheck;
@@ -383,6 +394,7 @@ public class ProviderStates {
     states.put(AN_EGRESS_GRANT_TABLE_WITH_A_PROJECT_ROUTE, this::anEgressGrantTableWithAProjectRoute);
     states.put(AN_EGRESS_GRANT_TABLE_WITH_ONE_ROUTE, this::anEgressGrantTableWithOneRoute);
     states.put(AN_EMPTY_EGRESS_GRANT_TABLE, this::anEmptyEgressGrantTable);
+    states.put(A_PUBLIC_CLAIM_TABLE_WITH_ONE_CLAIM, this::aPublicClaimTableWithOneClaim);
     states.put(A_CLEAN_SPLIT, () -> aSplitCheck(false));
     states.put(A_BRIDGED_SERVICE, () -> aSplitCheck(true));
   }
@@ -544,6 +556,43 @@ public class ProviderStates {
    * Every egress declaration, every project grant and the stored table, gone: the egress states
    * start from nothing.
    */
+  /**
+   * See {@link #A_PUBLIC_CLAIM_TABLE_WITH_ONE_CLAIM}: written like the egress state, the declaration
+   * read the production way ({@code PublicDeclarations#record}).
+   */
+  private Setup aPublicClaimTableWithOneClaim() {
+    awaitIdle();
+    String token = token();
+    String environmentId = createEnvironment("contract-" + token, false);
+    removable.add(environmentId);
+    QuarkusTransaction.requiringNew()
+        .run(
+            () -> {
+              eu.wohlben.qits.deployments.deployments.entity.PdPublicDeclaration.deleteAll();
+              eu.wohlben.qits.deployments.deployments.entity.PdPublicClaimTable.deleteAll();
+            });
+    String application = "qits-onboarding-service";
+    QuarkusTransaction.requiringNew()
+        .run(
+            () -> {
+              PdDeployment row = new PdDeployment();
+              row.id = UUID.randomUUID().toString();
+              row.applicationName = application;
+              row.environmentId = environmentId;
+              row.version = EGRESS_VERSION;
+              row.status = PdDeploymentStatus.ACTIVE;
+              row.createdAt = EGRESS_TABLE_BUILT_AT;
+              row.finishedAt = EGRESS_TABLE_BUILT_AT;
+              row.persist();
+            });
+    specs.scriptText(
+        application, SpecSource.PUBLIC_PATH, "version: 1\nclaims:\n  - prefix: /onboarding/api/redeem\n");
+    publicDeclarations.record(
+        RepositoryRef.ofId(application), application, EGRESS_VERSION, SpecSource.PUBLIC_PATH);
+    publicClaims.current(EGRESS_TABLE_BUILT_AT);
+    return new Setup(new TreeMap<>(), List.of(token));
+  }
+
   private void clearEgress() {
     projectDirectory.reset();
     projectGrants.refresh();

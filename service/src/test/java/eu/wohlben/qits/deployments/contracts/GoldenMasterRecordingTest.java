@@ -513,6 +513,15 @@ class GoldenMasterRecordingTest {
               200,
               null,
               null),
+          // qits-3262: the public claim table qits-public polls, with one claim.
+          new Interaction(
+              ProviderStates.A_PUBLIC_CLAIM_TABLE_WITH_ONE_CLAIM,
+              "getPublicClaims",
+              "GET",
+              "/deployments/api/public-claims",
+              200,
+              null,
+              null),
           // qits-2659: a project's route beside the application's, principal and cookie inject.
           new Interaction(
               ProviderStates.AN_EGRESS_GRANT_TABLE_WITH_A_PROJECT_ROUTE,
