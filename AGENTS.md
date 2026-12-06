@@ -14,11 +14,10 @@ platform's postgres), `FakeIdpClientProvisioner` behind `IdpClientProvisioner` (
 service-client API), `FakeArtifactPurge` behind `ArtifactPurge` (qits-artifacts' purge door,
 qits-1941) and `FakeDatabaseContainers` behind `DatabaseContainers` (the database move's and the
 private postgres' one-shot containers, qits-2175), `FakeEdgeRouteClient` behind `EdgeRouteClient`
-(the three edges' route-table door, qits-2174, qits-2304), `FakePublicEdgeProbe` behind `PublicEdgeProbe` (the
-split check's TLS probe of the public edge, qits-2215), `FakeEgressGrantClient` behind
+(the private edges' route-table door, qits-2174, qits-2304), `FakeEgressGrantClient` behind
 `EgressGrantClient` (qits-egress's grant-table door, qits-2523) and `FakeProjectDirectory` behind
 `ProjectDirectory` (qits-projects' project and wrapper reads, qits-2659) and `FakeHoldIssueDesk`
-behind `HoldIssueDesk` (qits-projects' release request read and issue doors, qits-2803). **Eleven fakes** — the ancestor's stub HTTP server for the topology dissolved
+behind `HoldIssueDesk` (qits-projects' release request read and issue doors, qits-2803). **Ten fakes** — the ancestor's stub HTTP server for the topology dissolved
 when the topology became a repository query, and `FakeDeclarationSeed` went with qits-configuration
 (qits-1393).
 
