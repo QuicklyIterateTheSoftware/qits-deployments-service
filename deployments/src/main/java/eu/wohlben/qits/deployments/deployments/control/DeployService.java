@@ -6276,11 +6276,12 @@ public class DeployService implements ReleaseAnnouncements {
         new RepositoryRef(
             held.repoId,
             held.projectId != null ? held.projectId : named == null ? null : named.projectId,
-            named == null ? null : named.repoName);
+            held.repoName != null ? held.repoName : named == null ? null : named.repoName);
     String application = held.applicationName;
     SpecSource.SpecRead read;
     DeploymentSpec spec;
     String defaultImage = null;
+    String heldMainApplication = null;
     try {
       read = specs.read(repository, SpecSource.tagRev(held.version));
       spec = read.spec();
@@ -6296,6 +6297,7 @@ public class DeployService implements ReleaseAnnouncements {
         DeploymentSpecParser.checkVariant(
             spec, held.variant, mainApplication, path + " of " + mainApplication + "@" + held.version);
         spec = spec.variantOf(mainApplication);
+        heldMainApplication = mainApplication;
       }
     } catch (RuntimeException unreadable) {
       throw new BadGatewayException(
@@ -6306,6 +6308,19 @@ public class DeployService implements ReleaseAnnouncements {
               + " to deploy it: "
               + unreadable.getMessage(),
           unreadable);
+    }
+    // The repository binding and the guarded volumes again (qits-3259): an approval deploys only
+    // what the release itself would have, and the binding may have moved while it was held.
+    try {
+      checkRepositoryBinding(
+          application,
+          heldMainApplication,
+          spec.volumes(),
+          repository,
+          SpecSource.SPEC_PATH + " of " + application + "@" + held.version);
+    } catch (SpecException refused) {
+      throw new ConflictException(
+          "The deployment request " + held.id + " cannot be approved: " + refused.getMessage());
     }
     String healthPath = resolveHealthPath(application, spec, findService(application));
     Target target =
