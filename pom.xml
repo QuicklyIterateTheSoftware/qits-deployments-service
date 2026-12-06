@@ -113,7 +113,7 @@
              read by the consumer pacts. Moves like every internal pin. -->
         <qits.idp-golden-masters.version>2026.1202.215958</qits.idp-golden-masters.version>
         <qits.githost-golden-masters.version>2026.1109.41303</qits.githost-golden-masters.version>
-        <qits.artifacts-golden-masters.version>2026.1204.140944</qits.artifacts-golden-masters.version>
+        <qits.artifacts-golden-masters.version>2026.1206.123542</qits.artifacts-golden-masters.version>
         <qits.edge-golden-masters.version>2026.1115.212737</qits.edge-golden-masters.version>
         <qits.egress-golden-masters.version>2026.1130.155946</qits.egress-golden-masters.version>
         <qits.projects-golden-masters.version>2026.1206.74635</qits.projects-golden-masters.version>
