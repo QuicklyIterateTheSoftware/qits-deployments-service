@@ -15,13 +15,8 @@ public final class EdgeRouteClients {
     return at(url, url);
   }
 
-  public static HttpEdgeRouteClient at(String publicUrl, String privateUrl) {
-    return at(publicUrl, privateUrl, privateUrl);
-  }
-
-  public static HttpEdgeRouteClient at(String publicUrl, String privateUrl, String overlayUrl) {
+  public static HttpEdgeRouteClient at(String privateUrl, String overlayUrl) {
     HttpEdgeRouteClient client = new HttpEdgeRouteClient();
-    client.publicUrl = publicUrl;
     client.privateUrl = privateUrl;
     client.overlayUrl = overlayUrl;
     client.timeoutSeconds = 5;
