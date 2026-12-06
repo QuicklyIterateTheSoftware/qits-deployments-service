@@ -668,6 +668,16 @@ public final class DeploymentSpecParser {
   private static final Map<String, String> OWNED_SHARED_VOLUMES =
       Map.of("qits-edge-letsencrypt", "qits-edge", "qits-edge-private-wireguard", "qits-edge");
 
+  /**
+   * Owned shared volumes that only NAMED applications may read (qits-3259). {@code
+   * qits-edge-private-wireguard} holds the tunnel's private key: qits-gateway may mount it
+   * read-only, a variant of its owner as {@link #OWNED_SHARED_VOLUMES} says, and every other
+   * application is refused. A volume not listed here keeps the plain owned rule (any application
+   * read-only).
+   */
+  private static final Map<String, Set<String>> SHARED_VOLUME_READERS =
+      Map.of("qits-edge-private-wireguard", Set.of("qits-gateway"));
+
   /** The one option a mount may carry — {@link ServiceExtras.Mount}'s grammar, and no more. */
   private static final String READ_ONLY = "ro";
 
@@ -939,6 +949,9 @@ public final class DeploymentSpecParser {
                 + " — drop one of the two (qits-2523)");
       }
     }
+    if (application != null && !variantFile) {
+      checkVolumeReaders(volumes, application, null, source);
+    }
     if (renamedFrom != null && renamedFrom.equals(application)) {
       // Only visible when `application` is stated: with it absent the effective name is the
       // repository's, which this parser has never been told. The downstream arm is inert for that
@@ -1076,6 +1089,7 @@ public final class DeploymentSpecParser {
               + RENAMED_FROM
               + "` is not allowed in a variant file — a variant has no predecessor to retire");
     }
+    checkVolumeReaders(spec.volumes(), spec.application(), mainApplication, source);
     for (DeploymentSpec.VolumeSpec volume : spec.volumes()) {
       String owner =
           volume.scope() == DeploymentSpec.VolumeSpec.Scope.SHARED
@@ -1102,6 +1116,50 @@ public final class DeploymentSpecParser {
                 + READ_ONLY
                 + "`");
       }
+    }
+  }
+
+  /**
+   * Refuses a {@link #SHARED_VOLUME_READERS reader-bound} shared volume mounted by an application
+   * that is neither one of its named readers nor a variant of its owner (qits-3259). Only the
+   * deployer knows the effective application name of a file that does not state it, so {@code
+   * DeployService} calls this too.
+   *
+   * @param application the application the file deploys as
+   * @param mainApplication the main application when the file is a variant, else null
+   */
+  public static void checkVolumeReaders(
+      List<DeploymentSpec.VolumeSpec> volumes,
+      String application,
+      String mainApplication,
+      String source) {
+    for (DeploymentSpec.VolumeSpec volume : volumes) {
+      if (volume.scope() != DeploymentSpec.VolumeSpec.Scope.SHARED) {
+        continue;
+      }
+      Set<String> readers = SHARED_VOLUME_READERS.get(volume.name());
+      if (readers == null || readers.contains(application)) {
+        continue;
+      }
+      String owner = OWNED_SHARED_VOLUMES.get(volume.name());
+      if (mainApplication != null && mainApplication.equals(owner)) {
+        continue;
+      }
+      throw new SpecException(
+          source
+              + ": `"
+              + VOLUMES
+              + "` names `"
+              + volume.name()
+              + "`, which only "
+              + String.join(", ", new java.util.TreeSet<>(readers))
+              + " and variants of "
+              + owner
+              + " may mount — it holds a secret of "
+              + owner
+              + ", and "
+              + application
+              + " is not one of them (qits-3259)");
     }
   }
 

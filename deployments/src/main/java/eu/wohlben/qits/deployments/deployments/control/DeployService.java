@@ -2297,7 +2297,21 @@ public class DeployService implements ReleaseAnnouncements {
 
     List<Target> targets;
     try {
-      targets = register(applicationName, spec, causationId, variant, defaultImage);
+      if (variant == null && spec != null) {
+        // A file that does not state `application:` is only known here as the application it is
+        // (qits-3259): the tunnel key's volume is refused to anyone but its named readers.
+        DeploymentSpecParser.checkVolumeReaders(
+            spec.volumes(), applicationName, null, SpecSource.SPEC_PATH + " of " + applicationName);
+      }
+    } catch (SpecException refused) {
+      LOG.warnf("Refusing %s@%s: %s", applicationName, version, refused.getMessage());
+      failure = "[" + refused.getMessage() + "]";
+    }
+    try {
+      targets =
+          failure != null
+              ? alreadyRegistered(applicationName, variant)
+              : register(applicationName, spec, causationId, variant, defaultImage);
     } catch (RuntimeException e) {
       // Registration is a local transaction, so this is a bug rather than an outage — and a bug
       // here is exactly the shape that once cost an hour of silence: a fire-and-forget sender,

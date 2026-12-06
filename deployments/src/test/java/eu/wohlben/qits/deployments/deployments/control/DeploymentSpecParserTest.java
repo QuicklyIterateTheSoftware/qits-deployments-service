@@ -1836,4 +1836,31 @@ class DeploymentSpecParserTest {
         messageOf("volumes: shared:qits-edge-private-wireguard:/import/edge-wireguard\n");
     assertTrue(message.contains("only read-only"), message);
   }
+
+  @Test
+  void noApplicationButTheGatewayMayReadTheTunnelKey() {
+    String message =
+        messageOf(
+            "application: qits-mirror\n"
+                + "volumes: shared:qits-edge-private-wireguard:/import/edge-wireguard:ro\n");
+    assertTrue(message.contains("only qits-gateway and variants of qits-edge may mount"), message);
+    // A file that states no application is checked where its name is known.
+    SpecException later =
+        assertThrows(
+            SpecException.class,
+            () ->
+                DeploymentSpecParser.checkVolumeReaders(
+                    parse("volumes: shared:qits-edge-private-wireguard:/k:ro\n").volumes(),
+                    "qits-ci",
+                    null,
+                    SOURCE));
+    assertTrue(later.getMessage().contains("qits-ci is not one of them"), later.getMessage());
+    // The owner's variants keep their mount; the certificate volume keeps today's rule.
+    DeploymentSpecParser.checkVolumeReaders(
+        parse("volumes: shared:qits-edge-private-wireguard:/k:ro\n").volumes(),
+        "qits-edge-private",
+        "qits-edge",
+        SOURCE);
+    parse("application: qits-mirror\nvolumes: shared:qits-edge-letsencrypt:/c:ro\n");
+  }
 }
