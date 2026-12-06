@@ -31,6 +31,33 @@ public class PdDeploymentRequestRepository
    * newest request that names one, as its {@code SoftwareRelease} carried it. Empty for an
    * application no request ever named a project for — a hand-announced or bootstrapped one.
    */
+  /**
+   * The newest request of {@code applicationName} that names its repository (by id or by name) and
+   * whose deployment went live: the repository the application is bound to (qits-3259). A request
+   * that never ran — refused, failed, held — binds nothing, so a refused squatter cannot take the
+   * name over by being refused. Empty for an application never live from a named repository.
+   */
+  public Optional<PdDeploymentRequest> latestWithRepositoryOf(String applicationName) {
+    return getEntityManager()
+        .createQuery(
+            "select r from PdDeploymentRequest r, PdDeployment d where d.id = r.deploymentId"
+                + " and r.applicationName = :applicationName"
+                + " and (r.repoId is not null or r.repoName is not null)"
+                + " and d.status in :live order by r.seq desc",
+            PdDeploymentRequest.class)
+        .setParameter("applicationName", applicationName)
+        .setParameter(
+            "live",
+            List.of(
+                PdDeploymentStatus.ACTIVE,
+                PdDeploymentStatus.SUPERSEDED,
+                PdDeploymentStatus.SCALED_TO_ZERO))
+        .setMaxResults(1)
+        .getResultList()
+        .stream()
+        .findFirst();
+  }
+
   public Optional<String> latestProjectIdOf(String applicationName) {
     return getEntityManager()
         .createQuery(

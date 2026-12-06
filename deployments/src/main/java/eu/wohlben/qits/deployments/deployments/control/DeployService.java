@@ -204,6 +204,9 @@ public class DeployService implements ReleaseAnnouncements {
   /** The release's {@code egress.yml}, read beside the spec (epic qits-2523). Never fails a deploy. */
   @Inject EgressDeclarations egress;
 
+  /** The repository each application is bound to (qits-3259). */
+  @Inject ApplicationBindings bindings;
+
   /** Ports one application took over from another (qits-3259 T1.3). */
   @Inject PublishOwners publishOwners;
 
@@ -2153,6 +2156,8 @@ public class DeployService implements ReleaseAnnouncements {
         }
         spec = read.spec();
         DeploymentSpecParser.checkVariant(spec, variant, mainApplication, source);
+        checkRepositoryBinding(
+            spec.application(), mainApplication, spec.volumes(), repository, source);
         // Whose settings its inherit_settings: names — the one fact the file cannot state.
         spec = spec.variantOf(mainApplication);
       } catch (RuntimeException e) {
@@ -2301,10 +2306,14 @@ public class DeployService implements ReleaseAnnouncements {
     List<Target> targets;
     try {
       if (variant == null && spec != null) {
-        // A file that does not state `application:` is only known here as the application it is
-        // (qits-3259): the tunnel key's volume is refused to anyone but its named readers.
-        DeploymentSpecParser.checkVolumeReaders(
-            spec.volumes(), applicationName, null, SpecSource.SPEC_PATH + " of " + applicationName);
+        // The release's repository is the identity the file cannot choose (qits-3259). A variant
+        // is checked in deployVariants, where its main application is known.
+        checkRepositoryBinding(
+            applicationName,
+            null,
+            spec.volumes(),
+            repository,
+            SpecSource.SPEC_PATH + " of " + applicationName);
       }
     } catch (SpecException refused) {
       LOG.warnf("Refusing %s@%s: %s", applicationName, version, refused.getMessage());
@@ -3517,6 +3526,7 @@ public class DeployService implements ReleaseAnnouncements {
     request.projectId =
         canonicalProjectId(
             release.repository() == null ? null : release.repository().projectId());
+    request.repoName = release.repository() == null ? null : release.repository().repoName();
     request.qualityGate = PdQualityGate.UNMET;
     request.createdAt = Instant.now();
     requests.persist(request);
@@ -5164,6 +5174,40 @@ public class DeployService implements ReleaseAnnouncements {
         plan.inherited(),
         // ingress, tls, public_name and the rest of the direct-access keys (qits-3260).
         plan.access());
+  }
+
+  /**
+   * Refuses a file whose application, or whose main application for a variant, is bound to another
+   * repository ({@link ApplicationBindings}), and a guarded shared volume mounted from a repository
+   * that may not ({@link DeploymentSpecParser#checkVolumeReaders}, {@link
+   * DeploymentSpecParser#checkVolumeRepository}). qits-3259.
+   */
+  private void checkRepositoryBinding(
+      String application,
+      String mainApplication,
+      List<DeploymentSpec.VolumeSpec> volumes,
+      RepositoryRef repository,
+      String source) {
+    for (String name : mainApplication == null
+        ? List.of(application)
+        : List.of(mainApplication, application)) {
+      Optional<String> conflict = bindings.conflict(name, repository);
+      if (conflict.isPresent()) {
+        throw new SpecException(source + ": " + conflict.get());
+      }
+    }
+    DeploymentSpecParser.checkVolumeReaders(volumes, application, mainApplication, source);
+    String slug = null;
+    if (repository != null && repository.projectId() != null) {
+      // The release names its project by id or by slug; the event comes from the platform, never
+      // from the file, so a slug the listing cannot resolve is still the release's own word.
+      String id = projectSlugs.idOf(repository.projectId());
+      slug = projectSlugs.slugOf(id != null ? id : repository.projectId());
+      slug = slug != null ? slug : repository.projectId();
+    }
+    String named =
+        slug == null || repository.repoName() == null ? null : slug + "/" + repository.repoName();
+    DeploymentSpecParser.checkVolumeRepository(volumes, application, mainApplication, named, source);
   }
 
   /**

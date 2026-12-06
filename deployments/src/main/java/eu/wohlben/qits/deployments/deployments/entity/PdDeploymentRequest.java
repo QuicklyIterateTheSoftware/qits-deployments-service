@@ -186,6 +186,10 @@ public class PdDeploymentRequest extends PanacheEntityBase implements CausedRow 
   @Column(name = "project_id")
   public String projectId;
 
+  /** The repository's name, as the release stated it (V30, qits-3259); null before that. */
+  @Column(name = "repo_name")
+  public String repoName;
+
   /**
    * Whether this request may proceed. See {@link PdQualityGate}: {@code MET}, unless the release was
    * held ({@link #deployHold}) or declared no spec.

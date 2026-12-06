@@ -1891,4 +1891,48 @@ class DeploymentSpecParserTest {
     assertTrue(spec.access().publicName());
     assertEquals(DeploymentDriver.PublishMode.INGRESS, spec.publishMode());
   }
+
+  @Test
+  void guardedVolumesNeedTheirApplicationsRepository() {
+    var key = parse("volumes: shared:qits-edge-private-wireguard:/k:ro\n").volumes();
+    // The gateway's own repository may read the tunnel key; the same name from another may not.
+    DeploymentSpecParser.checkVolumeRepository(
+        key, "qits-gateway", null, "qits/qits-gateway-service", SOURCE);
+    SpecException squat =
+        assertThrows(
+            SpecException.class,
+            () ->
+                DeploymentSpecParser.checkVolumeRepository(
+                    key, "qits-gateway", null, "qits/evil-service", SOURCE));
+    assertTrue(
+        squat.getMessage().contains("only the repository qits/qits-gateway-service may release"),
+        squat.getMessage());
+    assertThrows(
+        SpecException.class,
+        () -> DeploymentSpecParser.checkVolumeRepository(key, "qits-gateway", null, null, SOURCE));
+    // A variant of the owner reads it from the owner's repository only.
+    DeploymentSpecParser.checkVolumeRepository(
+        key, "qits-edge-private", "qits-edge", "qits/qits-edge-service", SOURCE);
+    assertThrows(
+        SpecException.class,
+        () ->
+            DeploymentSpecParser.checkVolumeRepository(
+                key, "qits-edge-private", "qits-edge", "qits/evil-service", SOURCE));
+    // A read-write mount of the certificate volume needs the owner's repository too...
+    var writes = DeploymentSpecParser.parseVariant("volumes: shared:qits-edge-letsencrypt:/c\n", SOURCE).volumes();
+    DeploymentSpecParser.checkVolumeRepository(
+        writes, "qits-edge-private", "qits-edge", "qits/qits-edge-service", SOURCE);
+    assertThrows(
+        SpecException.class,
+        () ->
+            DeploymentSpecParser.checkVolumeRepository(
+                writes, "qits-edge-private", "qits-edge", "other/qits-edge-service", SOURCE));
+    // ...and its read-only mount keeps today's rule: any repository.
+    DeploymentSpecParser.checkVolumeRepository(
+        parse("volumes: shared:qits-edge-letsencrypt:/c:ro\n").volumes(),
+        "qits-mirror",
+        null,
+        "qits/qits-mirror-service",
+        SOURCE);
+  }
 }

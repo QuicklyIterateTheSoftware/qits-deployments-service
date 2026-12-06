@@ -682,6 +682,14 @@ public final class DeploymentSpecParser {
   private static final Map<String, Set<String>> SHARED_VOLUME_READERS =
       Map.of("qits-edge-private-wireguard", Set.of("qits-gateway"));
 
+  /**
+   * The repository each application named in {@link #OWNED_SHARED_VOLUMES} and {@link
+   * #SHARED_VOLUME_READERS} must be released from (qits-3259): {@code <project slug>/<repository>}.
+   * The application name in a file is the writer's choice; the releasing repository is not.
+   */
+  static final Map<String, String> VOLUME_APPLICATION_REPOSITORIES =
+      Map.of("qits-edge", "qits/qits-edge-service", "qits-gateway", "qits/qits-gateway-service");
+
   /** The one option a mount may carry — {@link ServiceExtras.Mount}'s grammar, and no more. */
   private static final String READ_ONLY = "ro";
 
@@ -1187,6 +1195,56 @@ public final class DeploymentSpecParser {
               + ", and "
               + application
               + " is not one of them (qits-3259)");
+    }
+  }
+
+  /**
+   * Refuses a guarded shared volume mounted from the wrong repository (qits-3259): a read-write
+   * mount of an {@link #OWNED_SHARED_VOLUMES owned} volume needs the owner's repository, and any
+   * mount of a {@link #SHARED_VOLUME_READERS reader-bound} one needs the repository of the owner (for
+   * the owner's variants) or of the named reader. The plain read-only mount of an owned volume that
+   * binds no readers ({@code qits-edge-letsencrypt}) is not checked. A release that does not say
+   * which repository it came from is refused a guarded mount.
+   *
+   * @param repository {@code <project slug>/<repository name>} of the release, or null when unknown
+   */
+  public static void checkVolumeRepository(
+      List<DeploymentSpec.VolumeSpec> volumes,
+      String application,
+      String mainApplication,
+      String repository,
+      String source) {
+    for (DeploymentSpec.VolumeSpec volume : volumes) {
+      if (volume.scope() != DeploymentSpec.VolumeSpec.Scope.SHARED) {
+        continue;
+      }
+      String owner = OWNED_SHARED_VOLUMES.get(volume.name());
+      if (owner == null) {
+        continue;
+      }
+      boolean readerBound = SHARED_VOLUME_READERS.containsKey(volume.name());
+      if (volume.readOnly() && !readerBound) {
+        continue;
+      }
+      String claimant =
+          !volume.readOnly() || owner.equals(mainApplication) ? owner : application;
+      String wanted = VOLUME_APPLICATION_REPOSITORIES.get(claimant);
+      if (wanted != null && wanted.equals(repository)) {
+        continue;
+      }
+      throw new SpecException(
+          source
+              + ": `"
+              + VOLUMES
+              + "` names `"
+              + volume.name()
+              + "` as "
+              + claimant
+              + ", which only the repository "
+              + (wanted == null ? "(none)" : wanted)
+              + " may release — this release came from "
+              + (repository == null ? "a repository it did not name" : repository)
+              + " (qits-3259)");
     }
   }
 
