@@ -1284,70 +1284,33 @@ class DeploymentSpecParserTest {
   }
 
   @Test
-  void eachExposureValueParsesInItsOwnSpelling() {
+  void eachExposureValueParsesInTheSpellingTheEventCarries() {
     assertEquals(DeploymentDriver.Exposure.PUBLIC, parse("exposure: public\n").exposure());
     assertEquals(DeploymentDriver.Exposure.PRIVATE, parse("exposure: private\n").exposure());
-    assertEquals(DeploymentDriver.Exposure.BOTH, parse("exposure: both\n").exposure());
     assertEquals("public", DeploymentDriver.Exposure.PUBLIC.wire());
     assertEquals("private", DeploymentDriver.Exposure.PRIVATE.wire());
-    assertEquals("both", DeploymentDriver.Exposure.BOTH.wire());
-    assertEquals(3, DeploymentDriver.Exposure.values().length);
+    assertEquals(2, DeploymentDriver.Exposure.values().length);
   }
 
   @Test
-  void bothIsRoutedAsPublicAndKeepsItsDatabaseOnThePrivateServer() {
-    // qits-2819: the transitional value is public for every edge and private for its database.
-    assertEquals(DeploymentDriver.Exposure.PUBLIC, DeploymentDriver.Exposure.BOTH.routing());
-    assertEquals(DeploymentDriver.Exposure.PUBLIC, DeploymentDriver.Exposure.PUBLIC.routing());
-    assertEquals(DeploymentDriver.Exposure.PRIVATE, DeploymentDriver.Exposure.PRIVATE.routing());
-    assertEquals(DatabaseServer.PRIVATE, DatabaseServer.forExposure(DeploymentDriver.Exposure.BOTH));
-    assertEquals(DatabaseServer.PRIVATE, DatabaseServer.forExposure(DeploymentDriver.Exposure.PRIVATE));
-    assertEquals(DatabaseServer.PUBLIC, DatabaseServer.forExposure(DeploymentDriver.Exposure.PUBLIC));
+  void bothIsRefusedBecauseAServiceSitsOnOneNetwork() {
+    // qits-2174: `both` put one service on qits-net and qits-private at once — a bridge. It is
+    // refused with its own sentence, not read as a typo.
+    String message = messageOf("exposure: both\n");
+    assertTrue(
+        message.endsWith(
+            "`both` would put one service on qits-net and qits-private at once; a service is"
+                + " public or private (qits-2174)"),
+        message);
+    assertTrue(message.contains("line 1"), message);
   }
 
   @Test
-  void bothIsRefusedForEachEdgeAndForTheDeployer() {
-    // qits-2819: an edge or the deployer on the two networks is a bridge, never a transition.
-    for (String application :
-        List.of("qits-edge", "qits-edge-private", "qits-edge-overlay", "qits-deployments")) {
-      String message = messageOf("application: " + application + "\nexposure: both\n");
-      assertTrue(
-          message.contains("`exposure: both` is refused for " + application), message);
-      assertTrue(message.contains("(qits-2819)"), message);
-    }
-  }
-
-  @Test
-  void bothIsRefusedForAnySpecDeployingTheEdgesImage() {
-    String message = messageOf("application: qits-edge-other\nimage: qits-edge\nexposure: both\n");
-    assertTrue(message.contains("deploying the image qits-edge"), message);
-    assertTrue(message.contains("(qits-2819)"), message);
-    // ...and an ordinary service may say it.
-    assertEquals(
-        DeploymentDriver.Exposure.BOTH,
-        parse("application: qits-idp\nexposure: both\n").exposure());
-  }
-
-  @Test
-  void bothIsRefusedForAVariantOfTheEdgeThatInheritsItsImage() {
-    SpecException thrown =
-        assertThrows(
-            SpecException.class,
-            () ->
-                DeploymentSpecParser.checkVariant(
-                    parse("application: qits-edge-third\nexposure: both\n"),
-                    "third",
-                    "qits-edge",
-                    "deployments.third.yml"));
-    assertTrue(thrown.getMessage().contains("(qits-2819)"), thrown.getMessage());
-  }
-
-  @Test
-  void aBadExposureIsRefusedNamingTheThreeAndCaseCounts() {
+  void aBadExposureIsRefusedNamingTheTwoAndCaseCounts() {
     // A typo read as `public` would put an application meant for the tunnel alone on the public
     // edge, so it is a refusal rather than a default.
     String message = messageOf("exposure: internal\n");
-    assertTrue(message.contains("`exposure` must be `public`, `private` or `both`"), message);
+    assertTrue(message.contains("`exposure` must be `public` or `private`"), message);
     assertTrue(message.contains("internal"), message);
     assertTrue(messageOf("exposure: Private\n").contains("`exposure`"));
     assertTrue(messageOf("exposure:\n").contains("`exposure`"));

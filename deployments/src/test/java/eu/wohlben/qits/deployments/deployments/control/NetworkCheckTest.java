@@ -54,64 +54,6 @@ class NetworkCheckTest {
         findings.misplaced());
   }
 
-  private static DeploymentDriver.LabelledService both(String service, String placement) {
-    DeploymentDriver.LabelledService placed = placed(service, placement);
-    Map<String, String> labels = new HashMap<>(placed.labels());
-    labels.put(DeploymentDriver.EXPOSURE_LABEL, "both");
-    return new DeploymentDriver.LabelledService(service, labels);
-  }
-
-  @Test
-  void aServiceLabelledBothOnTheTwoIsCountedAndNoFinding() {
-    // qits-2819: the transitional exposure is no bridge, but it is counted so a leftover shows.
-    NetworkCheck.Findings findings =
-        NetworkCheck.check(
-            List.of(both("dev-qits-idp", FLAT + "," + PRIVATE), placed("dev-qits-ci", FLAT)),
-            Map.of("dev-qits-idp", Set.of(FLAT, PRIVATE), "dev-qits-ci", Set.of(FLAT)),
-            FLAT,
-            PRIVATE);
-
-    assertTrue(findings.clean(), findings.toString());
-    assertEquals(List.of("dev-qits-idp"), findings.both());
-  }
-
-  @Test
-  void anEdgeOrTheDeployerLabelledBothOnTheTwoIsStillBridged() {
-    // qits-2819: `both` is for ordinary services; the label exempts neither an edge nor the
-    // deployer.
-    Map<String, Set<String>> attached = new HashMap<>();
-    List<DeploymentDriver.LabelledService> services = new java.util.ArrayList<>();
-    for (String app :
-        List.of("qits-edge", "qits-edge-private", "qits-edge-overlay", "qits-deployments")) {
-      services.add(both(app, FLAT + "," + PRIVATE));
-      attached.put(app, Set.of(FLAT, PRIVATE));
-    }
-
-    NetworkCheck.Findings findings = NetworkCheck.check(services, attached, FLAT, PRIVATE);
-
-    assertEquals(List.of(), findings.both());
-    assertEquals(
-        List.of("qits-deployments", "qits-edge", "qits-edge-overlay", "qits-edge-private"),
-        findings.bridged().stream().map(SplitCheckDto.Bridged::service).toList());
-    assertTrue(!findings.clean());
-  }
-
-  @Test
-  void aServiceLabelledBothOnOneNetworkIsMisplacedAndNotCounted() {
-    NetworkCheck.Findings findings =
-        NetworkCheck.check(
-            List.of(both("dev-qits-idp", FLAT + "," + PRIVATE)),
-            Map.of("dev-qits-idp", Set.of(FLAT)),
-            FLAT,
-            PRIVATE);
-
-    assertEquals(List.of(), findings.both());
-    assertEquals(List.of(), findings.bridged());
-    assertEquals(
-        List.of(new SplitCheckDto.Misplaced("dev-qits-idp", FLAT + "," + PRIVATE, List.of(FLAT))),
-        findings.misplaced());
-  }
-
   @Test
   void aServiceOnAnotherNetworkThanItsLabelIsMisplaced() {
     NetworkCheck.Findings findings =

@@ -81,9 +81,7 @@ import org.jboss.logging.Logger;
  * on it) — or, for a {@code private} service, the encrypted {@code
  * qits.deployments.swarm.private-network}, and <b>never the two at once</b> (qits-2174): a service on
  * both would be a bridge between them, so {@link #apply} refuses any argv that attaches both, and
- * the one network is written on the service as {@link #PLACEMENT_LABEL}. The one exception is the
- * transitional {@code exposure: both} (qits-2819, for qits-2737 only): it joins the flat network
- * and then the private one, and its placement label names the two, comma-separated. {@code qits-platform} was a
+ * the one network is written on the service as {@link #PLACEMENT_LABEL}. {@code qits-platform} was a
  * third, and went with the plane whose services ran on it; {@link #removeLeftoverPlatformNetwork}
  * removes the overlay once nothing is left on it, and a service still attached to it is drift. The
  * per-application networks the caller asks for are dropped, deliberately and out loud.
@@ -851,16 +849,6 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
       LOG.warnf("Refusing to deploy %s: %s", name, refusal);
       return new ApplyResult(ApplyOutcome.REFUSED, refusal);
     }
-    if (spec.exposure() == Exposure.BOTH && !bothExempt(spec, self)) {
-      // The parser refuses these first (qits-2819); this is the belt, before anything is asked of
-      // the runtime, whichever path — create or update — the deployment would take.
-      String refusal =
-          spec.applicationName()
-              + " may not say exposure both: an edge or the deployer on qits-net and qits-private"
-              + " at once is a bridge (qits-2819)";
-      LOG.warnf("Refusing to deploy %s: %s", name, refusal);
-      return new ApplyResult(ApplyOutcome.REFUSED, refusal);
-    }
     boolean exists = serviceExists(target);
     // A declared volume the live service does not have can only reach it through a CREATE — see
     // `missingDeclaredVolume`. Never for a self-update: removing the service this process answers
@@ -880,7 +868,6 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
         exists && !self && missingVolume == null && missingAlias == null
             ? networkDrift(target, networks)
             : NetworkDrift.NONE;
-    networkState = leavingBoth(spec, target, networkState);
     String drift = networkState.recreate();
     // The private edge as resolver (qits-2117): asked once, for a private service that is not an
     // edge, and used three ways — the drift below, the create's --dns, and a self-update's
@@ -947,9 +934,8 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     }
     // A service sits on one network (qits-2174): an argv that would leave it on the flat one AND
     // the private one is a bridge between them, and it is refused before anything below removes,
-    // reaps or runs. The one exception is an ORDINARY service whose spec says both (qits-2819,
-    // transitional for qits-2737) — never the deployer, never an edge (`bothExempt`).
-    String bridge = bothExempt(spec, self) ? null : bridgeRefusal(target, argv);
+    // reaps or runs. There is no exception — not for the deployer, not for an edge.
+    String bridge = bridgeRefusal(target, argv);
     if (bridge != null) {
       LOG.warnf("Refusing to deploy %s: %s", name, bridge);
       return new ApplyResult(ApplyOutcome.REFUSED, bridge);
@@ -2450,8 +2436,7 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
   }
 
   /**
-   * Whether this spec takes the private edge as resolver: {@code private} or {@code both}
-   * (qits-2819: so it reaches private names), and not an edge. An
+   * Whether this spec takes the private edge as resolver: {@code private}, and not an edge. An
    * edge on the overlay would resolve through itself or its sibling, and the public edge resolves
    * the world for the world — none of the three gets one.
    */
@@ -3628,8 +3613,7 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
 
   /**
    * The placement and routing labels (qits-2174), as {@code key=value} — {@link #EXPOSURE_LABEL},
-   * {@link #PLACEMENT_LABEL} (the one network the service is put on, or for {@code both} the two,
-   * comma-separated) and then {@link
+   * {@link #PLACEMENT_LABEL} (the one network the service is put on) and then {@link
    * RouteLabels#labels()}. Written on the SERVICE only: a service label is not part of the task
    * template, so adding or changing one never restarts a task, which is what lets the startup
    * backfill write them onto every live service.
@@ -3638,7 +3622,7 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     List<String> labels = new ArrayList<>();
     labels.add(EXPOSURE_LABEL + "=" + spec.exposure().wire());
     if (!networks.isEmpty()) {
-      labels.add(PLACEMENT_LABEL + "=" + String.join(",", networks));
+      labels.add(PLACEMENT_LABEL + "=" + networks.get(0));
     }
     labels.addAll(spec.routing().labels());
     return List.copyOf(labels);
@@ -3695,37 +3679,6 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
       return service + " would sit on " + flat + " and " + hidden + " at once; refused (qits-2174)";
     }
     return null;
-  }
-
-  /**
-   * Whether {@code spec} may sit on the two networks (qits-2819): it says {@code both}, it is not
-   * this deployer, not an edge by application, and not deploying the edge's image. The parser
-   * refuses the others already; this is the belt at the last line before the argv runs.
-   */
-  boolean bothExempt(ServiceSpec spec, boolean self) {
-    return spec.exposure() == Exposure.BOTH
-        && !self
-        && !isEdge(spec)
-        && DeploymentSpecParser.bothRefusal(spec.applicationName(), imageName(spec.imageRef()))
-            == null;
-  }
-
-  /** The last path segment of an image reference, without tag or digest. */
-  static String imageName(String imageRef) {
-    if (imageRef == null) {
-      return null;
-    }
-    String name = imageRef;
-    int digest = name.indexOf('@');
-    if (digest >= 0) {
-      name = name.substring(0, digest);
-    }
-    int slash = name.lastIndexOf('/');
-    int colon = name.lastIndexOf(':');
-    if (colon > slash) {
-      name = name.substring(0, colon);
-    }
-    return name.substring(slash + 1);
   }
 
   /** The network an attachment names: {@code <net>} or {@code name=<net>[,alias=…]}. */
@@ -4271,16 +4224,13 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
   /**
    * The ONE overlay a service is on, by its exposure (qits-2174): {@code public} the flat one,
    * {@code private} the private one — the value of its {@link #PLACEMENT_LABEL}. Empty only when
-   * that network is not configured. {@code both} (qits-2819, transitional) is the flat one and then
-   * the private one. See the class javadoc.
+   * that network is not configured. See the class javadoc.
    */
   List<String> collapse(ServiceSpec spec) {
     Set<String> networks = new LinkedHashSet<>();
-    if (spec.exposure() == Exposure.BOTH) {
-      addIfConfigured(networks, placement(Exposure.PUBLIC));
-      addIfConfigured(networks, placement(Exposure.PRIVATE));
-    } else {
-      addIfConfigured(networks, placement(spec.exposure()));
+    String placement = placement(spec.exposure());
+    if (placement != null) {
+      networks.add(placement);
     }
     List<String> dropped =
         spec.networks().stream().filter(network -> !networks.contains(network)).toList();
@@ -4293,16 +4243,7 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     return List.copyOf(networks);
   }
 
-  private static void addIfConfigured(Set<String> networks, String network) {
-    if (network != null) {
-      networks.add(network);
-    }
-  }
-
-  /**
-   * The network a one-network exposure places a service on — null when that network is not
-   * configured. {@code both} is never asked: {@link #collapse} asks for its two halves.
-   */
+  /** The network an exposure places a service on — null when that network is not configured. */
   private String placement(Exposure exposure) {
     String network = exposure == Exposure.PRIVATE ? privateNetwork : flatNetwork;
     return network == null || network.isBlank() ? null : network.strip();
@@ -4478,33 +4419,6 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
   }
 
   /**
-   * A service leaving qits-private for qits-net alone with resolvers in its spec — {@code both} →
-   * {@code public} (qits-2819) — is recreated rather than updated: it was created with the resolver
-   * edge's VIP first in its {@code --dns}, an ordinary update states no resolvers, and a VIP it can
-   * no longer reach would be asked first on every lookup. With none (an edge, or a live list that
-   * cannot be read) it leaves by the rolling update, as before.
-   */
-  NetworkDrift leavingBoth(ServiceSpec spec, String service, NetworkDrift state) {
-    if (state.recreate() != null
-        || wantsPrivateEdgeResolvers(spec)
-        || privateNetwork == null
-        || !state.extras().contains(privateNetwork.strip())) {
-      return state;
-    }
-    List<String> live = liveNameservers(service).orElse(List.of());
-    if (live.isEmpty()) {
-      return state;
-    }
-    return new NetworkDrift(
-        "it leaves "
-            + privateNetwork.strip()
-            + ", and its resolvers "
-            + live
-            + " were set for it",
-        List.of());
-  }
-
-  /**
    * What {@link #networkDrift} found: {@code recreate} is why the service is removed and created
    * again (its placement network is missing) or null; {@code extras} are the networks it is on
    * beside its placement, which the update leaves with {@code --network-rm} (qits-2174).
@@ -4515,10 +4429,9 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
 
   /**
    * The live service's exposure, off the networks it is attached to: on the flat one (and not the
-   * private one) {@code public}, on the private one (and not the flat one) {@code private}, on the
-   * two {@code both} (qits-2819, transitional — the split check reports a bridge that is not
-   * labelled both). Empty, with a WARN, when it is on neither; empty too when it cannot be
-   * established. The caller answers empty with {@code public}.
+   * private one) {@code public}, on the private one (and not the flat one) {@code private}. A
+   * service on the two is drift, never an exposure (qits-2174): empty, with a WARN. Empty too when
+   * it cannot be established, which the caller answers with {@code public}.
    */
   @Override
   public Optional<Exposure> liveExposure(String name) {
@@ -4531,14 +4444,11 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
       if (live.isEmpty()) {
         return Optional.empty();
       }
-      if (onBoth(live.get())) {
-        return Optional.of(Exposure.BOTH);
-      }
       Optional<Exposure> exposure = exposureOf(live.get());
       if (exposure.isEmpty()) {
         LOG.warnf(
-            "%s is on %s: a service sits on one of the managed networks, so this is drift and not"
-                + " an exposure; its next deployment puts it right",
+            "%s is on %s: a service sits on one network, so this is drift and not an exposure;"
+                + " its next deployment puts it right",
             service, live.get());
       }
       return exposure;
@@ -4600,15 +4510,6 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
    * public}, the private one without the flat one {@code private}, anything else — the two, or
    * neither — nothing.
    */
-  private boolean onBoth(Set<String> live) {
-    return flatNetwork != null
-        && privateNetwork != null
-        && !flatNetwork.isBlank()
-        && !privateNetwork.isBlank()
-        && live.contains(flatNetwork.strip())
-        && live.contains(privateNetwork.strip());
-  }
-
   private Optional<Exposure> exposureOf(Set<String> live) {
     boolean flat = flatNetwork != null && live.contains(flatNetwork.strip());
     boolean hidden = privateNetwork != null && live.contains(privateNetwork.strip());

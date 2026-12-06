@@ -1545,37 +1545,21 @@ public interface DeploymentDriver {
    *       always has. The public edge routes it.
    *   <li><b>{@code private}</b> joins the encrypted {@code qits-private} overlay only. Only the
    *       private edge, reached over the tunnel, routes it.
-   *   <li><b>{@code both}</b> — TRANSITIONAL, for qits-2737 only (qits-2819) — joins the two, and
-   *       gets the resolver edge's VIP first in its DNS as a private service does, so it reaches
-   *       private names, the private postgres among them. The public edge routes it ({@link
-   *       #routing()}), and its database lives on the PRIVATE server ({@code
-   *       DatabaseServer#forExposure}), so public → both moves the database and both → private
-   *       moves nothing. Every deployment of one
-   *       logs a WARN naming qits-2737, and the split check counts them. Remove the value before
-   *       qits-2737 closes.
    * </ul>
    *
-   * <p><b>Otherwise a service sits on exactly one network</b> (qits-2174): the swarm driver refuses
-   * any argv that would attach both networks to a service that is not {@code both}. The class rides
-   * {@code DeploymentActive.exposure} as {@link #routing()}{@code .wire()}, and a frame without the
-   * field reads as {@code public}.
+   * <p><b>A service sits on exactly one network</b> (qits-2174). There was a third value, {@code
+   * both}, which joined the two and so bridged them; the parser refuses it, and the swarm driver
+   * refuses any argv that would attach both networks. The wire alias is set on the one network. The
+   * class rides {@code DeploymentActive.exposure} as {@link #wire()}, and a frame without the field
+   * reads as {@code public}.
    */
   enum Exposure {
     PUBLIC,
-    PRIVATE,
-    BOTH;
+    PRIVATE;
 
-    /** The spelling in {@code .config/qits/deployments.yml} and on the service's exposure label. */
+    /** The spelling in {@code .config/qits/deployments.yml} and on the wire. */
     public String wire() {
       return name().toLowerCase(java.util.Locale.ROOT);
-    }
-
-    /**
-     * Which edge routes it: {@link #BOTH} is routed as {@link #PUBLIC} (qits-2819). What {@code
-     * DeploymentActive.exposure} carries, so no edge ever reads {@code both}.
-     */
-    public Exposure routing() {
-      return this == BOTH ? PUBLIC : this;
     }
   }
 

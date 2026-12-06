@@ -4135,139 +4135,15 @@ class SwarmDeploymentDriverTest {
   }
 
   @Test
-  void aServiceSitsOnExactlyOneNetworkUnlessItSaysBoth() {
-    // qits-2174: one network for each class — except the transitional `both` (qits-2819).
+  void aServiceSitsOnExactlyOneNetworkWhateverItsExposure() {
+    // qits-2174: there is no third value any more, so the collapse is one network for each.
     SwarmDeploymentDriver driver = driverWithAnAlias();
+    for (DeploymentDriver.Exposure exposure : DeploymentDriver.Exposure.values()) {
+      assertEquals(1, driver.collapse(exposed(exposure)).size(), exposure.toString());
+    }
     assertEquals(List.of("qits-net"), driver.collapse(exposed(DeploymentDriver.Exposure.PUBLIC)));
     assertEquals(
         List.of("qits-private"), driver.collapse(exposed(DeploymentDriver.Exposure.PRIVATE)));
-    assertEquals(
-        List.of("qits-net", "qits-private"),
-        driver.collapse(exposed(DeploymentDriver.Exposure.BOTH)));
-  }
-
-  // --- qits-2819: the transitional exposure both ------------------------------------------------
-
-  @Test
-  void aBothServiceJoinsQitsNetAndQitsPrivateWithItsAliasesOnEach() {
-    SwarmDeploymentDriver driver = driverWithAnAlias();
-    DeploymentDriver.ServiceSpec spec = exposed(DeploymentDriver.Exposure.BOTH);
-
-    List<String> argv = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
-
-    assertEquals(
-        List.of(
-            "--network", "name=qits-net,alias=registry.dev.localhost",
-            "--network", "name=qits-private,alias=registry.dev.localhost"),
-        networkArguments(argv));
-  }
-
-  @Test
-  void aBothServiceIsLabelledBothAndPlacedOnTheTwo() {
-    SwarmDeploymentDriver driver = driver();
-    DeploymentDriver.ServiceSpec spec = exposed(DeploymentDriver.Exposure.BOTH);
-
-    List<String> labels = SwarmDeploymentDriver.serviceLabels(spec, driver.collapse(spec));
-
-    assertTrue(labels.contains(DeploymentDriver.EXPOSURE_LABEL + "=both"), labels.toString());
-    assertTrue(
-        labels.contains(DeploymentDriver.PLACEMENT_LABEL + "=qits-net,qits-private"),
-        labels.toString());
-  }
-
-  @Test
-  void aBothServiceGetsTheResolverEdgesVipFirstAsAPrivateOneDoes() {
-    SwarmDeploymentDriver driver = driverWithUpstreams();
-    scriptPrivateEdge("10.231.0.5");
-    DeploymentDriver.ServiceSpec spec = exposed(DeploymentDriver.Exposure.BOTH);
-
-    List<String> argv = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
-
-    assertTrue(driver.wantsPrivateEdgeResolvers(spec));
-    assertEquals(List.of("10.231.0.5", "9.9.9.9", "1.1.1.1"), dnsArguments(argv, "--dns"));
-  }
-
-  @Test
-  void aPublicServiceMovedToBothIsRecreatedOnTheTwoAndNotRefusedAsABridge() {
-    SwarmDeploymentDriver driver = driverWithUpstreams();
-    scriptLiveNetworks("flatnetid0000000000000001\n");
-    scriptPrivateEdge("10.231.0.5");
-
-    DeploymentDriver.ApplyResult applied = driver.apply(exposed(DeploymentDriver.Exposure.BOTH));
-
-    assertEquals(DeploymentDriver.ApplyOutcome.APPLIED, applied.outcome(), applied.detail());
-    assertEquals(List.of("docker", "service", "rm", "dev-qits-gateway"), cli.matching("service rm"));
-    List<String> created = cli.matching("service create");
-    assertEquals(
-        List.of("--network", "qits-net", "--network", "qits-private"), networkArguments(created));
-    assertEquals(List.of("10.231.0.5", "9.9.9.9", "1.1.1.1"), dnsArguments(created, "--dns"));
-  }
-
-  @Test
-  void aBothServiceMovedToPrivateLeavesQitsNetByARollingUpdate() {
-    SwarmDeploymentDriver driver = driverWithUpstreams();
-    scriptLiveNetworks("flatnetid0000000000000001\nprivnetid0000000000000002\n");
-    scriptPrivateEdge("10.231.0.5");
-    cli.script(
-        SwarmDeploymentDriver.SPEC_DNS_FORMAT,
-        result(0, "{\"Nameservers\":[\"10.231.0.5\",\"9.9.9.9\",\"1.1.1.1\"]}\n"));
-
-    DeploymentDriver.ApplyResult applied = driver.apply(exposed(DeploymentDriver.Exposure.PRIVATE));
-
-    assertEquals(DeploymentDriver.ApplyOutcome.APPLIED, applied.outcome(), applied.detail());
-    assertTrue(cli.matching("service rm").isEmpty(), "not a recreate");
-    assertEquals(List.of("qits-net"), dnsArguments(cli.matching("service update"), "--network-rm"));
-  }
-
-  @Test
-  void aBothServiceMovedBackToPublicIsRecreatedWithoutItsResolvers() {
-    SwarmDeploymentDriver driver = driverWithUpstreams();
-    scriptLiveNetworks("flatnetid0000000000000001\nprivnetid0000000000000002\n");
-    cli.script(
-        SwarmDeploymentDriver.SPEC_DNS_FORMAT,
-        result(0, "{\"Nameservers\":[\"10.231.0.5\",\"9.9.9.9\"]}\n"));
-
-    DeploymentDriver.ApplyResult applied = driver.apply(spec());
-
-    assertEquals(DeploymentDriver.ApplyOutcome.APPLIED, applied.outcome(), applied.detail());
-    assertEquals(List.of("docker", "service", "rm", "dev-qits-gateway"), cli.matching("service rm"));
-    List<String> created = cli.matching("service create");
-    assertEquals(List.of("--network", "qits-net"), networkArguments(created));
-    assertEquals(List.of(), dnsArguments(created, "--dns"));
-  }
-
-  @Test
-  void anEdgeThatSaysBothIsRefusedAsABridgeByTheDriverToo() {
-    // qits-2819: the parser refuses it first; this is the belt at the argv.
-    SwarmDeploymentDriver driver = driver();
-    for (String application : List.of("qits-edge", "qits-edge-private", "qits-edge-overlay")) {
-      DeploymentDriver.ServiceSpec edge =
-          shaped(application, "dev-" + application, DeploymentDriver.Exposure.BOTH);
-
-      assertFalse(driver.bothExempt(edge, false), application);
-      DeploymentDriver.ApplyResult applied = driver.apply(edge);
-      assertEquals(DeploymentDriver.ApplyOutcome.REFUSED, applied.outcome(), application);
-      assertTrue(applied.detail().contains("may not say exposure both"), applied.detail());
-    }
-    assertTrue(cli.matching("service create").isEmpty());
-  }
-
-  @Test
-  void onlyAnOrdinaryBothServiceIsExemptFromTheBridgeRefusal() {
-    SwarmDeploymentDriver driver = driver();
-    DeploymentDriver.ServiceSpec both = exposed(DeploymentDriver.Exposure.BOTH);
-
-    assertTrue(driver.bothExempt(both, false));
-    assertFalse(driver.bothExempt(both, true), "never the deployer's own service");
-    assertFalse(driver.bothExempt(exposed(DeploymentDriver.Exposure.PUBLIC), false));
-    assertFalse(
-        driver.bothExempt(
-            shaped("qits-deployments", "dev-qits-deployments", DeploymentDriver.Exposure.BOTH),
-            false),
-        "the deployer by name");
-    assertEquals("qits-edge", SwarmDeploymentDriver.imageName("registry.example:5000/qits/qits-edge:2026.1.1"));
-    assertEquals("qits-edge", SwarmDeploymentDriver.imageName("qits/qits-edge@sha256:abc"));
-    assertEquals("qits-edge", SwarmDeploymentDriver.imageName("qits-edge"));
   }
 
 
@@ -4566,9 +4442,9 @@ class SwarmDeploymentDriverTest {
 
     scriptLiveNetworks("flatnetid0000000000000001\nprivnetid0000000000000002\n");
     assertEquals(
-        Optional.of(DeploymentDriver.Exposure.BOTH),
+        Optional.empty(),
         driver.liveExposure("dev-qits-gateway"),
-        "on the two is the transitional both (qits-2819), which announces as public");
+        "on the two is drift, never adopted as an exposure (qits-2174)");
 
     scriptLiveNetworks("");
     assertEquals(Optional.empty(), driver.liveExposure("dev-qits-gateway"), "cannot say");

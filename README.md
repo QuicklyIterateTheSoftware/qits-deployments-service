@@ -81,7 +81,7 @@ health_cmd: pg_isready -U postgres   # instead of health_path; runs inside the c
 resources: postgresql:db             # a database of its own, injected as QITS_RESOURCE_DB_*
 update_order: start-first            # default | stop-first for anything that cannot overlap itself
 publish_mode: host                   # default | ingress for a port swarm's routing mesh holds
-exposure: public                     # default | private (qits-private only) | both (transitional, qits-2819)
+exposure: public                     # default | private (qits-private only); `both` is refused
 cap_add: NET_ADMIN                   # extra capabilities, no CAP_ prefix; NET_ADMIN is the only one granted
 sysctls: net.ipv4.ip_forward=0       # kernel parameters as <name>=<value>; only forwarding OFF can be set
 image: qits-edge                     # the image pulled, qits/<image>:<version>; default: the application
@@ -131,11 +131,11 @@ application and does not inherit the main file's value.
 the default, and every file today — joins `qits-net` exactly as before; `private` joins only the
 encrypted `qits-private` overlay (`network create -d overlay --attachable --opt encrypted --subnet
 10.231.0.0/20 --label qits.platform.deployments.network=private qits-private`, made by the deployer
-the first time a service needs it), which only the private edge over the tunnel reaches. `both` is
-**transitional** (qits-2819, for qits-2737 only; the owner, 2026-11-29): it joins the two and is
-otherwise public — see *Placement*. The wire alias is set on each network the service joins.
-`DeploymentActive.exposure` carries the routing class (`both` as `public`), and a frame without it
-reads as `public`. A live service whose networks lack its placement is removed and created again, once —
+the first time a service needs it), which only the private edge over the tunnel reaches. `both`,
+which joined the two, is refused by the parser (qits-2174; qits-2819 re-admitted it while
+qits-2737 moved the public services private, and qits-2837 refused it again) — see *Placement*. The wire alias is set
+on the one network. `DeploymentActive.exposure` carries the class, and a frame without it reads as
+`public`. A live service whose networks lack its placement is removed and created again, once —
 never the deployer itself — and with no `exposure` declared a service on `qits-net` compares equal
 and is updated in place as always.
 
@@ -402,14 +402,17 @@ spelling (`qits.cd.*`, `qits.pd.*`) count as unlabelled: adoptable, never protec
 when it is `private` (`qits.deployments.swarm.flat-network` / `private-network`). A service on both
 would be a bridge between them, so:
 
-- the driver refuses, before any create or update, an argv that would attach both networks to a
-  service whose spec does not say `both` — the deployment is `REFUSED` with `<svc> would sit on
-  qits-net and qits-private at once; refused (qits-2174)`;
+- the parser refuses `exposure: both` — `` `both` would put one service on qits-net and qits-private
+  at once; a service is public or private (qits-2174) ``;
+- the driver refuses, before any create or update, an argv that would attach both networks — the
+  deployment is `REFUSED` with `<svc> would sit on qits-net and qits-private at once; refused
+  (qits-2174)`;
 - drift reads **every** network a live service is attached to except swarm's `ingress`. A missing
   placement network is the remove-and-create it always was; the placement network present with
   others besides is a rolling `service update --network-rm <extra>` under the service's own
   `update_order` (WARN `<svc> leaves <extra>: a service sits on <placement> alone`), so a start-first
-  service leaves with no outage;
+  service leaves with no outage. A live service on both networks is drift, never adopted as an
+  exposure;
 - the leftover `qits-platform` overlay is removed (`docker network rm qits-platform`, INFO `removed
   the leftover qits-platform overlay`) at startup and on each observation pass once `docker network
   inspect qits-platform --format '{{len .Containers}}'` answers 0. No other network is ever removed
@@ -430,44 +433,14 @@ containers, one per network, sharing the volume `qits-dbmove-<id>`, and two copi
 names on the same server stay a rename in place. No service, and no other container, ever joins
 both networks.
 
-**`exposure: both` is the one exception, and it is transitional** (qits-2819): the owner allows it
-while qits-2737 moves the remaining public services private, as long as none is left on it when
-qits-2737 closes; the value is then refused again. A `both` service:
-
-- joins `qits-net` and then `qits-private`, the wire alias on each; its placement label is
-  `qits-net,qits-private`;
-- gets the resolver edge's VIP first in its `--dns`, exactly as a private service does, so private
-  names resolve to the VIP and answer, and public names still resolve (the resolver edge answers
-  them too). An edge gets none, as for `private`;
-- is routed as `public`: its exposure label says `both`, but the route tables put it in the public
-  table with exposure `public`, and `DeploymentActive.exposure` is `public`, so its host and DNS
-  record do not change and the private edges do not serve it;
-- keeps its postgres claim on the PRIVATE server, as a private service does
-  (`DatabaseServer.forExposure`; the owner's correction of 2026-11-29: the data moves first, the
-  network after). public → both moves the database to the private server, streamed, as public →
-  private does; both → private moves nothing; both → public moves it back. It reaches
-  `<env>-qits-oci-postgresql-private` because it is on `qits-private`;
-- logs, on every deployment, WARN `<app>: transitional exposure both; remove before qits-2737
-  closes`, and the split check counts it.
-
-public → both recreates the service once (its placement gains a network). both → private does not:
-`qits-net` is extra beside a present placement, so it leaves by a rolling `--network-rm`, and its
-`--dns` already names the VIP. both → public recreates when the live service has a `--dns`, which would still ask a VIP it
-can no longer reach; without one (an edge) it leaves `qits-private` by the rolling update. **`both` is refused for the edges and the deployer**: the parser refuses it for `qits-edge`,
-`qits-edge-private`, `qits-edge-overlay`, `qits-deployments` and any spec deploying the image
-`qits-edge` (a variant of `qits-edge` without its own `image:` included), naming qits-2819; the
-driver refuses their deployment too, as a belt; and the split check reports an edge or the
-deployer on both networks as `bridged` whatever its label says. The public edge's own transition
-needs are qits-2773 and qits-2774.
-
 **The placement is written on the service as labels**, beside the bookkeeping ones and on the
 SERVICE only (`--label` on create, `--label-add` on update, never `--container-label`), so writing
 one never restarts a task. They are the one source the route tables and the network check read:
 
 | label | value |
 |---|---|
-| `qits.platform.deployments.exposure` | `public`, `private` or `both` (transitional) |
-| `qits.platform.deployments.placement` | the one network: `qits-net` or `qits-private`; `qits-net,qits-private` for `both` |
+| `qits.platform.deployments.exposure` | `public` or `private` |
+| `qits.platform.deployments.placement` | the one network: `qits-net` or `qits-private` |
 | `qits.platform.deployments.hosts` | the browser host labels, comma-joined; empty when routeless |
 | `qits.platform.deployments.routes` | the path prefixes, comma-joined, primary first |
 | `qits.platform.deployments.upstream-port` | `upstream_port` (default 8080) |
@@ -493,11 +466,9 @@ qits-2215; `deployments/control/SplitCheck`). On the observation pass at most ev
 - **Networks** (`NetworkCheck`): every labelled service's attached networks (all but `ingress`,
   read like the drift check), off the same `service ls` the route tables were just built from.
   `bridged` is a service on both `qits-net` and `qits-private`; `misplaced` is one whose attached
-  networks are not exactly its `qits.platform.deployments.placement` label. Exempt from `bridged`
-  only is a service labelled `both` and on exactly the two (qits-2819): it is no finding, WARN
-  `transitional exposure both: <svc>; remove before qits-2737 closes`, and counted in the result
-  line. One ERROR per finding: `network bridge: <svc> on [<nets>]`, `network misplaced: <svc>
-  labelled <net> but on [<nets>]`.
+  networks are not exactly its `qits.platform.deployments.placement` label. Nothing is exempt. One
+  ERROR per finding: `network bridge: <svc> on [<nets>]`, `network misplaced: <svc> labelled <net>
+  but on [<nets>]`.
 - **The public edge** (`PublicEdgeProbe`, `edgehost/TlsPublicEdgeProbe`): every application in the
   private route table with a browser host must NOT be served there. The deployer is private and its
   resolvers ask a private-kind edge first, so a plain request would reach that edge; the probe

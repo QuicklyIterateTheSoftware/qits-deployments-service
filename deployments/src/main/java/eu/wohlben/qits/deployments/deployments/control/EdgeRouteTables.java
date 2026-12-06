@@ -42,8 +42,7 @@ import org.jboss.logging.Logger;
  * builds nothing: a table built from it would withdraw every route the edges serve.
  *
  * <ul>
- *   <li><b>{@code public}</b> (qits-edge): every service with exposure {@code public} (or the
- *       transitional {@code both}, qits-2819, routed and listed as {@code public}) and a
+ *   <li><b>{@code public}</b> (qits-edge): every service with exposure {@code public} and a
  *       non-empty {@code routes} label; every private one with routes is in {@code withdrawn}, by
  *       its host, so the public edge's {@code /main-navigation} leaves it out.
  *   <li><b>{@code private}</b> (qits-edge-private and qits-edge-overlay): every service with
@@ -303,10 +302,6 @@ public class EdgeRouteTables {
         continue;
       }
       String exposure = service.label(DeploymentDriver.EXPOSURE_LABEL);
-      if (DeploymentDriver.Exposure.BOTH.wire().equals(exposure)) {
-        // Transitional (qits-2819): routed as public, and no edge ever reads `both`.
-        exposure = PUBLIC;
-      }
       if (!PUBLIC.equals(exposure) && !PRIVATE.equals(exposure)) {
         // Not placed yet (the backfill has not reached it) or a value nobody wrote: no table can
         // say which edge serves it, so neither does.

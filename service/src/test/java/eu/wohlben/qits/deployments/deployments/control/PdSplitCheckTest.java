@@ -160,58 +160,6 @@ class PdSplitCheckTest {
   }
 
   @Test
-  void aServiceOnTransitionalBothIsNoFindingAndIsCountedInTheResultLine() {
-    // qits-2819: on the two networks and labelled both — no bridge, but counted so a leftover shows.
-    driver.scriptLabelledServices(
-        List.of(
-            service("qits-sc-stt", "private", "qits-private", "sc-stt"),
-            service("qits-sc-idp", "both", "qits-net,qits-private", "sc-idp")));
-    driver.scriptAttachedNetworks("dev-qits-sc-stt", Set.of("qits-private"));
-    driver.scriptAttachedNetworks("dev-qits-sc-idp", Set.of("qits-net", "qits-private"));
-    tables.rebuild(T1);
-
-    List<String> lines = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
-    java.util.logging.Logger logger = java.util.logging.Logger.getLogger(SplitCheck.class.getName());
-    java.util.logging.Handler handler =
-        new java.util.logging.Handler() {
-          @Override
-          public void publish(java.util.logging.LogRecord record) {
-            lines.add(
-                record.getMessage() + " " + java.util.Arrays.toString(record.getParameters()));
-          }
-
-          @Override
-          public void flush() {}
-
-          @Override
-          public void close() {}
-        };
-    logger.addHandler(handler);
-    SplitCheckDto result;
-    try {
-      result = check.run(T1).orElseThrow();
-    } finally {
-      logger.removeHandler(handler);
-    }
-
-    assertTrue(result.ok(), result.toString());
-    assertEquals(List.of(), result.bridged());
-    assertEquals(List.of(), result.misplaced());
-    assertEquals(
-        List.of("sc-stt"),
-        result.privateApps().stream().map(SplitCheckDto.PrivateApp::host).toList(),
-        "a both service is in the public table, so it is not probed as private");
-    assertTrue(
-        lines.stream()
-            .anyMatch(line -> line.contains("edge, 1 services on transitional exposure both (qits-2737)")),
-        lines.toString());
-    assertTrue(
-        lines.stream()
-            .anyMatch(line -> line.startsWith("transitional exposure both: dev-qits-sc-idp;")),
-        lines.toString());
-  }
-
-  @Test
   void aRuntimeThatCannotBeReadChecksNothingAndKeepsTheLastResult() {
     aCleanEstate();
     SplitCheckDto first = check.run(T1).orElseThrow();

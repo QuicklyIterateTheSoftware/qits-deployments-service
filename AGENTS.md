@@ -821,26 +821,15 @@ cutover depends on the update order, and the parser's ceiling exists because of 
   `health-timeout-seconds` for a `stop-first` application — otherwise swarm's verdict becomes this
   process's timeout. That wait sits on the one deploy worker, which is why the key is capped.
 
-**`exposure` is the fourth such key** (qits-1976) — `public` (default, every file today), `private`
-or `both`, case-sensitive, anything else refused naming the three. It decides two things, both here:
-the networks (`SwarmDeploymentDriver.collapse`: `public` → `[qits-net]`, `private` →
-`[qits-private]`, `both` → `[qits-net, qits-private]`, the per-env and per-app `PdNetworks` names
-still dropped) and `DeploymentActive.exposure`, the class each edge filters its routes on. Six
+**`exposure` is the fourth such key** (qits-1976) — `public` (default) or `private`,
+case-sensitive, anything else refused naming the two; `both` is refused by name
+(`DeploymentSpecParser.BOTH_REFUSAL`, qits-2174). qits-2819 re-admitted `both` as a transition
+while qits-2737 moved the public services private, and qits-2837 removed it again once no spec said
+it: do not bring back `Exposure.BOTH`, `routing()`, `bothExempt` or a comma-separated placement
+label. It decides two things, both here: the networks (`SwarmDeploymentDriver.collapse`: `public` →
+`[qits-net]`, `private` → `[qits-private]`, the per-env and per-app `PdNetworks` names still
+dropped) and `DeploymentActive.exposure`, the class each edge filters its routes on. Five
 things about it, each easy to undo by accident:
-
-- **`both` is transitional** (qits-2819, for qits-2737 only; qits-2174 had refused it). It is
-  `both` in the spec, on `Exposure` and on the exposure label, and PUBLIC everywhere else:
-  `Exposure.routing()` is what `DeploymentActive.exposure` carries and the route tables file it
-  under (`public`), while `DatabaseServer.forExposure` puts its claim on the PRIVATE server, so
-  public → both moves the database and both → private moves nothing (owner, 2026-11-29: data
-  first, network after). Like `private` it gets the resolver edge's VIP first in its `--dns`
-  (`wantsPrivateEdgeResolvers` is `!= PUBLIC`). The parser refuses it for the three edges, the
-  deployer and the `qits-edge` image (`DeploymentSpecParser.bothRefusal`); `apply` skips
-  `bridgeRefusal` only for an ordinary `both` service (`bothExempt`), and `NetworkCheck` still
-  reports an edge or the deployer on the two as bridged, while it counts an ordinary one instead;
-  `DeployService` logs one WARN naming qits-2737 per deploy; `leavingBoth` recreates a service
-  leaving `qits-private` for `qits-net` while its live spec holds a `--dns`, so no resolver list
-  naming an unreachable VIP survives. Remove all of it when qits-2737 closes.
 
 - **`qits-private` is made by the deployer, encrypted at birth.** `ensureNetwork` treats it as the
   second collapsed network and `buildNetworkCreateArgv` gives it its own argv — `network create -d
@@ -1996,7 +1985,7 @@ by accident:
   still deploys; `EgressDeclarationParserTest` holds every rule.
 - **The table is PUSHED to qits-egress; qits-egress never pulls it.** qits-egress is public (on
   qits-net, so qits-edge can call it) and this service is private, and a public service cannot reach
-  a private one — `exposure: both` was refused then (qits-2174; re-admitted as a transition by qits-2819), and the dossier's original pull design was
+  a private one — `exposure: both` is refused (qits-2174), and the dossier's original pull design was
   corrected on the thread on 2026-11-25 for exactly that. So the shape is the edge route tables':
   `EgressGrantClient` the seam, `egresshost/HttpEgressGrantClient` the copy of
   `HttpEdgeRouteClient` (`PUT`/`GET <qits.deployments.egress.url>/grant-table`, the `GitHostBearer`

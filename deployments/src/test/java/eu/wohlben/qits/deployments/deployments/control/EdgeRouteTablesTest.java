@@ -101,28 +101,6 @@ class EdgeRouteTablesTest {
   }
 
   @Test
-  void aBothServiceIsInThePublicTableAsPublicAndNotInThePrivateOne() {
-    // qits-2819: the transitional `both` is routed as public, and no edge ever reads `both`.
-    var idp = service("dev-qits-idp", "qits-idp", "both", "/idp", "idp", Map.of());
-
-    var tables = EdgeRouteTables.contentsOf(List.of(idp), NAMES);
-
-    assertEquals(
-        List.of(
-            new EdgeRouteTableDto.Application(
-                "dev",
-                "qits-idp",
-                "public",
-                "idp",
-                null,
-                List.of(new EdgeRouteTableDto.Endpoint("/idp", "dev-qits-idp", 8080)),
-                List.of())),
-        tables.get(EdgeRouteTables.PUBLIC).applications());
-    assertEquals(List.of(), tables.get(EdgeRouteTables.PUBLIC).withdrawn());
-    assertEquals(List.of(), tables.get(EdgeRouteTables.PRIVATE).applications());
-  }
-
-  @Test
   void theEdgesRoutelessServicesAndUnplacedServicesAreInNoTable() {
     var services =
         List.of(

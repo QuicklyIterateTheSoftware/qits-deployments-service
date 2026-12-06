@@ -35,7 +35,7 @@ import java.util.regex.Pattern;
  * aliases: registry.${QITS_ENVIRONMENT}.localhost   # extra names on the shared network
  * update_order: start-first            # default | stop-first for anything single-writer
  * publish_mode: host                   # default | ingress for a port the routing mesh holds
- * exposure: public                     # default | private (qits-private only) | both (transitional, qits-2819)
+ * exposure: public                     # default | private (qits-private only); `both` is refused
  * cap_add: NET_ADMIN                   # extra Linux capabilities, no CAP_ prefix; NET_ADMIN only
  * sysctls: net.ipv4.ip_forward=0       # kernel parameters, &lt;name&gt;=&lt;value&gt;; forwarding OFF only
  * image: qits-edge                     # the image pulled, qits/<image>:<version>; default the app
@@ -201,15 +201,11 @@ import java.util.regex.Pattern;
  * <p><b>{@code exposure} is which networks the service joins, and which edge routes it.</b> {@code
  * public} (the default, and every file today) joins the flat {@code qits-net} exactly as before;
  * {@code private} joins the encrypted {@code qits-private} overlay only, so only the private edge
- * over the tunnel can reach it. <b>{@code both} is transitional</b> (qits-2819, for qits-2737
- * only): it joins the two, takes the resolver edge's VIP first in its DNS as a private service does,
- * is routed by the public edge, and keeps its database on the PRIVATE server, so public → both
- * moves the database and both → private moves nothing. Every deployment of it logs a WARN naming qits-2737; remove the
- * value before qits-2737 closes. Otherwise a service sits on exactly one network (qits-2174). The
- * wire alias is set on each network the service joins, and the class rides {@code
- * DeploymentActive.exposure} as its routing class ({@code both} as {@code public}), which is what
- * each edge filters its routes on. The values are case-sensitive and anything else is refused,
- * naming the three. A change of class on a live service
+ * over the tunnel can reach it. <b>A service sits on exactly one network</b> (qits-2174): {@code
+ * both}, which joined the two and so made a bridge between them, is refused with a sentence of its
+ * own rather than as a typo. The wire alias is set on the one network, and the class rides {@code
+ * DeploymentActive.exposure}, which is what each edge filters its routes on. The values are
+ * case-sensitive and anything else is refused, naming the two. A change of class on a live service
  * is a {@code service rm} and a create — swarm restates no network on an update — so the deployer
  * recreates a service whose live networks lack its placement, once, and never its own.
  *
@@ -466,6 +462,13 @@ public final class DeploymentSpecParser {
   private static final String MEMORY = "memory";
   private static final String EXPOSURE = "exposure";
 
+  /** The retired third exposure (qits-2174), refused by name — see {@link #exposure}. */
+  private static final String BOTH_EXPOSURE = "both";
+
+  /** The refusal of {@code exposure: both}, word for word (qits-2174). */
+  static final String BOTH_REFUSAL =
+      "`both` would put one service on qits-net and qits-private at once; a service is public or"
+          + " private (qits-2174)";
   private static final String CAP_ADD = "cap_add";
   private static final String SYSCTLS = "sysctls";
   private static final String IMAGE = "image";
@@ -934,12 +937,6 @@ public final class DeploymentSpecParser {
               + "` beside "
               + (routes.isEmpty() ? "no routes at all" : String.join(",", routes)));
     }
-    if (exposure == DeploymentDriver.Exposure.BOTH) {
-      String refusal = bothRefusal(application, image);
-      if (refusal != null) {
-        throw new SpecException(source + ": " + refusal);
-      }
-    }
     return new DeploymentSpec(
         availableOnEnv,
         deployBranches,
@@ -967,41 +964,6 @@ public final class DeploymentSpecParser {
         variants,
         imageDefaults,
         new DeploymentDriver.InheritedSettings(null, inheritSettings));
-  }
-
-  /**
-   * The applications that may never say {@code exposure: both} (qits-2819): the three edges and
-   * this deployer. An edge on both networks is a bridge between the internet-facing or tunnel side
-   * and the other overlay; the deployer must not bridge the networks it places everything on.
-   */
-  static final Set<String> NEVER_BOTH =
-      Set.of("qits-edge", "qits-edge-private", "qits-edge-overlay", "qits-deployments");
-
-  /** The edge's image: a spec deploying it is an edge whatever its application is called. */
-  static final String EDGE_IMAGE = "qits-edge";
-
-  /**
-   * Why a spec deploying {@code application} from {@code image} may not say {@code both}, or null
-   * (qits-2819). Public so the driver asks the same question of the spec it is handed.
-   */
-  public static String bothRefusal(String application, String image) {
-    if (application != null && NEVER_BOTH.contains(application)) {
-      return "`"
-          + EXPOSURE
-          + ": both` is refused for "
-          + application
-          + ": an edge or the deployer on qits-net and qits-private at once is a bridge; `both` is"
-          + " for ordinary services only (qits-2819)";
-    }
-    if (EDGE_IMAGE.equals(image)) {
-      return "`"
-          + EXPOSURE
-          + ": both` is refused for a spec deploying the image "
-          + EDGE_IMAGE
-          + ": an edge on qits-net and qits-private at once is a bridge; `both` is for ordinary"
-          + " services only (qits-2819)";
-    }
-    return null;
   }
 
   /**
@@ -1046,14 +1008,6 @@ public final class DeploymentSpecParser {
     if (!spec.variants().isEmpty()) {
       throw new SpecException(
           source + ": `" + VARIANTS + "` belongs in the main deployments.yml, never in a variant");
-    }
-    if (spec.exposure() == DeploymentDriver.Exposure.BOTH && spec.image() == null) {
-      // A variant with no `image:` deploys the main file's, which defaults to the main
-      // application's name: an edge's variant is an edge (qits-2819).
-      String refusal = bothRefusal(mainApplication, mainApplication);
-      if (refusal != null) {
-        throw new SpecException(source + ": " + refusal);
-      }
     }
     if (spec.renamedFrom() != null) {
       throw new SpecException(
@@ -1757,17 +1711,20 @@ public final class DeploymentSpecParser {
   }
 
   /**
-   * Which network the service joins and which edge routes it. Three values, case-sensitive, in
-   * the spelling of {@link DeploymentDriver.Exposure#wire()}.
+   * Which network the service joins and which edge routes it. Two values, case-sensitive, in the
+   * spelling {@link DeploymentDriver.Exposure#wire()} puts on the event.
    *
-   * <p><b>{@code both} is accepted again, as a transition</b> (qits-2819): qits-2174 refused it,
-   * and the owner re-admitted it on 2026-11-29 while qits-2737 moves the remaining public services
-   * private. It goes once qits-2737 is done.
+   * <p><b>{@code both} is refused by name</b> (qits-2174): it was the third value, and it put one
+   * service on qits-net and qits-private at once — a bridge between the two networks. Its own
+   * sentence rather than the generic one, because a file that says it is no typo.
    *
    * <p>Refused rather than defaulted, like every other value here — and more sharply: a typo read
    * as {@code public} would put an application meant for the tunnel alone on the public edge.
    */
   private static DeploymentDriver.Exposure exposure(String value, String source, int line) {
+    if (BOTH_EXPOSURE.equals(value)) {
+      throw error(source, line, BOTH_REFUSAL);
+    }
     for (DeploymentDriver.Exposure candidate : DeploymentDriver.Exposure.values()) {
       if (candidate.wire().equals(value)) {
         return candidate;
@@ -1780,10 +1737,8 @@ public final class DeploymentSpecParser {
             + EXPOSURE
             + "` must be `"
             + DeploymentDriver.Exposure.PUBLIC.wire()
-            + "`, `"
-            + DeploymentDriver.Exposure.PRIVATE.wire()
             + "` or `"
-            + DeploymentDriver.Exposure.BOTH.wire()
+            + DeploymentDriver.Exposure.PRIVATE.wire()
             + "`, got: "
             + value);
   }

@@ -22,9 +22,7 @@ import org.jboss.logging.Logger;
  *
  * <ol>
  *   <li><b>Networks</b> ({@link NetworkCheck}): no service on both qits-net and qits-private, and
- *       every labelled service on exactly the network its placement label names. A service on the
- *       transitional exposure {@code both} (qits-2819) is no finding; it is counted, and each is
- *       named in a WARN, so a leftover before qits-2737 closes shows. One ERROR per
+ *       every labelled service on exactly the network its placement label names. One ERROR per
  *       finding: {@code network bridge: <svc> on [<nets>]} and {@code network misplaced: <svc>
  *       labelled <net> but on [<nets>]}.
  *   <li><b>The public edge</b> ({@link PublicEdgeProbe}): every application in the private route
@@ -151,9 +149,6 @@ public class SplitCheck {
           "network misplaced: %s labelled %s but on %s",
           misplaced.service(), misplaced.placement(), misplaced.networks());
     }
-    for (String service : findings.both()) {
-      LOG.warnf("transitional exposure both: %s; remove before qits-2737 closes", service);
-    }
     List<SplitCheckDto.PrivateApp> privateApps = probeAll();
     boolean ok = findings.clean() && privateApps.stream().allMatch(SplitCheck::passes);
     SplitCheckDto result =
@@ -168,19 +163,17 @@ public class SplitCheck {
     if (ok) {
       LOG.infof(
           "split check ok: %d services on their placement, %d private apps not served on the public"
-              + " edge, %d services on transitional exposure both (qits-2737)",
+              + " edge",
           names.size(),
-          privateApps.size(),
-          findings.both().size());
+          privateApps.size());
     } else {
       LOG.errorf(
           "split check FAILED: %d bridged, %d misplaced, %d of %d private apps not refused on the"
-              + " public edge, %d services on transitional exposure both (qits-2737)",
+              + " public edge",
           findings.bridged().size(),
           findings.misplaced().size(),
           privateApps.stream().filter(app -> !passes(app)).count(),
-          privateApps.size(),
-          findings.both().size());
+          privateApps.size());
     }
     return Optional.of(result);
   }
