@@ -21,6 +21,9 @@ package eu.wohlben.qits.deployments.deployments.control;
  *       that resolve through it.
  *   <li>{@code takesOverPublishesFrom} — {@code takes_over_publishes_from: <application>}: before
  *       this service gets its published ports, that application gives them up (qits-3259).
+ *   <li>{@code yieldedPorts} — not a key: the {@code <published>/<protocol>} ports another
+ *       application took over from this one ({@code pd_publish_owner}). The deployer fills it in,
+ *       and the driver leaves these out of the publishes deployment config states.
  * </ul>
  */
 public record AccessShape(
@@ -28,12 +31,24 @@ public record AccessShape(
     boolean tlsWildcard,
     boolean publicName,
     boolean dnsResolver,
-    String takesOverPublishesFrom) {
+    String takesOverPublishesFrom,
+    java.util.Set<String> yieldedPorts) {
 
   /** A file that names none of the keys. */
   public static final AccessShape NONE = new AccessShape(Ingress.EDGE, false, false, false, null);
 
+  /** The file's keys alone: no port yielded. */
+  public AccessShape(
+      Ingress ingress,
+      boolean tlsWildcard,
+      boolean publicName,
+      boolean dnsResolver,
+      String takesOverPublishesFrom) {
+    this(ingress, tlsWildcard, publicName, dnsResolver, takesOverPublishesFrom, null);
+  }
+
   public AccessShape {
+    yieldedPorts = yieldedPorts == null ? java.util.Set.of() : java.util.Set.copyOf(yieldedPorts);
     ingress = ingress == null ? Ingress.EDGE : ingress;
     takesOverPublishesFrom =
         takesOverPublishesFrom == null || takesOverPublishesFrom.isBlank()
@@ -52,11 +67,17 @@ public record AccessShape(
   }
 
   public AccessShape withDnsResolver(boolean value) {
-    return new AccessShape(ingress, tlsWildcard, publicName, value, takesOverPublishesFrom);
+    return new AccessShape(
+        ingress, tlsWildcard, publicName, value, takesOverPublishesFrom, yieldedPorts);
   }
 
   public AccessShape withTakesOverPublishesFrom(String application) {
-    return new AccessShape(ingress, tlsWildcard, publicName, dnsResolver, application);
+    return new AccessShape(ingress, tlsWildcard, publicName, dnsResolver, application, yieldedPorts);
+  }
+
+  public AccessShape withYieldedPorts(java.util.Set<String> ports) {
+    return new AccessShape(
+        ingress, tlsWildcard, publicName, dnsResolver, takesOverPublishesFrom, ports);
   }
 
   /** Who routes a service's names. */

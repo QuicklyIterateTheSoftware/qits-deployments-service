@@ -181,6 +181,22 @@ public class PdApplicationRetirementTest {
   }
 
   @Test
+  public void aDecommissionFreesThePortsTheApplicationTookOver() {
+    // qits-3259 review: pd_publish_owner is cleared with the application that held the ports.
+    PublishOwners owners =
+        io.quarkus.arc.Arc.container().instance(PublishOwners.class).get();
+    tieredRow("retire-taker", PdDeploymentStatus.FAILED, "stopped");
+    owners.record(TIER, "retire-taker", "retire-yielder", java.util.List.of("47999:47999/udp"));
+    assertEquals(java.util.Set.of("47999/udp"), owners.takenFrom(TIER, "retire-yielder"));
+
+    given()
+        .header("Authorization", SuiteBearers.operator())
+        .when().post(APPLICATIONS + TIER + ":retire-taker/decommission").then().statusCode(200);
+
+    assertEquals(java.util.Set.of(), owners.takenFrom(TIER, "retire-yielder"));
+  }
+
+  @Test
   public void theReadSurfaceSaysDecommissionedRatherThanTheStaleFailure() {
     String id = tieredRow("retire-on-the-surface", PdDeploymentStatus.FAILED, "boom");
 

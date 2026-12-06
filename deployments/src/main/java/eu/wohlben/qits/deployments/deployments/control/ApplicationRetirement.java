@@ -143,6 +143,7 @@ public class ApplicationRetirement {
   @Inject PdDeploymentRepository deployments;
   @Inject PdOwedReleaseRepository owedReleases;
   @Inject PdDecommissionRepository decommissions;
+  @Inject PublishOwners publishOwners;
   @Inject ArtifactPurge artifacts;
   @Inject ObjectMapper json;
   @Inject DeploymentDriver driver;
@@ -214,6 +215,8 @@ public class ApplicationRetirement {
     LOG.infof(
         "Decommissioned %s: %d row(s) settled, the current one was %s",
         applicationId, retired.decommissionedIds().size(), retired.previousStatus());
+    // The host ports it took over from another application are free again (qits-3259 T1.3).
+    publishOwners.release(retired.environmentId(), retired.applicationName());
     return purge(retired, actor, asked);
   }
 

@@ -6634,4 +6634,21 @@ class SwarmDeploymentDriverTest {
     }
     return -1;
   }
+
+  @Test
+  void aPortAnotherApplicationTookOverIsLeftOutOfDeploymentConfigsPublishes() {
+    // qits-3259 review: extras publishes are filtered like declared ones.
+    SwarmDeploymentDriver driver =
+        driver(
+            Map.of(
+                DeploymentDriver.EXTRAS_PREFIX + "qits-gateway.publishes[0]", "8081:8080",
+                DeploymentDriver.EXTRAS_PREFIX + "qits-gateway.publishes[1]", "47812:47812/udp"));
+    DeploymentDriver.ServiceSpec yielding =
+        spec().withAccess(AccessShape.NONE.withYieldedPorts(java.util.Set.of("47812/udp")));
+
+    List<String> argv = driver.buildCreateArgv(yielding, "dev-qits-gateway", List.of("qits-net"));
+
+    assertTrue(argv.containsAll(List.of("--publish", "published=8081,target=8080,mode=host")));
+    assertFalse(String.join(" ", argv).contains("47812"), argv.toString());
+  }
 }

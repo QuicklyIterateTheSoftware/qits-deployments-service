@@ -57,6 +57,52 @@ public class PublishOwners {
             });
   }
 
+  /**
+   * The ports of {@code environmentId} another application than {@code application} holds. Never
+   * throws: a read that fails yields nothing.
+   */
+  public java.util.Set<String> takenFrom(String environmentId, String application) {
+    try {
+      java.util.Set<String> taken = new java.util.TreeSet<>();
+      ownersIn(environmentId)
+          .forEach(
+              (port, owner) -> {
+                if (!owner.equals(application)) {
+                  taken.add(port);
+                }
+              });
+      return taken;
+    } catch (RuntimeException e) {
+      LOG.warnf("Could not read port ownership for %s: %s", application, e.getMessage());
+      return java.util.Set.of();
+    }
+  }
+
+  /**
+   * Forgets the ports {@code application} holds in {@code environmentId}: it was decommissioned,
+   * so another application may publish them again. Never throws.
+   */
+  public void release(String environmentId, String application) {
+    if (environmentId == null || application == null) {
+      return;
+    }
+    try {
+      long removed =
+          QuarkusTransaction.requiringNew()
+              .call(
+                  () ->
+                      PdPublishOwner.delete(
+                          "environmentId = ?1 and applicationName = ?2",
+                          environmentId,
+                          application));
+      if (removed > 0) {
+        LOG.infof("%s no longer holds its %d taken-over port(s)", application, removed);
+      }
+    } catch (RuntimeException e) {
+      LOG.warnf("Could not forget the ports %s held: %s", application, e.getMessage());
+    }
+  }
+
   /** {@code port_key -> application} for one environment. */
   public Map<String, String> ownersIn(String environmentId) {
     if (environmentId == null) {

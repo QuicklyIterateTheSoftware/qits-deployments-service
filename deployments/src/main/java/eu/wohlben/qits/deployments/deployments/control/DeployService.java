@@ -5178,7 +5178,10 @@ public class DeployService implements ReleaseAnnouncements {
         // The main application's settings a variant reads (qits-2784); NONE for everything else.
         plan.inherited(),
         // ingress, tls, public_name and the rest of the direct-access keys (qits-3260).
-        plan.access());
+        // A port another application took over is left out of deployment config's publishes too
+        // (qits-3259 T1.3): the driver drops these from the extras.
+        plan.access()
+            .withYieldedPorts(publishOwners.takenFrom(plan.environmentId(), plan.applicationName())));
   }
 
   /**

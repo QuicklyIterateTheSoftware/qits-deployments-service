@@ -4118,7 +4118,32 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
               spec.inherited(),
               spec.environmentName());
     }
-    return own.withoutEnvEqualTo(spec.imageDefaults());
+    return withoutYieldedPorts(spec, own.withoutEnvEqualTo(spec.imageDefaults()));
+  }
+
+  /**
+   * {@code extras} without the publishes another application took over from this one (qits-3259
+   * T1.3, {@code AccessShape#yieldedPorts}), each dropped with a WARN; {@code extras} itself when
+   * none is.
+   */
+  static ServiceExtras withoutYieldedPorts(ServiceSpec spec, ServiceExtras extras) {
+    Set<String> yielded = spec.access().yieldedPorts();
+    if (yielded.isEmpty() || extras.publishes().isEmpty()) {
+      return extras;
+    }
+    List<ServiceExtras.Publish> kept = new ArrayList<>();
+    for (ServiceExtras.Publish publish : extras.publishes()) {
+      if (yielded.contains(publish.portKey())) {
+        LOG.warnf(
+            "%s: deployment config publishes %s, but another application took that port over;"
+                + " it is left out",
+            spec.applicationName(), publish.portKey());
+      } else {
+        kept.add(publish);
+      }
+    }
+    return new ServiceExtras(
+        extras.mounts(), List.copyOf(kept), extras.groups(), extras.env(), extras.aliases());
   }
 
   /**
