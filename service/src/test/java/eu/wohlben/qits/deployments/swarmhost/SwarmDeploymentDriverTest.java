@@ -6651,4 +6651,29 @@ class SwarmDeploymentDriverTest {
     assertTrue(argv.containsAll(List.of("--publish", "published=8081,target=8080,mode=host")));
     assertFalse(String.join(" ", argv).contains("47812"), argv.toString());
   }
+
+  @Test
+  void aYieldingServiceThatKeepsAHostPortKeepsItsOwnUpdateOrder() {
+    SwarmDeploymentDriver driver = driver();
+    cli.script("--format {{.ID}} dev-qits-gateway", result(1, "no such service"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    cli.script("--format {{.ID}} dev-qits-edge-private", result(0, "edge123"));
+    cli.script(
+        SwarmDeploymentDriver.SPEC_PORTS_FORMAT + " dev-qits-edge-private",
+        result(0, "47812:47812/udp\n8443:8443/tcp\n"));
+    cli.script(
+        SwarmDeploymentDriver.SPEC_PORT_MODES_FORMAT + " dev-qits-edge-private",
+        result(0, "47812/udp host\n8443/tcp host\n"));
+    cli.script(
+        SwarmDeploymentDriver.UPDATE_ORDER_FORMAT + " dev-qits-edge-private",
+        result(0, "stop-first\n"));
+    cli.script("service.name=dev-qits-edge-private", result(0, "c1\n"), result(0, ""));
+
+    driver.apply(taker());
+
+    String yielded = String.join(" ", cli.matching("--publish-rm"));
+    assertTrue(
+        yielded.endsWith("--update-order stop-first --stop-grace-period 2s dev-qits-edge-private"),
+        yielded);
+  }
 }

@@ -1101,8 +1101,9 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
 
   /**
    * Steps 2 and 3 of a take-over (qits-3259 T1.3): the yielding application's service is updated
-   * with {@code --publish-rm} for each port this spec publishes that it holds, {@code
-   * --update-order start-first --stop-grace-period 2s}; then its old task containers are waited
+   * with {@code --publish-rm} for each port this spec publishes that it holds and {@code
+   * --stop-grace-period 2s}, and with {@code --update-order start-first} only when it holds no
+   * host-mode port afterwards (else its live order is restated); then its old task containers are waited
    * for until they are gone, so the port is free. No yielding service, or one that holds none of
    * the ports (a cold boot, a second deployment), is a plain deploy. A failure is a WARN: the new
    * task then waits for the port, which swarm schedules by itself.
@@ -1132,8 +1133,14 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
       argv.add("--publish-rm");
       argv.add(port);
     }
-    argv.addAll(
-        List.of("--update-order", "start-first", "--stop-grace-period", "2s", yielding));
+    // Start-first only when the yielding service holds no host-mode port after this: a host port
+    // has one binder per node, so a start-first update of a service still holding one would
+    // collide with itself. Otherwise its own live order stays (qits-3259 review).
+    String order = keepsHostPort(yielding, held) ? liveUpdateOrder(yielding) : "start-first";
+    if (order != null) {
+      argv.addAll(List.of("--update-order", order));
+    }
+    argv.addAll(List.of("--stop-grace-period", "2s", yielding));
     LOG.infof("%s takes %s over from %s", spec.wireAlias(), held, yielding);
     ContainerProcess.Result yielded = run(List.copyOf(argv), APPLY_TIMEOUT);
     if (yielded.exitCode() != 0 || yielded.timedOut()) {
@@ -1160,6 +1167,40 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
         return;
       }
     }
+  }
+
+  /** A live service's published ports with their mode, {@code <published>/<protocol> <mode>}. */
+  static final String SPEC_PORT_MODES_FORMAT =
+      "{{range .Spec.EndpointSpec.Ports}}{{.PublishedPort}}/{{.Protocol}} {{.PublishMode}}"
+          + "{{println}}{{end}}";
+
+  /** A live service's update order, {@code start-first} or {@code stop-first}. */
+  static final String UPDATE_ORDER_FORMAT = "{{.Spec.UpdateConfig.Order}}";
+
+  /** Whether {@code service} keeps a host-mode port once {@code released} are removed. */
+  private boolean keepsHostPort(String service, List<String> released) {
+    Set<String> gone = new HashSet<>();
+    released.forEach(port -> gone.add(portKeyOfLive(port)));
+    ContainerProcess.Result inspected =
+        run(SwarmArgv.serviceInspect(runtime, service, SPEC_PORT_MODES_FORMAT), INSPECT_TIMEOUT);
+    if (inspected.exitCode() != 0) {
+      return true;
+    }
+    for (String line : lines(safe(inspected.output()))) {
+      String[] parts = line.strip().split(" ");
+      if (parts.length == 2 && "host".equals(parts[1]) && !gone.contains(parts[0])) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** {@code service}'s live update order, or null when it cannot be read (then none is stated). */
+  private String liveUpdateOrder(String service) {
+    ContainerProcess.Result inspected =
+        run(SwarmArgv.serviceInspect(runtime, service, UPDATE_ORDER_FORMAT), INSPECT_TIMEOUT);
+    String order = inspected.exitCode() == 0 ? safe(inspected.output()).strip() : "";
+    return order.equals("start-first") || order.equals("stop-first") ? order : null;
   }
 
   private String taskContainers(String service) {
