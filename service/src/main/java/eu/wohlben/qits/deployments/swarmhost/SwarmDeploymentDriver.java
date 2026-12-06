@@ -892,15 +892,19 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     // ...and the resolver list itself, last of the four, under the same rules: never for a
     // self-update, and only when the wanted list could be established at all — a missing edge must
     // not recreate every private service on the platform into a create with no --dns.
-    String resolverDrift =
+    // A drift is applied by a rolling `--dns-rm`/`--dns-add` update where the CLI's sorted result
+    // still asks the VIP first, which keeps the service's own VIP (qits-3256 B2); only a list the
+    // sort would reorder recreates, as before.
+    ResolverMove resolverMove =
         exists
                 && !self
                 && missingVolume == null
                 && missingAlias == null
                 && drift == null
                 && resolvers.found()
-            ? resolverDrift(target, resolvers.servers())
-            : null;
+            ? resolverMove(target, resolvers.servers())
+            : ResolverMove.NONE;
+    String resolverDrift = resolverMove.recreate();
     boolean recreate =
         missingVolume != null || missingAlias != null || drift != null || resolverDrift != null;
     boolean updating = exists && !recreate;
@@ -938,7 +942,9 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
       } else if (self) {
         argv = buildSelfUpdateArgv(spec, target, networks, resolvers);
       } else {
-        argv = buildUpdateArgv(spec, target, recreate ? List.of() : networkState.extras());
+        argv =
+            buildUpdateArgv(
+                spec, target, recreate ? List.of() : networkState.extras(), resolverMove);
       }
     } catch (ServiceExtras.Refused | IllegalArgumentException e) {
       // Deployment config said something swarm cannot express — or a value failed one of
@@ -976,8 +982,8 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
       } else if (resolverDrift != null) {
         // An update cannot state the order: the CLI applies --dns-add, then --dns-rm (a removal
         // wins), and then SORTS the list by address. The order is the point — the private edge's
-        // VIP has to be asked first — so drift recreates rather than updating; a create keeps the
-        // --dns order it is given.
+        // VIP has to be asked first — so a drift the sort would put out of order recreates; a
+        // create keeps the --dns order it is given. Every other drift was a rolling update above.
         LOG.warnf(
             "Recreating service %s: its resolvers are %s and should be %s",
             target, resolverDrift, resolvers.servers());
@@ -2474,6 +2480,15 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
         || isResolverEdge(spec);
   }
 
+  /**
+   * Whether the spec declares {@code dns_resolver: true} (qits-3256): qits-dns. It is a resolver
+   * itself, so it is never handed {@code --dns}, and it counts as a resolver edge for the VIP-move
+   * re-apply and the update-monitor floor.
+   */
+  private static boolean declaresResolver(ServiceSpec spec) {
+    return spec.access().dnsResolver();
+  }
+
   private boolean isPrivateEdge(ServiceSpec spec) {
     return privateEdgeApplication != null
         && !privateEdgeApplication.isBlank()
@@ -2486,7 +2501,9 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
    * behind them, and whose monitor is floored at their start period.
    */
   private boolean isResolverEdge(ServiceSpec spec) {
-    return isPrivateEdge(spec) || resolverApplications().contains(spec.applicationName());
+    return isPrivateEdge(spec)
+        || declaresResolver(spec)
+        || resolverApplications().contains(spec.applicationName());
   }
 
   /**
@@ -3023,16 +3040,68 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
    * the wanted list is established, so a private edge that is missing for a moment never turns
    * into every private service on the platform recreated without a resolver.
    */
-  private String resolverDrift(String service, List<String> wanted) {
+  private ResolverMove resolverMove(String service, List<String> wanted) {
     Optional<List<String>> live = liveNameservers(service);
     if (live.isEmpty()) {
       LOG.warnf(
           "Could not read the resolvers of %s, so nothing is recreated over them — the next"
               + " deployment asks again",
           service);
-      return null;
+      return ResolverMove.NONE;
     }
-    return live.get().equals(wanted) ? null : live.get().toString();
+    return resolverMove(live.get(), wanted);
+  }
+
+  /**
+   * How a live resolver list becomes {@code wanted} (qits-3256 B2) — package-private for the test.
+   *
+   * <ul>
+   *   <li>{@link ResolverMove#NONE} when it already is, or when it holds the same servers with the
+   *       same first one: that is what a rolling update leaves, since the CLI sorts the list.
+   *   <li>A rolling update — {@code --dns-rm} each live server not wanted, {@code --dns-add} each
+   *       wanted one not live — when the CLI's sorted result asks the VIP ({@code wanted}'s first)
+   *       first. The CLI applies additions, then removals, so a server in both would be lost: that
+   *       is why the delta is minimal rather than "remove all, add all". A rolling update keeps the
+   *       service's VIP; a recreate does not.
+   *   <li>A recreate otherwise: the sort would ask an upstream first, and a private name would get
+   *       the public answer.
+   * </ul>
+   */
+  static ResolverMove resolverMove(List<String> live, List<String> wanted) {
+    if (live.equals(wanted) || wanted.isEmpty()) {
+      return ResolverMove.NONE;
+    }
+    String vip = wanted.get(0);
+    boolean sameServers = new HashSet<>(live).equals(new HashSet<>(wanted));
+    if (sameServers && !live.isEmpty() && live.get(0).equals(vip)) {
+      return ResolverMove.NONE;
+    }
+    List<String> removals = live.stream().filter(server -> !wanted.contains(server)).distinct().toList();
+    List<String> additions = wanted.stream().filter(server -> !live.contains(server)).distinct().toList();
+    List<String> sorted = new ArrayList<>(new TreeSet<>(wanted));
+    if (sameServers || !sorted.get(0).equals(vip)) {
+      return new ResolverMove(live.toString(), List.of(), List.of(), live);
+    }
+    return new ResolverMove(null, removals, additions, live);
+  }
+
+  /**
+   * One deployment's answer to resolver drift: nothing, a rolling delta, or a recreate ({@code
+   * recreate} names the live list for the WARN).
+   */
+  record ResolverMove(
+      String recreate, List<String> removals, List<String> additions, List<String> live) {
+    static final ResolverMove NONE = new ResolverMove(null, List.of(), List.of(), List.of());
+
+    ResolverMove {
+      removals = removals == null ? List.of() : List.copyOf(removals);
+      additions = additions == null ? List.of() : List.copyOf(additions);
+      live = live == null ? List.of() : List.copyOf(live);
+    }
+
+    boolean rolling() {
+      return recreate == null && (!removals.isEmpty() || !additions.isEmpty());
+    }
   }
 
   /**
@@ -3165,7 +3234,8 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
    * After the private edge was deployed and its VIP moved — which only a recreate does; an
    * ordinary release is a {@code service update} and keeps it — every private or both service this
    * process deployed whose first resolver is not the new VIP is applied again from its last spec.
-   * Its resolver drift then recreates it with the new list. Each failure is a WARN and never fails
+   * Its resolver drift then moves it to the new list by a rolling update, which keeps its own VIP
+   * (qits-3256 B2), or recreates it when the CLI's sorted order would not ask the new VIP first. Each failure is a WARN and never fails
    * the edge's own deployment, which has already converged. A service whose live resolvers cannot
    * be read is left to its next deployment.
    */
@@ -3269,9 +3339,29 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
    * the spec no longer states is {@code --label-rm}'d.
    */
   List<String> buildUpdateArgv(ServiceSpec spec, String name, List<String> extraNetworks) {
+    return buildUpdateArgv(spec, name, extraNetworks, ResolverMove.NONE);
+  }
+
+  /**
+   * The update, also moving the resolvers by {@code resolvers}' rolling delta (qits-3256 B2) — a
+   * {@code --dns-rm} per server to drop and a {@code --dns-add} per server to add.
+   */
+  List<String> buildUpdateArgv(
+      ServiceSpec spec, String name, List<String> extraNetworks, ResolverMove resolvers) {
     ServiceUpdate.Builder delta = ServiceUpdate.builder();
     eu.wohlben.qits.containers.driver.swarm.ServiceSpec service = updateSpec(spec, name, delta);
     extraNetworks.forEach(delta::networkRemoval);
+    if (resolvers.rolling()) {
+      if (!resolvers.removals().isEmpty()) {
+        delta.dnsRemovals(resolvers.removals());
+      }
+      if (!resolvers.additions().isEmpty()) {
+        delta.dnsAdditions(resolvers.additions());
+      }
+      LOG.infof(
+          "%s moves its resolvers from %s by a rolling update: --dns-rm %s, --dns-add %s",
+          name, resolvers.live(), resolvers.removals(), resolvers.additions());
+    }
     MountDelta mounts = mountDelta(spec, name);
     return withMountAdditions(
         withMountRemovals(

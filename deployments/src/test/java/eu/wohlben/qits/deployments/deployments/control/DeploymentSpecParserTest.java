@@ -1806,4 +1806,12 @@ class DeploymentSpecParserTest {
     assertTrue(messageOf("public_name: yes\n").contains("`public_name` must be `true` or `false`"));
     assertTrue(messageOf("ingress: edge\ningress: edge\n").contains("duplicate key `ingress`"));
   }
+
+  @Test
+  void dnsResolverIsRead() {
+    assertTrue(parse("dns_resolver: true\n").access().dnsResolver());
+    assertFalse(parse("dns_resolver: false\n").access().dnsResolver());
+    assertFalse(parse("").access().dnsResolver());
+    assertTrue(messageOf("dns_resolver: 1\n").contains("`dns_resolver` must be `true` or `false`"));
+  }
 }

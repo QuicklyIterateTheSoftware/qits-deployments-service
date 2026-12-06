@@ -55,6 +55,7 @@ import java.util.regex.Pattern;
  * ingress: direct                      # default edge; direct = qits-dns answers the service's VIP
  * tls: wildcard                        # the service serves TLS on 443 with the platform certificate
  * public_name: true                    # default false; qits-dns writes the host as a public name
+ * dns_resolver: true                   # default false; the service IS a resolver, never given --dns
  * </pre>
  *
  * <p><b>{@code ingress}, {@code tls} and {@code public_name} are the direct-access keys</b>
@@ -498,6 +499,9 @@ public final class DeploymentSpecParser {
   /** qits-dns writes the service's host as a public name (qits-3262). */
   private static final String PUBLIC_NAME = "public_name";
 
+  /** The service is a resolver others are pointed at (qits-3256): it is never handed --dns. */
+  private static final String DNS_RESOLVER = "dns_resolver";
+
   /**
    * The capabilities {@code cap_add} may grant. Closed, and one word long on purpose: every entry
    * is a privilege a repository's own review hands its container, and {@code NET_ADMIN} is the one
@@ -716,6 +720,7 @@ public final class DeploymentSpecParser {
     AccessShape.Ingress ingress = AccessShape.Ingress.EDGE;
     boolean tlsWildcard = false;
     boolean publicName = false;
+    boolean dnsResolver = false;
     int ingressLine = 0;
     Set<String> seen = new HashSet<>();
 
@@ -783,6 +788,7 @@ public final class DeploymentSpecParser {
         }
         case TLS -> tlsWildcard = tls(value, source, lineNumber);
         case PUBLIC_NAME -> publicName = bool(key, value, source, lineNumber);
+        case DNS_RESOLVER -> dnsResolver = bool(key, value, source, lineNumber);
         default ->
             throw error(
                 source,
@@ -853,8 +859,10 @@ public final class DeploymentSpecParser {
                     + INGRESS
                     + ", "
                     + TLS
+                    + ", "
+                    + PUBLIC_NAME
                     + " and "
-                    + PUBLIC_NAME);
+                    + DNS_RESOLVER);
       }
     }
 
@@ -1010,7 +1018,7 @@ public final class DeploymentSpecParser {
         variants,
         imageDefaults,
         new DeploymentDriver.InheritedSettings(null, inheritSettings),
-        new AccessShape(ingress, tlsWildcard, publicName, false, null));
+        new AccessShape(ingress, tlsWildcard, publicName, dnsResolver, null));
   }
 
   /**

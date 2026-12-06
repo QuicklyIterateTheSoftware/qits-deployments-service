@@ -2,6 +2,7 @@ package eu.wohlben.qits.deployments.swarmhost;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -689,6 +690,12 @@ class SwarmDeploymentDriverTest {
     List<String> overlay =
         driver.buildUpdateArgv(variantSpec("qits-edge-overlay", "overlay"), "dev-qits-edge-overlay");
     assertTrue(overlay.containsAll(List.of("--update-monitor", "120s")), overlay.toString());
+
+    // A declared resolver (qits-3256, qits-dns) is floored the same way.
+    List<String> resolver =
+        driver.buildUpdateArgv(
+            spec().withAccess(AccessShape.NONE.withDnsResolver(true)), "dev-qits-gateway");
+    assertTrue(resolver.containsAll(List.of("--update-monitor", "120s")), resolver.toString());
 
     // Every other application keeps the configured monitor, whatever its start period.
     List<String> other = driver.buildUpdateArgv(spec(), "dev-qits-gateway");
@@ -6447,5 +6454,83 @@ class SwarmDeploymentDriverTest {
         java.util.Optional.empty(),
         SwarmDeploymentDriver.accessOf("sideways\n<no value>\n<no value>\n"),
         "a word this build does not know is not a guess");
+  }
+
+  // --- dns_resolver (qits-3256 B1) ----------------------------------------------------------------
+
+  @Test
+  void aDeclaredResolverIsNeverHandedResolvers() {
+    SwarmDeploymentDriver driver = driverWithUpstreams();
+    scriptPrivateEdge("10.231.0.5");
+    DeploymentDriver.ServiceSpec spec =
+        exposed(DeploymentDriver.Exposure.PRIVATE).withAccess(AccessShape.NONE.withDnsResolver(true));
+
+    List<String> argv = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+
+    assertEquals(List.of(), dnsArguments(argv, "--dns"), argv.toString());
+    assertFalse(driver.wantsPrivateEdgeResolvers(spec));
+    assertTrue(
+        driver.wantsPrivateEdgeResolvers(exposed(DeploymentDriver.Exposure.PRIVATE)),
+        "the same service without the key resolves through the edge");
+  }
+
+  // --- resolver drift by rolling update (qits-3256 B2) --------------------------------------------
+
+  @Test
+  void aResolverMoveTheSortKeepsInOrderIsARollingDelta() {
+    SwarmDeploymentDriver.ResolverMove move =
+        SwarmDeploymentDriver.resolverMove(
+            List.of("10.231.0.5", "185.12.64.1"), List.of("10.231.0.9", "185.12.64.1"));
+    assertTrue(move.rolling(), move.toString());
+    assertNull(move.recreate());
+    assertEquals(List.of("10.231.0.5"), move.removals(), "the shared upstream is never removed");
+    assertEquals(List.of("10.231.0.9"), move.additions());
+  }
+
+  @Test
+  void aResolverMoveTheSortWouldReorderStillRecreates() {
+    // "1.1.1.1" sorts before "10.231.0.9": the CLI would ask the upstream first.
+    SwarmDeploymentDriver.ResolverMove move =
+        SwarmDeploymentDriver.resolverMove(
+            List.of("10.231.0.5", "1.1.1.1"), List.of("10.231.0.9", "1.1.1.1"));
+    assertFalse(move.rolling());
+    assertEquals("[10.231.0.5, 1.1.1.1]", move.recreate());
+  }
+
+  @Test
+  void theSameServersWithTheVipFirstAreNoDrift() {
+    // What a rolling update leaves: the CLI's sort, the VIP still first.
+    assertEquals(
+        SwarmDeploymentDriver.ResolverMove.NONE,
+        SwarmDeploymentDriver.resolverMove(
+            List.of("10.231.0.9", "185.12.64.1", "8.8.8.8"),
+            List.of("10.231.0.9", "8.8.8.8", "185.12.64.1")));
+    // The same servers with an upstream first cannot be fixed by a delta: recreate.
+    assertNotNull(
+        SwarmDeploymentDriver.resolverMove(
+                List.of("185.12.64.1", "10.231.0.9"), List.of("10.231.0.9", "185.12.64.1"))
+            .recreate());
+  }
+
+  @Test
+  void aPrivateServiceWhoseResolverVipMovedIsUpdatedNotRecreated() {
+    SwarmDeploymentDriver driver = driver();
+    driver.resolvConf =
+        resolvConf("nameserver 127.0.0.11\n# ExtServers: [185.12.64.1]\n").toString();
+    cli.script("--format {{.ID}} dev-qits-gateway", result(0, "svc123"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    scriptLiveNetworks(PRIVATE_NET_ID + "\n");
+    scriptPrivateEdge("10.231.0.9");
+    cli.script(
+        SwarmDeploymentDriver.SPEC_DNS_FORMAT,
+        result(0, "{\"Nameservers\":[\"10.231.0.5\",\"185.12.64.1\"]}\n"));
+
+    DeploymentDriver.ApplyResult applied = driver.apply(exposed(DeploymentDriver.Exposure.PRIVATE));
+
+    assertEquals(DeploymentDriver.ApplyOutcome.APPLIED, applied.outcome());
+    assertTrue(cli.matching("service rm").isEmpty(), "the VIP of the service stays: no recreate");
+    List<String> update = cli.matching("service update");
+    assertEquals(List.of("10.231.0.5"), after(update, "--dns-rm"), update.toString());
+    assertEquals(List.of("10.231.0.9"), after(update, "--dns-add"), update.toString());
   }
 }
