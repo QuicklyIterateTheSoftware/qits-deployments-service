@@ -52,7 +52,16 @@ import java.util.regex.Pattern;
  * navigation: Artifacts:3              # the one-entry predecessor of the key above, kept forever
  * api-docs: /artifacts/q/swagger-ui    # optional; where the browsable API document lives
  * deploy_branches: environment/prod    # RETIRED, accepted and ignored — see below
+ * ingress: direct                      # default edge; direct = qits-dns answers the service's VIP
+ * tls: wildcard                        # the service serves TLS on 443 with the platform certificate
+ * public_name: true                    # default false; qits-dns writes the host as a public name
+ * dns_resolver: true                   # default false; the service IS a resolver, never given --dns
+ * takes_over_publishes_from: qits-edge-private   # that application gives up the ports first
  * </pre>
+ *
+ * <p><b>{@code ingress}, {@code tls} and {@code public_name} are the direct-access keys</b>
+ * (qits-3260, qits-3262), read into {@link AccessShape}. {@code ingress: direct} without {@code
+ * tls: wildcard} is refused: a name that points at the service must find TLS there.
  *
  * <p><b>{@code application} is what this repository deploys AS, and it decouples the deployed
  * identity from the repository's name.</b> Absent — which is every file that exists today — the
@@ -480,6 +489,23 @@ public final class DeploymentSpecParser {
   /** A variant's settings read from its main application. See the class javadoc (qits-2784). */
   private static final String INHERIT_SETTINGS = "inherit_settings";
 
+  /** Who routes the service's names (qits-3260). See {@link AccessShape}. */
+  private static final String INGRESS = "ingress";
+
+  /** The service serves TLS itself (qits-3260). The one value is {@link #TLS_WILDCARD}. */
+  private static final String TLS = "tls";
+
+  private static final String TLS_WILDCARD = "wildcard";
+
+  /** qits-dns writes the service's host as a public name (qits-3262). */
+  private static final String PUBLIC_NAME = "public_name";
+
+  /** The service is a resolver others are pointed at (qits-3256): it is never handed --dns. */
+  private static final String DNS_RESOLVER = "dns_resolver";
+
+  /** The application whose published ports this one takes over (qits-3259). */
+  private static final String TAKES_OVER_PUBLISHES_FROM = "takes_over_publishes_from";
+
   /**
    * The capabilities {@code cap_add} may grant. Closed, and one word long on purpose: every entry
    * is a privilege a repository's own review hands its container, and {@code NET_ADMIN} is the one
@@ -621,7 +647,8 @@ public final class DeploymentSpecParser {
               "qits_shared_dot_claude",
               "qits_shared_m2",
               "qits_shared_pnpm",
-              "qits-edge-letsencrypt"));
+              "qits-edge-letsencrypt",
+              "qits-edge-private-wireguard"));
 
   /**
    * Shared volumes another application OWNS — its own {@code private:} volume, named in full — by
@@ -637,9 +664,31 @@ public final class DeploymentSpecParser {
    * from happening: each edge orders only while egress' alias resolves on its own network, and an
    * order is held under a lease file on the volume itself, so even an overlap orders once. A
    * read-write mount by any other application is refused, because none of it applies there.
+   *
+   * <p>{@code qits-edge-private-wireguard} is the private edge's WireGuard key and peer endpoints
+   * (its own {@code private:wireguard} volume). qits-gateway reads it once, read-only, to take the
+   * tunnel over with the same key (qits-3259), so every peer config stays valid.
    */
   private static final Map<String, String> OWNED_SHARED_VOLUMES =
-      Map.of("qits-edge-letsencrypt", "qits-edge");
+      Map.of("qits-edge-letsencrypt", "qits-edge", "qits-edge-private-wireguard", "qits-edge");
+
+  /**
+   * Owned shared volumes that only NAMED applications may read (qits-3259). {@code
+   * qits-edge-private-wireguard} holds the tunnel's private key: qits-gateway may mount it
+   * read-only, a variant of its owner as {@link #OWNED_SHARED_VOLUMES} says, and every other
+   * application is refused. A volume not listed here keeps the plain owned rule (any application
+   * read-only).
+   */
+  private static final Map<String, Set<String>> SHARED_VOLUME_READERS =
+      Map.of("qits-edge-private-wireguard", Set.of("qits-gateway"));
+
+  /**
+   * The repository each application named in {@link #OWNED_SHARED_VOLUMES} and {@link
+   * #SHARED_VOLUME_READERS} must be released from (qits-3259): {@code <project slug>/<repository>}.
+   * The application name in a file is the writer's choice; the releasing repository is not.
+   */
+  static final Map<String, String> VOLUME_APPLICATION_REPOSITORIES =
+      Map.of("qits-edge", "qits/qits-edge-service", "qits-gateway", "qits/qits-gateway-service");
 
   /** The one option a mount may carry — {@link ServiceExtras.Mount}'s grammar, and no more. */
   private static final String READ_ONLY = "ro";
@@ -695,6 +744,12 @@ public final class DeploymentSpecParser {
     String host = null;
     List<NavigationEntry> navigationEntries = List.of();
     String apiDocs = null;
+    AccessShape.Ingress ingress = AccessShape.Ingress.EDGE;
+    boolean tlsWildcard = false;
+    boolean publicName = false;
+    boolean dnsResolver = false;
+    String takesOverPublishesFrom = null;
+    int ingressLine = 0;
     Set<String> seen = new HashSet<>();
 
     String[] lines = (yaml == null ? "" : yaml).split("\\R", -1);
@@ -755,6 +810,20 @@ public final class DeploymentSpecParser {
             navigationEntries = navigationEntries(value, source, lineNumber);
         case NAVIGATION -> navigationEntries = List.of(navigation(value, source, lineNumber));
         case API_DOCS -> apiDocs = apiDocs(value, source, lineNumber);
+        case INGRESS -> {
+          ingress = ingress(value, source, lineNumber);
+          ingressLine = lineNumber;
+        }
+        case TLS -> tlsWildcard = tls(value, source, lineNumber);
+        case PUBLIC_NAME -> publicName = bool(key, value, source, lineNumber);
+        case DNS_RESOLVER -> dnsResolver = bool(key, value, source, lineNumber);
+        case TAKES_OVER_PUBLISHES_FROM -> {
+          try {
+            takesOverPublishesFrom = PdIdentifiers.requireName(value, TAKES_OVER_PUBLISHES_FROM);
+          } catch (RuntimeException e) {
+            throw error(source, lineNumber, e.getMessage());
+          }
+        }
         default ->
             throw error(
                 source,
@@ -819,11 +888,46 @@ public final class DeploymentSpecParser {
                     + NAVIGATION_ENTRIES
                     + ", "
                     + NAVIGATION
+                    + ", "
+                    + API_DOCS
+                    + ", "
+                    + INGRESS
+                    + ", "
+                    + TLS
+                    + ", "
+                    + PUBLIC_NAME
+                    + ", "
+                    + DNS_RESOLVER
                     + " and "
-                    + API_DOCS);
+                    + TAKES_OVER_PUBLISHES_FROM);
       }
     }
 
+    if (ingress == AccessShape.Ingress.DIRECT && !tlsWildcard) {
+      throw error(
+          source,
+          ingressLine,
+          "`"
+              + INGRESS
+              + ": direct` needs `"
+              + TLS
+              + ": "
+              + TLS_WILDCARD
+              + "` — clients then reach the service itself, and it must serve TLS (qits-3260)");
+    }
+    if (takesOverPublishesFrom != null && publishes.isEmpty()) {
+      throw new SpecException(
+          source
+              + ": `"
+              + TAKES_OVER_PUBLISHES_FROM
+              + "` needs `"
+              + PUBLISHES
+              + "` — there is no port to take over (qits-3259)");
+    }
+    if (takesOverPublishesFrom != null && takesOverPublishesFrom.equals(application)) {
+      throw new SpecException(
+          source + ": `" + TAKES_OVER_PUBLISHES_FROM + "` names the application itself");
+    }
     if (healthCmd != null && healthPath != null) {
       throw new SpecException(
           source
@@ -879,6 +983,9 @@ public final class DeploymentSpecParser {
                 + clash
                 + " — drop one of the two (qits-2523)");
       }
+    }
+    if (application != null && !variantFile) {
+      checkVolumeReaders(volumes, application, null, source);
     }
     if (renamedFrom != null && renamedFrom.equals(application)) {
       // Only visible when `application` is stated: with it absent the effective name is the
@@ -963,7 +1070,8 @@ public final class DeploymentSpecParser {
         image,
         variants,
         imageDefaults,
-        new DeploymentDriver.InheritedSettings(null, inheritSettings));
+        new DeploymentDriver.InheritedSettings(null, inheritSettings),
+        new AccessShape(ingress, tlsWildcard, publicName, dnsResolver, takesOverPublishesFrom));
   }
 
   /**
@@ -1016,6 +1124,7 @@ public final class DeploymentSpecParser {
               + RENAMED_FROM
               + "` is not allowed in a variant file — a variant has no predecessor to retire");
     }
+    checkVolumeReaders(spec.volumes(), spec.application(), mainApplication, source);
     for (DeploymentSpec.VolumeSpec volume : spec.volumes()) {
       String owner =
           volume.scope() == DeploymentSpec.VolumeSpec.Scope.SHARED
@@ -1042,6 +1151,100 @@ public final class DeploymentSpecParser {
                 + READ_ONLY
                 + "`");
       }
+    }
+  }
+
+  /**
+   * Refuses a {@link #SHARED_VOLUME_READERS reader-bound} shared volume mounted by an application
+   * that is neither one of its named readers nor a variant of its owner (qits-3259). Only the
+   * deployer knows the effective application name of a file that does not state it, so {@code
+   * DeployService} calls this too.
+   *
+   * @param application the application the file deploys as
+   * @param mainApplication the main application when the file is a variant, else null
+   */
+  public static void checkVolumeReaders(
+      List<DeploymentSpec.VolumeSpec> volumes,
+      String application,
+      String mainApplication,
+      String source) {
+    for (DeploymentSpec.VolumeSpec volume : volumes) {
+      if (volume.scope() != DeploymentSpec.VolumeSpec.Scope.SHARED) {
+        continue;
+      }
+      Set<String> readers = SHARED_VOLUME_READERS.get(volume.name());
+      if (readers == null || readers.contains(application)) {
+        continue;
+      }
+      String owner = OWNED_SHARED_VOLUMES.get(volume.name());
+      if (mainApplication != null && mainApplication.equals(owner)) {
+        continue;
+      }
+      throw new SpecException(
+          source
+              + ": `"
+              + VOLUMES
+              + "` names `"
+              + volume.name()
+              + "`, which only "
+              + String.join(", ", new java.util.TreeSet<>(readers))
+              + " and variants of "
+              + owner
+              + " may mount — it holds a secret of "
+              + owner
+              + ", and "
+              + application
+              + " is not one of them (qits-3259)");
+    }
+  }
+
+  /**
+   * Refuses a guarded shared volume mounted from the wrong repository (qits-3259): a read-write
+   * mount of an {@link #OWNED_SHARED_VOLUMES owned} volume needs the owner's repository, and any
+   * mount of a {@link #SHARED_VOLUME_READERS reader-bound} one needs the repository of the owner (for
+   * the owner's variants) or of the named reader. The plain read-only mount of an owned volume that
+   * binds no readers ({@code qits-edge-letsencrypt}) is not checked. A release that does not say
+   * which repository it came from is refused a guarded mount.
+   *
+   * @param repository {@code <project slug>/<repository name>} of the release, or null when unknown
+   */
+  public static void checkVolumeRepository(
+      List<DeploymentSpec.VolumeSpec> volumes,
+      String application,
+      String mainApplication,
+      String repository,
+      String source) {
+    for (DeploymentSpec.VolumeSpec volume : volumes) {
+      if (volume.scope() != DeploymentSpec.VolumeSpec.Scope.SHARED) {
+        continue;
+      }
+      String owner = OWNED_SHARED_VOLUMES.get(volume.name());
+      if (owner == null) {
+        continue;
+      }
+      boolean readerBound = SHARED_VOLUME_READERS.containsKey(volume.name());
+      if (volume.readOnly() && !readerBound) {
+        continue;
+      }
+      String claimant =
+          !volume.readOnly() || owner.equals(mainApplication) ? owner : application;
+      String wanted = VOLUME_APPLICATION_REPOSITORIES.get(claimant);
+      if (wanted != null && wanted.equals(repository)) {
+        continue;
+      }
+      throw new SpecException(
+          source
+              + ": `"
+              + VOLUMES
+              + "` names `"
+              + volume.name()
+              + "` as "
+              + claimant
+              + ", which only the repository "
+              + (wanted == null ? "(none)" : wanted)
+              + " may release — this release came from "
+              + (repository == null ? "a repository it did not name" : repository)
+              + " (qits-3259)");
     }
   }
 
@@ -2328,6 +2531,23 @@ public final class DeploymentSpecParser {
         + ":<volume>:<target>[:"
         + READ_ONLY
         + "]`";
+  }
+
+  /** {@code ingress}: {@code edge} or {@code direct}. */
+  private static AccessShape.Ingress ingress(String value, String source, int line) {
+    AccessShape.Ingress parsed = value.isBlank() ? null : AccessShape.Ingress.of(value);
+    if (parsed == null) {
+      throw error(source, line, "`" + INGRESS + "` must be `edge` or `direct`, got: " + value);
+    }
+    return parsed;
+  }
+
+  /** {@code tls}: {@code wildcard}, the one certificate the deployer hands out today. */
+  private static boolean tls(String value, String source, int line) {
+    if (!TLS_WILDCARD.equals(value)) {
+      throw error(source, line, "`" + TLS + "` must be `" + TLS_WILDCARD + "`, got: " + value);
+    }
+    return true;
   }
 
   private static boolean bool(String key, String value, String source, int line) {

@@ -20,12 +20,5 @@
       ]
     }
   ],
-  "privateApps": [
-    {
-      "application": "contract-split-private",
-      "host": "contract-split",
-      "status": 404,
-      "error": null
-    }
-  ]
+  "privateApps": []
 }

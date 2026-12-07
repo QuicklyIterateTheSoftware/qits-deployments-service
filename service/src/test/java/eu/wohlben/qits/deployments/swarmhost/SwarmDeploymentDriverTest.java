@@ -2,11 +2,13 @@ package eu.wohlben.qits.deployments.swarmhost;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import eu.wohlben.qits.containers.driver.docker.ContainerProcess;
+import eu.wohlben.qits.deployments.deployments.control.AccessShape;
 import eu.wohlben.qits.deployments.deployments.control.DeclaredShape;
 import eu.wohlben.qits.deployments.deployments.control.DeploymentDriver;
 import eu.wohlben.qits.deployments.deployments.control.DeploymentExtrasSource;
@@ -688,6 +690,12 @@ class SwarmDeploymentDriverTest {
     List<String> overlay =
         driver.buildUpdateArgv(variantSpec("qits-edge-overlay", "overlay"), "dev-qits-edge-overlay");
     assertTrue(overlay.containsAll(List.of("--update-monitor", "120s")), overlay.toString());
+
+    // A declared resolver (qits-3256, qits-dns) is floored the same way.
+    List<String> resolver =
+        driver.buildUpdateArgv(
+            spec().withAccess(AccessShape.NONE.withDnsResolver(true)), "dev-qits-gateway");
+    assertTrue(resolver.containsAll(List.of("--update-monitor", "120s")), resolver.toString());
 
     // Every other application keeps the configured monitor, whatever its start period.
     List<String> other = driver.buildUpdateArgv(spec(), "dev-qits-gateway");
@@ -5873,11 +5881,22 @@ class SwarmDeploymentDriverTest {
                     "qits.platform.deployments.placement=qits-net",
                     "qits.platform.deployments.routes=/gateway,/v2")),
         routed.toString());
-    assertEquals(List.of(), after(routed, "--label-rm"));
+    assertEquals(
+        List.of(
+            "qits.platform.deployments.ingress",
+            "qits.platform.deployments.tls",
+            "qits.platform.deployments.public-name"),
+        after(routed, "--label-rm"),
+        "the routing labels are all stated; the access labels are not");
 
     List<String> bare = driver.buildUpdateArgv(spec(), "dev-qits-gateway");
     assertEquals(
-        List.of("qits.platform.deployments.api-docs", "qits.platform.deployments.navigation"),
+        List.of(
+            "qits.platform.deployments.api-docs",
+            "qits.platform.deployments.navigation",
+            "qits.platform.deployments.ingress",
+            "qits.platform.deployments.tls",
+            "qits.platform.deployments.public-name"),
         after(bare, "--label-rm"));
     assertTrue(
         after(bare, "--container-label-add").stream()
@@ -6286,5 +6305,449 @@ class SwarmDeploymentDriverTest {
       return (int)
           calls.stream().filter(argv -> String.join(" ", argv).contains(argvContains)).count();
     }
+  }
+
+  // --- the direct-access keys (qits-3260, qits-3262) ---------------------------------------------
+
+  private static final AccessShape DIRECT =
+      new AccessShape(AccessShape.Ingress.DIRECT, true, true, false, null);
+
+  @Test
+  void aDirectServiceIsLabelledAndGetsTheCertificateReadOnlyOnCreate() {
+    SwarmDeploymentDriver driver = driver();
+    DeploymentDriver.ServiceSpec spec = spec().withAccess(DIRECT);
+
+    List<String> argv = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+
+    assertTrue(
+        after(argv, "--label")
+            .containsAll(
+                List.of(
+                    "qits.platform.deployments.ingress=direct",
+                    "qits.platform.deployments.tls=wildcard",
+                    "qits.platform.deployments.public-name=true")),
+        argv.toString());
+    assertTrue(
+        after(argv, "--mount")
+            .contains("type=volume,source=qits-edge-letsencrypt,target=/run/qits/tls,readonly"),
+        argv.toString());
+    assertTrue(
+        after(argv, "--env")
+            .containsAll(
+                List.of(
+                    "QITS_TLS_CERT_FILE=/run/qits/tls/current/lets-encrypt.crt",
+                    "QITS_TLS_KEY_FILE=/run/qits/tls/current/lets-encrypt.key")),
+        argv.toString());
+  }
+
+  @Test
+  void aServiceWithoutTheKeysCarriesNoneOfIt() {
+    SwarmDeploymentDriver driver = driver();
+    List<String> argv = driver.buildCreateArgv(spec(), "dev-qits-gateway", driver.collapse(spec()));
+    assertTrue(argv.stream().noneMatch(token -> token.contains("/run/qits/tls")), argv.toString());
+    assertTrue(argv.stream().noneMatch(token -> token.contains("ingress=")), argv.toString());
+    assertTrue(argv.stream().noneMatch(token -> token.startsWith("QITS_TLS_")), argv.toString());
+  }
+
+  @Test
+  void theCertificateVolumeAndFilesAreDeployerConfiguration() {
+    SwarmDeploymentDriver driver = driver();
+    driver.tlsVolume = "qits-certificates-public";
+    driver.tlsCertFile = "public/chain.pem";
+    driver.tlsKeyFile = "public/key.pem";
+    DeploymentDriver.ServiceSpec spec = spec().withAccess(DIRECT);
+
+    List<String> argv = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+
+    assertTrue(
+        after(argv, "--mount")
+            .contains("type=volume,source=qits-certificates-public,target=/run/qits/tls,readonly"),
+        argv.toString());
+    assertTrue(
+        after(argv, "--env").contains("QITS_TLS_CERT_FILE=/run/qits/tls/public/chain.pem"),
+        argv.toString());
+  }
+
+  @Test
+  void anUpdateAddsTheCertificateMountWithoutARecreate() {
+    SwarmDeploymentDriver driver = driver();
+    cli.script("--format {{.ID}} dev-qits-gateway", result(0, "svc123"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+
+    DeploymentDriver.ApplyResult applied = driver.apply(spec().withAccess(DIRECT));
+
+    assertEquals(DeploymentDriver.ApplyOutcome.APPLIED, applied.outcome());
+    assertTrue(cli.matching("service rm").isEmpty(), "a rolling update, never a recreate");
+    List<String> update = cli.matching("service update");
+    assertEquals(
+        List.of("type=volume,source=qits-edge-letsencrypt,target=/run/qits/tls,readonly"),
+        after(update, "--mount-add"),
+        update.toString());
+    assertTrue(
+        after(update, "--label-add").contains("qits.platform.deployments.ingress=direct"),
+        update.toString());
+    assertFalse(after(update, "--label-rm").contains("qits.platform.deployments.ingress"));
+    assertEquals("dev-qits-gateway", update.get(update.size() - 1));
+  }
+
+  @Test
+  void anUpdateOfAServiceAlreadyHoldingTheCertificateAddsNoMount() {
+    SwarmDeploymentDriver driver = driver();
+    cli.script("--format {{.ID}} dev-qits-gateway", result(0, "svc123"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    cli.script("ContainerSpec.Mounts", result(0, "qits-edge-letsencrypt|/run/qits/tls\n"));
+
+    driver.apply(spec().withAccess(DIRECT));
+
+    List<String> update = cli.matching("service update");
+    assertFalse(update.contains("--mount-add"), update.toString());
+    assertFalse(update.contains("--mount-rm"), update.toString());
+  }
+
+  @Test
+  void droppingTlsRemovesTheMountAndItsVariables() {
+    SwarmDeploymentDriver driver = driver();
+    cli.script("--format {{.ID}} dev-qits-gateway", result(0, "svc123"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    cli.script("ContainerSpec.Mounts", result(0, "qits-edge-letsencrypt|/run/qits/tls\n"));
+    cli.script(
+        "ContainerSpec.Env",
+        result(
+            0,
+            "QITS_TLS_CERT_FILE=/run/qits/tls/current/lets-encrypt.crt\n"
+                + "QITS_TLS_KEY_FILE=/run/qits/tls/current/lets-encrypt.key\n"));
+
+    driver.apply(spec());
+
+    List<String> update = cli.matching("service update");
+    assertEquals(List.of("/run/qits/tls"), after(update, "--mount-rm"), update.toString());
+    assertTrue(
+        after(update, "--env-rm").containsAll(List.of("QITS_TLS_CERT_FILE", "QITS_TLS_KEY_FILE")),
+        update.toString());
+  }
+
+  @Test
+  void aServiceKeepingTlsKeepsItsVariables() {
+    SwarmDeploymentDriver driver = driver();
+    cli.script("--format {{.ID}} dev-qits-gateway", result(0, "svc123"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    cli.script("ContainerSpec.Mounts", result(0, "qits-edge-letsencrypt|/run/qits/tls\n"));
+    cli.script(
+        "ContainerSpec.Env",
+        result(0, "QITS_TLS_CERT_FILE=/run/qits/tls/current/lets-encrypt.crt\n"));
+
+    driver.apply(spec().withAccess(DIRECT));
+
+    List<String> update = cli.matching("service update");
+    assertFalse(after(update, "--env-rm").contains("QITS_TLS_CERT_FILE"), update.toString());
+  }
+
+  /** qits-public's own spelling: the certificate volume under `volumes:`, no `tls:` key. */
+  private static final DeploymentDriver.VolumeMount DECLARED_CERTIFICATE =
+      new DeploymentDriver.VolumeMount("qits-edge-letsencrypt", "/run/qits/tls", true, true);
+
+  @Test
+  void anUpdateKeepsACertificateMountTheVolumesDeclare() {
+    // 2026-12-07: every update of qits-public rolled back. It declares the volume itself and has no
+    // `tls:` key, and the delta took the live mount for the deployer's own and removed it, so the
+    // new task had no certificate and never got ready.
+    SwarmDeploymentDriver driver = driver();
+    cli.script("--format {{.ID}} dev-qits-gateway", result(0, "svc123"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    cli.script("ContainerSpec.Mounts", result(0, "qits-edge-letsencrypt|/run/qits/tls\n"));
+
+    driver.apply(spec(List.of(DECLARED_CERTIFICATE)));
+
+    assertTrue(cli.matching("service rm").isEmpty(), "a rolling update, never a recreate");
+    List<String> update = cli.matching("service update");
+    assertFalse(update.isEmpty(), "updated");
+    assertFalse(update.contains("--mount-rm"), update.toString());
+    assertFalse(update.contains("--mount-add"), update.toString());
+  }
+
+  @Test
+  void tlsWildcardBesideTheSameDeclaredVolumeAddsNoSecondMount() {
+    SwarmDeploymentDriver driver = driver();
+    DeploymentDriver.ServiceSpec spec = spec(List.of(DECLARED_CERTIFICATE)).withAccess(DIRECT);
+
+    List<String> created = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+    assertEquals(
+        1,
+        created.stream().filter(token -> token.contains("target=/run/qits/tls")).count(),
+        "one mount at the target, or docker refuses the create: " + created);
+
+    cli.script("--format {{.ID}} dev-qits-gateway", result(0, "svc123"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    cli.script("ContainerSpec.Mounts", result(0, "qits-edge-letsencrypt|/run/qits/tls\n"));
+    driver.apply(spec);
+    List<String> update = cli.matching("service update");
+    assertFalse(update.contains("--mount-rm"), update.toString());
+    assertFalse(update.contains("--mount-add"), update.toString());
+  }
+
+  @Test
+  void theCertificateDeltaRemovesOnlyWhatTheDeployerAdded() {
+    String volume = "qits-edge-letsencrypt";
+    List<String> held = List.of(volume + "|/run/qits/tls");
+    List<String> other = List.of("someone-elses-volume|/run/qits/tls");
+    // Declared under volumes: never touched, either way.
+    assertEquals(
+        new SwarmDeploymentDriver.TlsDelta(List.of(), List.of()),
+        SwarmDeploymentDriver.tlsDelta(false, true, () -> false, volume, held));
+    assertEquals(
+        new SwarmDeploymentDriver.TlsDelta(List.of(), List.of()),
+        SwarmDeploymentDriver.tlsDelta(true, true, () -> false, volume, List.of()));
+    // A bind or a config mount at the target, without the key: the create path's own, it stays.
+    assertEquals(
+        new SwarmDeploymentDriver.TlsDelta(List.of(), List.of()),
+        SwarmDeploymentDriver.tlsDelta(false, false, () -> true, volume, held));
+    // Another source at the target was never the deployer's.
+    assertEquals(
+        new SwarmDeploymentDriver.TlsDelta(List.of(), List.of()),
+        SwarmDeploymentDriver.tlsDelta(false, false, () -> false, volume, other));
+    // The deployer's own mount, for a key now gone: removed.
+    assertEquals(
+        new SwarmDeploymentDriver.TlsDelta(List.of("/run/qits/tls"), List.of()),
+        SwarmDeploymentDriver.tlsDelta(false, false, () -> false, volume, held));
+    // The key, with another source live there: replaced by --mount-add.
+    assertEquals(
+        new SwarmDeploymentDriver.TlsDelta(
+            List.of(), List.of("type=volume,source=qits-edge-letsencrypt,target=/run/qits/tls,readonly")),
+        SwarmDeploymentDriver.tlsDelta(true, false, () -> false, volume, other));
+  }
+
+  @Test
+  void theLiveAccessLabelsReadBack() {
+    assertEquals(
+        java.util.Optional.of(DIRECT),
+        SwarmDeploymentDriver.accessOf("direct\nwildcard\ntrue\n"));
+    assertEquals(
+        java.util.Optional.of(AccessShape.NONE),
+        SwarmDeploymentDriver.accessOf("<no value>\n<no value>\n<no value>\n"));
+    assertEquals(
+        java.util.Optional.empty(),
+        SwarmDeploymentDriver.accessOf("sideways\n<no value>\n<no value>\n"),
+        "a word this build does not know is not a guess");
+  }
+
+  // --- dns_resolver (qits-3256 B1) ----------------------------------------------------------------
+
+  @Test
+  void aDeclaredResolverIsNeverHandedResolvers() {
+    SwarmDeploymentDriver driver = driverWithUpstreams();
+    scriptPrivateEdge("10.231.0.5");
+    DeploymentDriver.ServiceSpec spec =
+        exposed(DeploymentDriver.Exposure.PRIVATE).withAccess(AccessShape.NONE.withDnsResolver(true));
+
+    List<String> argv = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+
+    assertEquals(List.of(), dnsArguments(argv, "--dns"), argv.toString());
+    assertFalse(driver.wantsPrivateEdgeResolvers(spec));
+    assertTrue(
+        driver.wantsPrivateEdgeResolvers(exposed(DeploymentDriver.Exposure.PRIVATE)),
+        "the same service without the key resolves through the edge");
+  }
+
+  // --- resolver drift by rolling update (qits-3256 B2) --------------------------------------------
+
+  @Test
+  void aResolverMoveTheSortKeepsInOrderIsARollingDelta() {
+    SwarmDeploymentDriver.ResolverMove move =
+        SwarmDeploymentDriver.resolverMove(
+            List.of("10.231.0.5", "185.12.64.1"), List.of("10.231.0.9", "185.12.64.1"));
+    assertTrue(move.rolling(), move.toString());
+    assertNull(move.recreate());
+    assertEquals(List.of("10.231.0.5"), move.removals(), "the shared upstream is never removed");
+    assertEquals(List.of("10.231.0.9"), move.additions());
+  }
+
+  @Test
+  void aResolverMoveTheSortWouldReorderStillRecreates() {
+    // "1.1.1.1" sorts before "10.231.0.9": the CLI would ask the upstream first.
+    SwarmDeploymentDriver.ResolverMove move =
+        SwarmDeploymentDriver.resolverMove(
+            List.of("10.231.0.5", "1.1.1.1"), List.of("10.231.0.9", "1.1.1.1"));
+    assertFalse(move.rolling());
+    assertEquals("[10.231.0.5, 1.1.1.1]", move.recreate());
+  }
+
+  @Test
+  void theSameServersWithTheVipFirstAreNoDrift() {
+    // What a rolling update leaves: the CLI's sort, the VIP still first.
+    assertEquals(
+        SwarmDeploymentDriver.ResolverMove.NONE,
+        SwarmDeploymentDriver.resolverMove(
+            List.of("10.231.0.9", "185.12.64.1", "8.8.8.8"),
+            List.of("10.231.0.9", "8.8.8.8", "185.12.64.1")));
+    // The same servers with an upstream first cannot be fixed by a delta: recreate.
+    assertNotNull(
+        SwarmDeploymentDriver.resolverMove(
+                List.of("185.12.64.1", "10.231.0.9"), List.of("10.231.0.9", "185.12.64.1"))
+            .recreate());
+  }
+
+  @Test
+  void aPrivateServiceWhoseResolverVipMovedIsUpdatedNotRecreated() {
+    SwarmDeploymentDriver driver = driver();
+    driver.resolvConf =
+        resolvConf("nameserver 127.0.0.11\n# ExtServers: [185.12.64.1]\n").toString();
+    cli.script("--format {{.ID}} dev-qits-gateway", result(0, "svc123"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    scriptLiveNetworks(PRIVATE_NET_ID + "\n");
+    scriptPrivateEdge("10.231.0.9");
+    cli.script(
+        SwarmDeploymentDriver.SPEC_DNS_FORMAT,
+        result(0, "{\"Nameservers\":[\"10.231.0.5\",\"185.12.64.1\"]}\n"));
+
+    DeploymentDriver.ApplyResult applied = driver.apply(exposed(DeploymentDriver.Exposure.PRIVATE));
+
+    assertEquals(DeploymentDriver.ApplyOutcome.APPLIED, applied.outcome());
+    assertTrue(cli.matching("service rm").isEmpty(), "the VIP of the service stays: no recreate");
+    List<String> update = cli.matching("service update");
+    assertEquals(List.of("10.231.0.5"), after(update, "--dns-rm"), update.toString());
+    assertEquals(List.of("10.231.0.9"), after(update, "--dns-add"), update.toString());
+  }
+
+  // --- stop-first by digest (qits-3259 T1.2) ------------------------------------------------------
+
+  @Test
+  void theLocalDigestOfTheImagesOwnRepositoryPinsIt() {
+    String digest = "sha256:" + "b".repeat(64);
+    assertEquals(
+        java.util.Optional.of(IMAGE + "@" + digest),
+        SwarmDeploymentDriver.pinnedTo(
+            IMAGE,
+            List.of(
+                "mirror.example/qits/qits-gateway@sha256:" + "c".repeat(64),
+                "qits-platform-artifacts:8080/qits/qits-gateway@" + digest)));
+    assertEquals(java.util.Optional.empty(), SwarmDeploymentDriver.pinnedTo(IMAGE, List.of()));
+  }
+
+  @Test
+  void theDigestIsReadFromTheLocalStoreWithoutAPull() {
+    SwarmDeploymentDriver driver = driver();
+    String digest = "sha256:" + "d".repeat(64);
+    cli.script("image inspect", result(0, "qits-platform-artifacts:8080/qits/qits-gateway@" + digest + "\n"));
+
+    assertEquals(java.util.Optional.of(IMAGE + "@" + digest), driver.localDigest(IMAGE));
+    assertEquals(0, cli.count("pull"), "no registry call");
+  }
+
+  // --- takes_over_publishes_from (qits-3259 T1.3) -------------------------------------------------
+
+  private DeploymentDriver.ServiceSpec taker() {
+    DeploymentDriver.ServiceSpec base = spec();
+    return base.withShape(
+            new DeclaredShape(List.of(), List.of("47812:47812/udp"), List.of(), List.of(), List.of(), 1, null))
+        .withAccess(AccessShape.NONE.withTakesOverPublishesFrom("qits-edge-private"));
+  }
+
+  @Test
+  void aTakeOverFreesThePortBeforeTheTakerIsCreatedWithIt() {
+    SwarmDeploymentDriver driver = driver();
+    cli.script("--format {{.ID}} dev-qits-gateway", result(1, "no such service"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    cli.script("--format {{.ID}} dev-qits-edge-private", result(0, "edge123"));
+    cli.script(
+        SwarmDeploymentDriver.SPEC_PORTS_FORMAT + " dev-qits-edge-private",
+        result(0, "47812:47812/udp\n"));
+    cli.script("service.name=dev-qits-edge-private", result(0, "c1\n"), result(0, ""));
+
+    DeploymentDriver.ApplyResult applied = driver.apply(taker());
+
+    assertEquals(DeploymentDriver.ApplyOutcome.APPLIED, applied.outcome());
+    List<String> joined = cli.calls.stream().map(argv -> String.join(" ", argv)).toList();
+    int yielded = indexOf(joined, "service update --detach --publish-rm 47812:47812/udp");
+    int created = indexOf(joined, "service create");
+    assertTrue(yielded >= 0, joined.toString());
+    assertTrue(
+        joined.get(yielded).endsWith(
+            "--update-order start-first --stop-grace-period 2s dev-qits-edge-private"),
+        joined.get(yielded));
+    assertTrue(created > yielded, "the taker is created after the edge let go: " + joined);
+    assertEquals(2, cli.count("service.name=dev-qits-edge-private"), "waited for the old task");
+    assertTrue(cli.matching("service create").contains("published=47812,target=47812,protocol=udp,mode=host")
+        || String.join(" ", cli.matching("service create")).contains("47812"),
+        cli.matching("service create").toString());
+  }
+
+  @Test
+  void aTakeOverWithNoHolderIsAPlainCreate() {
+    SwarmDeploymentDriver driver = driver();
+    cli.script("--format {{.ID}} dev-qits-gateway", result(1, "no such service"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    cli.script("--format {{.ID}} dev-qits-edge-private", result(1, "no such service"));
+
+    driver.apply(taker());
+
+    assertEquals(0, cli.count("--publish-rm"), "a cold boot: nobody to take from");
+    assertEquals(1, cli.count("service create"));
+  }
+
+  @Test
+  void anExistingTakerGetsThePortByPublishAdd() {
+    SwarmDeploymentDriver driver = driver();
+    cli.script("--format {{.ID}} dev-qits-gateway", result(0, "gw123"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    cli.script("--format {{.ID}} dev-qits-edge-private", result(1, "no such service"));
+
+    driver.apply(taker());
+
+    List<String> update = cli.matching("service update");
+    assertEquals(
+        List.of("published=47812,target=47812,protocol=udp,mode=host"),
+        after(update, "--publish-add"),
+        update.toString());
+  }
+
+  private static int indexOf(List<String> calls, String contains) {
+    for (int i = 0; i < calls.size(); i++) {
+      if (calls.get(i).contains(contains)) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  @Test
+  void aPortAnotherApplicationTookOverIsLeftOutOfDeploymentConfigsPublishes() {
+    // qits-3259 review: extras publishes are filtered like declared ones.
+    SwarmDeploymentDriver driver =
+        driver(
+            Map.of(
+                DeploymentDriver.EXTRAS_PREFIX + "qits-gateway.publishes[0]", "8081:8080",
+                DeploymentDriver.EXTRAS_PREFIX + "qits-gateway.publishes[1]", "47812:47812/udp"));
+    DeploymentDriver.ServiceSpec yielding =
+        spec().withAccess(AccessShape.NONE.withYieldedPorts(java.util.Set.of("47812/udp")));
+
+    List<String> argv = driver.buildCreateArgv(yielding, "dev-qits-gateway", List.of("qits-net"));
+
+    assertTrue(argv.containsAll(List.of("--publish", "published=8081,target=8080,mode=host")));
+    assertFalse(String.join(" ", argv).contains("47812"), argv.toString());
+  }
+
+  @Test
+  void aYieldingServiceThatKeepsAHostPortKeepsItsOwnUpdateOrder() {
+    SwarmDeploymentDriver driver = driver();
+    cli.script("--format {{.ID}} dev-qits-gateway", result(1, "no such service"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    cli.script("--format {{.ID}} dev-qits-edge-private", result(0, "edge123"));
+    cli.script(
+        SwarmDeploymentDriver.SPEC_PORTS_FORMAT + " dev-qits-edge-private",
+        result(0, "47812:47812/udp\n8443:8443/tcp\n"));
+    cli.script(
+        SwarmDeploymentDriver.SPEC_PORT_MODES_FORMAT + " dev-qits-edge-private",
+        result(0, "47812/udp host\n8443/tcp host\n"));
+    cli.script(
+        SwarmDeploymentDriver.UPDATE_ORDER_FORMAT + " dev-qits-edge-private",
+        result(0, "stop-first\n"));
+    cli.script("service.name=dev-qits-edge-private", result(0, "c1\n"), result(0, ""));
+
+    driver.apply(taker());
+
+    String yielded = String.join(" ", cli.matching("--publish-rm"));
+    assertTrue(
+        yielded.endsWith("--update-order stop-first --stop-grace-period 2s dev-qits-edge-private"),
+        yielded);
   }
 }

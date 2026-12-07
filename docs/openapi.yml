@@ -49,6 +49,19 @@ components:
           type: array
           items:
             type: string
+    Claim:
+      type: object
+      properties:
+        principal:
+          type: string
+        application:
+          type: string
+        environment:
+          type: string
+        deployedVersion:
+          type: string
+        prefix:
+          type: string
     CreateEnvironmentRequest:
       type: object
       required:
@@ -648,6 +661,20 @@ components:
           format: int32
         error:
           type: string
+    PublicClaimTableDto:
+      type: object
+      properties:
+        version:
+          type: integer
+          format: int64
+        claims:
+          type: array
+          items:
+            $ref: "#/components/schemas/Claim"
+        refused:
+          type: array
+          items:
+            $ref: "#/components/schemas/Refused1"
     PurgeOutcome:
       type: string
       enum:
@@ -666,6 +693,19 @@ components:
         principal:
           type: string
         application:
+          type: string
+        deployedVersion:
+          type: string
+        reason:
+          type: string
+    Refused1:
+      type: object
+      properties:
+        principal:
+          type: string
+        application:
+          type: string
+        environment:
           type: string
         deployedVersion:
           type: string
@@ -1563,6 +1603,36 @@ paths:
           description: Not Allowed
       tags:
       - Pd Egress Grant Controller
+      security:
+      - SecurityScheme:
+        - qits:system
+        - qits:admin
+        - qits:agent
+  /deployments/api/public-claims:
+    get:
+      summary: "The public claim table in force: the path prefixes each application\
+        \ may claim"
+      operationId: getPublicClaims
+      parameters:
+      - name: If-None-Match
+        in: header
+        schema:
+          type: string
+      responses:
+        "200":
+          description: "The table, versioned; the ETag is the version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicClaimTableDto"
+        "304":
+          description: If-None-Match names the version in force
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Public Claim Controller
       security:
       - SecurityScheme:
         - qits:system

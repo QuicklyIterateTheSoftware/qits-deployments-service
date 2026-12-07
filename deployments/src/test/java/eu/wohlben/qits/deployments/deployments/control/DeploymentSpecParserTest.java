@@ -1764,4 +1764,175 @@ class DeploymentSpecParserTest {
     assertTrue(parse("").variantOf("qits-edge").inheritSettings().isEmpty());
     assertNull(parse("").variantOf("qits-edge").inheritSettings().from());
   }
+
+  // --- the direct-access keys (qits-3260, qits-3262) ---------------------------------------------
+
+  @Test
+  void aFileWithoutTheAccessKeysIsRoutedByTheEdge() {
+    assertEquals(AccessShape.NONE, parse("").access());
+    assertEquals(AccessShape.NONE, parse("routes: /ci\n").access());
+    assertNull(parse("").access().ingressWire());
+    assertNull(parse("").access().publicNameWire());
+  }
+
+  @Test
+  void ingressTlsAndPublicNameAreRead() {
+    AccessShape access =
+        parse("routes: /mirror\ningress: direct\ntls: wildcard\npublic_name: true\n").access();
+    assertEquals(AccessShape.Ingress.DIRECT, access.ingress());
+    assertTrue(access.tlsWildcard());
+    assertTrue(access.publicName());
+    assertEquals("direct", access.ingressWire());
+    assertEquals(Boolean.TRUE, access.publicNameWire());
+
+    AccessShape edge = parse("ingress: edge\ntls: wildcard\n").access();
+    assertEquals(AccessShape.Ingress.EDGE, edge.ingress());
+    assertNull(edge.ingressWire(), "edge is the default and travels as nothing");
+    assertTrue(edge.tlsWildcard(), "release A: TLS served, the name still on the edge");
+  }
+
+  @Test
+  void ingressDirectWithoutTlsIsRefused() {
+    String message = messageOf("ingress: direct\n");
+    assertTrue(message.contains("`ingress: direct` needs `tls: wildcard`"), message);
+    assertTrue(message.contains("line 1"), message);
+  }
+
+  @Test
+  void theAccessKeysTakeOnlyTheirWords() {
+    assertTrue(messageOf("ingress: tunnel\n").contains("`ingress` must be `edge` or `direct`"));
+    assertTrue(messageOf("ingress:\n").contains("`ingress` must be `edge` or `direct`"));
+    assertTrue(messageOf("tls: letsencrypt\n").contains("`tls` must be `wildcard`"));
+    assertTrue(messageOf("public_name: yes\n").contains("`public_name` must be `true` or `false`"));
+    assertTrue(messageOf("ingress: edge\ningress: edge\n").contains("duplicate key `ingress`"));
+  }
+
+  @Test
+  void dnsResolverIsRead() {
+    assertTrue(parse("dns_resolver: true\n").access().dnsResolver());
+    assertFalse(parse("dns_resolver: false\n").access().dnsResolver());
+    assertFalse(parse("").access().dnsResolver());
+    assertTrue(messageOf("dns_resolver: 1\n").contains("`dns_resolver` must be `true` or `false`"));
+  }
+
+  // --- the gateway reads the edge's WireGuard key (qits-3259 T1.1) --------------------------------
+
+  @Test
+  void theGatewayMountsTheEdgesWireguardVolumeReadOnly() {
+    DeploymentSpec spec =
+        parse(
+            "application: qits-gateway\n"
+                + "volumes: private:state:/state, "
+                + "shared:qits-edge-private-wireguard:/import/edge-wireguard:ro\n");
+    VolumeSpec imported = spec.volumes().get(1);
+    assertEquals(VolumeSpec.Scope.SHARED, imported.scope());
+    assertEquals("qits-edge-private-wireguard", imported.name());
+    assertTrue(imported.readOnly());
+  }
+
+  @Test
+  void aReadWriteMountOfTheEdgesWireguardVolumeIsRefused() {
+    String message =
+        messageOf("volumes: shared:qits-edge-private-wireguard:/import/edge-wireguard\n");
+    assertTrue(message.contains("only read-only"), message);
+  }
+
+  @Test
+  void noApplicationButTheGatewayMayReadTheTunnelKey() {
+    String message =
+        messageOf(
+            "application: qits-mirror\n"
+                + "volumes: shared:qits-edge-private-wireguard:/import/edge-wireguard:ro\n");
+    assertTrue(message.contains("only qits-gateway and variants of qits-edge may mount"), message);
+    // A file that states no application is checked where its name is known.
+    SpecException later =
+        assertThrows(
+            SpecException.class,
+            () ->
+                DeploymentSpecParser.checkVolumeReaders(
+                    parse("volumes: shared:qits-edge-private-wireguard:/k:ro\n").volumes(),
+                    "qits-ci",
+                    null,
+                    SOURCE));
+    assertTrue(later.getMessage().contains("qits-ci is not one of them"), later.getMessage());
+    // The owner's variants keep their mount; the certificate volume keeps today's rule.
+    DeploymentSpecParser.checkVolumeReaders(
+        parse("volumes: shared:qits-edge-private-wireguard:/k:ro\n").volumes(),
+        "qits-edge-private",
+        "qits-edge",
+        SOURCE);
+    parse("application: qits-mirror\nvolumes: shared:qits-edge-letsencrypt:/c:ro\n");
+  }
+
+  @Test
+  void takesOverPublishesFromNamesAnApplicationAndNeedsPorts() {
+    assertEquals(
+        "qits-edge-private",
+        parse("publishes: 47812:47812/udp\ntakes_over_publishes_from: qits-edge-private\n")
+            .access()
+            .takesOverPublishesFrom());
+    assertTrue(
+        messageOf("takes_over_publishes_from: qits-edge-private\n").contains("needs `publishes`"));
+    assertTrue(
+        messageOf(
+                "application: qits-gateway\npublishes: 1:1/udp\n"
+                    + "takes_over_publishes_from: qits-gateway\n")
+            .contains("names the application itself"));
+    assertTrue(messageOf("publishes: 1:1\ntakes_over_publishes_from: Bad_Name\n").contains("line 2"));
+  }
+
+  @Test
+  void theQitsPublicFileParses() {
+    // qits-3262's own deployments.yml shape: private, an ingress-mode publish, a public name.
+    DeploymentSpec spec =
+        parse(
+            "application: qits-public\nexposure: private\nhost: public\nroutes: /public\n"
+                + "public_name: true\npublishes: 9444:8443\npublish_mode: ingress\n");
+    assertTrue(spec.access().publicName());
+    assertEquals(DeploymentDriver.PublishMode.INGRESS, spec.publishMode());
+  }
+
+  @Test
+  void guardedVolumesNeedTheirApplicationsRepository() {
+    var key = parse("volumes: shared:qits-edge-private-wireguard:/k:ro\n").volumes();
+    // The gateway's own repository may read the tunnel key; the same name from another may not.
+    DeploymentSpecParser.checkVolumeRepository(
+        key, "qits-gateway", null, "qits/qits-gateway-service", SOURCE);
+    SpecException squat =
+        assertThrows(
+            SpecException.class,
+            () ->
+                DeploymentSpecParser.checkVolumeRepository(
+                    key, "qits-gateway", null, "qits/evil-service", SOURCE));
+    assertTrue(
+        squat.getMessage().contains("only the repository qits/qits-gateway-service may release"),
+        squat.getMessage());
+    assertThrows(
+        SpecException.class,
+        () -> DeploymentSpecParser.checkVolumeRepository(key, "qits-gateway", null, null, SOURCE));
+    // A variant of the owner reads it from the owner's repository only.
+    DeploymentSpecParser.checkVolumeRepository(
+        key, "qits-edge-private", "qits-edge", "qits/qits-edge-service", SOURCE);
+    assertThrows(
+        SpecException.class,
+        () ->
+            DeploymentSpecParser.checkVolumeRepository(
+                key, "qits-edge-private", "qits-edge", "qits/evil-service", SOURCE));
+    // A read-write mount of the certificate volume needs the owner's repository too...
+    var writes = DeploymentSpecParser.parseVariant("volumes: shared:qits-edge-letsencrypt:/c\n", SOURCE).volumes();
+    DeploymentSpecParser.checkVolumeRepository(
+        writes, "qits-edge-private", "qits-edge", "qits/qits-edge-service", SOURCE);
+    assertThrows(
+        SpecException.class,
+        () ->
+            DeploymentSpecParser.checkVolumeRepository(
+                writes, "qits-edge-private", "qits-edge", "other/qits-edge-service", SOURCE));
+    // ...and its read-only mount keeps today's rule: any repository.
+    DeploymentSpecParser.checkVolumeRepository(
+        parse("volumes: shared:qits-edge-letsencrypt:/c:ro\n").volumes(),
+        "qits-mirror",
+        null,
+        "qits/qits-mirror-service",
+        SOURCE);
+  }
 }

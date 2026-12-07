@@ -186,6 +186,49 @@ public class PdDeployHoldTest {
   }
 
   @Test
+  public void anApprovalReRunsTheRepositoryBinding() {
+    // qits-3259 review: while a request was held, another repository made the application live;
+    // approving the held one must not deploy it over that binding.
+    String environmentId = createEntryTier("hold-bound");
+    for (String repo : List.of("hold-bound-a", "hold-bound-b")) {
+      specs.script(
+          repo, DeploymentSpecParser.parse("application: hold-bound-app\n", "deployments.yml of " + repo));
+    }
+    postNamedRelease("hold-bound-a", NEWER, true);
+    awaitWorkerIdle();
+    String id = newestRequest("hold-bound-app").id;
+
+    postNamedRelease("hold-bound-b", OLDER, null);
+    awaitDeployments(environmentId, 1);
+    assertEquals("ACTIVE", deploymentsOf(environmentId).get(0).get("status"));
+
+    String refusal =
+        approveAs(SuiteBearers.operator(), id).statusCode(409).extract().asString();
+    assertTrue(refusal.contains("belongs to the repository qits/hold-bound-b"), refusal);
+  }
+
+  private static void postNamedRelease(String repoName, String version, Boolean hold) {
+    Map<String, Object> body = new HashMap<>();
+    body.put("runId", "run-" + repoName);
+    body.put("repoId", "repo-" + repoName);
+    body.put("projectId", "qits");
+    body.put("repoName", repoName);
+    body.put("version", version);
+    if (hold != null) {
+      body.put("deployHold", hold);
+      body.put("releaseRequestQualifiedId", QID);
+    }
+    given()
+        .header("Authorization", SuiteBearers.platform())
+        .contentType(ContentType.JSON)
+        .body(body)
+        .when()
+        .post("/deployments/api/events/software-released")
+        .then()
+        .statusCode(202);
+  }
+
+  @Test
   public void anApprovalAcceptsAnEmptyObjectBody() {
     createEntryTier("hold-body");
     postRelease("hold-body-app", NEWER, true, QID);

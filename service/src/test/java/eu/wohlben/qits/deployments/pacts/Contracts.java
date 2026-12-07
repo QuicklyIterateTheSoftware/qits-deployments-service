@@ -461,7 +461,7 @@ public final class Contracts {
               (url, recorded) ->
                   assertEquals(
                       new EdgeRouteClient.Stored(),
-                      EdgeRouteClients.at(url).push("public", recordedTable(recorded)))),
+                      EdgeRouteClients.at(url).push("private", recordedTable(recorded)))),
           // One not above it is answered with the version the edge holds.
           Check.of(
               HttpEdgeRouteClient.class,
@@ -471,7 +471,7 @@ public final class Contracts {
                   assertEquals(
                       new EdgeRouteClient.Held(
                           EDGE_MASTERS.json(A_ROUTE_TABLE_HELD, "putEdgeRouteTable").path("held").asLong()),
-                      EdgeRouteClients.at(url).push("public", recordedTable(recorded)))),
+                      EdgeRouteClients.at(url).push("private", recordedTable(recorded)))),
           // An invalid one is refused whole, with the edge's reason.
           Check.of(
               HttpEdgeRouteClient.class,
@@ -481,7 +481,7 @@ public final class Contracts {
                   assertEquals(
                       new EdgeRouteClient.Refused(
                           EDGE_MASTERS.json(AN_INVALID_PUSH, "putEdgeRouteTable").path("error").asText()),
-                      EdgeRouteClients.at(url).push("public", recordedTable(recorded)))),
+                      EdgeRouteClients.at(url).push("private", recordedTable(recorded)))),
           // A deployment that would change a table asks first (qits-3186): accepted...
           Check.of(
               HttpEdgeRouteClient.class,
@@ -490,7 +490,7 @@ public final class Contracts {
               (url, recorded) ->
                   assertEquals(
                       new EdgeRouteClient.Accepted(),
-                      EdgeRouteClients.at(url).check("public", recordedTable(recorded)))),
+                      EdgeRouteClients.at(url).check("private", recordedTable(recorded)))),
           // ...or refused, with the edge's reason, which the deployment is failed with.
           Check.of(
               HttpEdgeRouteClient.class,
@@ -503,7 +503,7 @@ public final class Contracts {
                               .json(AN_INVALID_PUSH, "checkEdgeRouteTable")
                               .path("error")
                               .asText()),
-                      EdgeRouteClients.at(url).check("public", recordedTable(recorded)))),
+                      EdgeRouteClients.at(url).check("private", recordedTable(recorded)))),
           // Each observation pass reads the version the edge holds, and pushes when it is older.
           Check.of(
               HttpEdgeRouteClient.class,
@@ -517,7 +517,7 @@ public final class Contracts {
                   assertEquals(
                       java.util.OptionalLong.of(
                           EDGE_MASTERS.json(A_ROUTE_TABLE_HELD, "getEdgeRouteTable").path("version").asLong()),
-                      EdgeRouteClients.at(url).held("public"))));
+                      EdgeRouteClients.at(url).held("private"))));
 
   // --- qits-egress -----------------------------------------------------------------------------
 

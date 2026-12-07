@@ -25,11 +25,12 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
  * {@code qits:system} JWT whose {@code azp} is {@code <env>-qits-deployments} — the publisher the
  * edge admits). The pact rows are {@code Contracts.EDGE}.
  *
- * <p>The public edge is dialled by its public name ({@code qits.deployments.edges.public-url}), the
- * private one on qits-private ({@code qits.deployments.edges.private-url}, port 80), and the overlay
+ * <p>The private edge is dialled on qits-private ({@code qits.deployments.edges.private-url}, port
+ * 80), and the overlay
  * edge (qits-2304) on qits-private too ({@code qits.deployments.edges.overlay-url}, port 80) — sent
  * the private table, whose body names {@code "edge":"private"}, which is the table the overlay edge
- * holds.
+ * holds. The public edge has no address any more (qits-3262 T8): nothing is pushed to {@code
+ * node.<domain>}.
  */
 @ApplicationScoped
 public class HttpEdgeRouteClient implements EdgeRouteClient {
@@ -42,9 +43,6 @@ public class HttpEdgeRouteClient implements EdgeRouteClient {
   static final int DETAIL_MAX_CHARS = 300;
 
   private static final ObjectMapper JSON = new ObjectMapper();
-
-  @ConfigProperty(name = "qits.deployments.edges.public-url")
-  String publicUrl;
 
   @ConfigProperty(name = "qits.deployments.edges.private-url")
   String privateUrl;
@@ -183,7 +181,6 @@ public class HttpEdgeRouteClient implements EdgeRouteClient {
   private String url(String edge) {
     String base =
         switch (edge) {
-          case EdgeRouteTables.PUBLIC -> publicUrl;
           case EdgeRouteTables.PRIVATE -> privateUrl;
           case EdgeRouteTables.OVERLAY -> overlayUrl;
           default -> throw new EdgeRouteException("there is no `" + edge + "` edge");

@@ -342,6 +342,33 @@ class DeployEventsTest {
     assertEquals("public", CanonicalJson.payloadTo(recorded, DeploymentActive.class).exposure());
   }
 
+  // --- ingress and publicName (qits-3260, qits-3262) --------------------------------------------
+
+  @Test
+  void anEdgeRoutedActiveEventCarriesNeitherAccessField() {
+    String payload = CanonicalJson.payload(anActive());
+    assertFalse(payload.contains("ingress"), payload);
+    assertFalse(payload.contains("publicName"), payload);
+    assertFalse(
+        CanonicalJson.payload(anActive().withAccess("edge", false)).contains("ingress"),
+        "edge is the default and travels as nothing");
+    assertEquals("edge", CanonicalJson.payloadTo(payload, DeploymentActive.class).ingressOrEdge());
+  }
+
+  @Test
+  void aDirectActiveEventCarriesIngressAndPublicNameLastAndRoundTrips() {
+    DeploymentActive direct = anActive().withProjectId("qits").withAccess("direct", true);
+    String payload = CanonicalJson.payload(direct);
+    assertTrue(payload.contains("\"ingress\":\"direct\""), payload);
+    assertTrue(payload.contains("\"publicName\":true"), payload);
+    DeploymentActive read = CanonicalJson.payloadTo(payload, DeploymentActive.class);
+    assertEquals("direct", read.ingress());
+    assertEquals(Boolean.TRUE, read.publicName());
+    assertEquals("qits", read.projectId());
+    // withProjectId keeps what withAccess set, whichever runs first.
+    assertEquals("direct", direct.withProjectId("other").ingress());
+  }
+
   @Test
   void aMainDeploymentNamesNoVariantAndAVariantNamesItself() {
     assertFalse(CanonicalJson.payload(anActive()).contains("variant"));

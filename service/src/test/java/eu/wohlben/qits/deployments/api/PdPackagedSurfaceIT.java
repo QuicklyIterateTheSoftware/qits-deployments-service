@@ -238,6 +238,37 @@ public class PdPackagedSurfaceIT {
   }
 
   @Test
+  public void thePublicClaimTableIsServedAndReadBack() {
+    // Release 2026.1206.234738 answered 500 here on every call in the binary while every JVM test
+    // was green: the table hash and the stored body go through a plain ObjectMapper, so the records
+    // it binds must be in ApiWireReflection. The first call builds, hashes and stores the table;
+    // the second reads the stored body back and compares hashes; the third is the ETag path.
+    String version =
+        machine()
+            .when()
+            .get(SEGMENT + "/api/public-claims")
+            .then()
+            .statusCode(200)
+            .body("claims", org.hamcrest.Matchers.empty())
+            .body("refused", org.hamcrest.Matchers.empty())
+            .extract()
+            .header("ETag");
+    machine()
+        .when()
+        .get(SEGMENT + "/api/public-claims")
+        .then()
+        .statusCode(200)
+        .header("ETag", version)
+        .body("version", org.hamcrest.Matchers.notNullValue());
+    machine()
+        .header("If-None-Match", version)
+        .when()
+        .get(SEGMENT + "/api/public-claims")
+        .then()
+        .statusCode(304);
+  }
+
+  @Test
   public void theReleaseIntakeIsAtTheAddressAReplayPostsTo() {
     // The manual door is fire-and-forget: a wrong path raises no error on either side and
     // deployments simply never happen, so the address is asserted from the artifact. An empty body

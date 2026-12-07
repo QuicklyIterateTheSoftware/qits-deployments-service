@@ -8,6 +8,7 @@ import eu.wohlben.qits.containers.driver.swarm.ServiceSpec.Mount;
 import eu.wohlben.qits.containers.driver.swarm.ServiceSpec.Publish;
 import eu.wohlben.qits.containers.driver.swarm.ServiceSpec.UpdatePolicy;
 import eu.wohlben.qits.containers.driver.swarm.ServiceUpdate;
+import eu.wohlben.qits.deployments.deployments.control.AccessShape;
 import eu.wohlben.qits.deployments.deployments.control.DatabaseMoves;
 import eu.wohlben.qits.deployments.deployments.control.DeclaredShape;
 import eu.wohlben.qits.deployments.deployments.control.DeployedIdentity;
@@ -670,6 +671,21 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
   String resolvConf;
 
   /**
+   * The volume a {@code tls: wildcard} service gets read-only at {@link
+   * DeploymentDriver#TLS_MOUNT_TARGET} (qits-3260) — {@code qits-edge-letsencrypt} shipped.
+   */
+  @ConfigProperty(name = "qits.deployments.tls.volume", defaultValue = "qits-edge-letsencrypt")
+  String tlsVolume = "qits-edge-letsencrypt";
+
+  /** The certificate chain, relative to the mount — {@code QITS_TLS_CERT_FILE}. */
+  @ConfigProperty(name = "qits.deployments.tls.cert-file", defaultValue = "current/lets-encrypt.crt")
+  String tlsCertFile = "current/lets-encrypt.crt";
+
+  /** The key, relative to the mount — {@code QITS_TLS_KEY_FILE}. */
+  @ConfigProperty(name = "qits.deployments.tls.key-file", defaultValue = "current/lets-encrypt.key")
+  String tlsKeyFile = "current/lets-encrypt.key";
+
+  /**
    * How long a {@link #derivedUpstreams} answer is reused (qits-2586): a burst of applies costs the
    * three docker calls once, and a moved VIP or a minute is enough to ask again.
    */
@@ -876,15 +892,19 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     // ...and the resolver list itself, last of the four, under the same rules: never for a
     // self-update, and only when the wanted list could be established at all — a missing edge must
     // not recreate every private service on the platform into a create with no --dns.
-    String resolverDrift =
+    // A drift is applied by a rolling `--dns-rm`/`--dns-add` update where the CLI's sorted result
+    // still asks the VIP first, which keeps the service's own VIP (qits-3256 B2); only a list the
+    // sort would reorder recreates, as before.
+    ResolverMove resolverMove =
         exists
                 && !self
                 && missingVolume == null
                 && missingAlias == null
                 && drift == null
                 && resolvers.found()
-            ? resolverDrift(target, resolvers.servers())
-            : null;
+            ? resolverMove(target, resolvers.servers())
+            : ResolverMove.NONE;
+    String resolverDrift = resolverMove.recreate();
     boolean recreate =
         missingVolume != null || missingAlias != null || drift != null || resolverDrift != null;
     boolean updating = exists && !recreate;
@@ -922,7 +942,9 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
       } else if (self) {
         argv = buildSelfUpdateArgv(spec, target, networks, resolvers);
       } else {
-        argv = buildUpdateArgv(spec, target, recreate ? List.of() : networkState.extras());
+        argv =
+            buildUpdateArgv(
+                spec, target, recreate ? List.of() : networkState.extras(), resolverMove);
       }
     } catch (ServiceExtras.Refused | IllegalArgumentException e) {
       // Deployment config said something swarm cannot express — or a value failed one of
@@ -960,8 +982,8 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
       } else if (resolverDrift != null) {
         // An update cannot state the order: the CLI applies --dns-add, then --dns-rm (a removal
         // wins), and then SORTS the list by address. The order is the point — the private edge's
-        // VIP has to be asked first — so drift recreates rather than updating; a create keeps the
-        // --dns order it is given.
+        // VIP has to be asked first — so a drift the sort would put out of order recreates; a
+        // create keeps the --dns order it is given. Every other drift was a rolling update above.
         LOG.warnf(
             "Recreating service %s: its resolvers are %s and should be %s",
             target, resolverDrift, resolvers.servers());
@@ -999,6 +1021,16 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
       if (twinStillStopping != null) {
         LOG.warnf("Refusing to deploy %s: %s", name, twinStillStopping);
         return new ApplyResult(ApplyOutcome.REFUSED, twinStillStopping);
+      }
+    }
+    // `takes_over_publishes_from:` (qits-3259 T1.3): the image is already pulled (by digest when
+    // stop-first); the yielding application gives the ports up and its old task exits; only then
+    // does this service get them — created with them, or updated with --publish-add.
+    if (!self && spec.access().takesOverPublishesFrom() != null) {
+      List<ServiceExtras.Publish> wanted = shapeOf(spec, extrasOf(spec)).publishes();
+      takeOverPorts(spec, wanted);
+      if (updating) {
+        argv = withPublishAdditions(argv, missingPublishes(target, wanted), spec.publishMode());
       }
     }
     // Asked before the update, which restores the replica count: a service standing at 0 has no
@@ -1057,6 +1089,178 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
           ApplyOutcome.HANDED_OFF, "the swarm manager arbitrates this service's own succession");
     }
     return new ApplyResult(ApplyOutcome.APPLIED, null);
+  }
+
+  /** A live service's published ports, one {@code <published>:<target>/<protocol>} per line. */
+  static final String SPEC_PORTS_FORMAT =
+      "{{range .Spec.EndpointSpec.Ports}}{{.PublishedPort}}:{{.TargetPort}}/{{.Protocol}}"
+          + "{{println}}{{end}}";
+
+  /** How long the yielding application's old task is waited for before this one goes ahead. */
+  static final Duration TAKEOVER_DEADLINE = Duration.ofMinutes(5);
+
+  /**
+   * Steps 2 and 3 of a take-over (qits-3259 T1.3): the yielding application's service is updated
+   * with {@code --publish-rm} for each port this spec publishes that it holds and {@code
+   * --stop-grace-period 2s}, and with {@code --update-order start-first} only when it holds no
+   * host-mode port afterwards (else its live order is restated); then its old task containers are waited
+   * for until they are gone, so the port is free. No yielding service, or one that holds none of
+   * the ports (a cold boot, a second deployment), is a plain deploy. A failure is a WARN: the new
+   * task then waits for the port, which swarm schedules by itself.
+   */
+  private void takeOverPorts(ServiceSpec spec, List<ServiceExtras.Publish> wanted) {
+    String from = spec.access().takesOverPublishesFrom();
+    String yielding = PdNetworks.alias(spec.environmentName(), from);
+    if (wanted.isEmpty() || !serviceExists(yielding)) {
+      LOG.infof("%s takes over from %s, which holds nothing: a plain deploy", spec.wireAlias(), yielding);
+      return;
+    }
+    Set<String> keys = new HashSet<>();
+    wanted.forEach(publish -> keys.add(publish.portKey()));
+    List<String> held = new ArrayList<>();
+    for (String port : livePorts(yielding)) {
+      if (keys.contains(portKeyOfLive(port))) {
+        held.add(port);
+      }
+    }
+    if (held.isEmpty()) {
+      LOG.infof("%s holds none of %s: nothing to take over", yielding, keys);
+      return;
+    }
+    List<String> before = lines(taskContainers(yielding));
+    List<String> argv = new ArrayList<>(List.of(runtime, "service", "update", "--detach"));
+    for (String port : held) {
+      argv.add("--publish-rm");
+      argv.add(port);
+    }
+    // Start-first only when the yielding service holds no host-mode port after this: a host port
+    // has one binder per node, so a start-first update of a service still holding one would
+    // collide with itself. Otherwise its own live order stays (qits-3259 review).
+    String order = keepsHostPort(yielding, held) ? liveUpdateOrder(yielding) : "start-first";
+    if (order != null) {
+      argv.addAll(List.of("--update-order", order));
+    }
+    argv.addAll(List.of("--stop-grace-period", "2s", yielding));
+    LOG.infof("%s takes %s over from %s", spec.wireAlias(), held, yielding);
+    ContainerProcess.Result yielded = run(List.copyOf(argv), APPLY_TIMEOUT);
+    if (yielded.exitCode() != 0 || yielded.timedOut()) {
+      LOG.warnf("%s could not give up %s: %s", yielding, held, yielded.output());
+      return;
+    }
+    Instant started = clock.instant();
+    while (true) {
+      List<String> now = lines(taskContainers(yielding));
+      if (now.stream().noneMatch(before::contains)) {
+        LOG.infof("%s's old task is gone: %s is free", yielding, held);
+        return;
+      }
+      if (Duration.between(started, clock.instant()).compareTo(TAKEOVER_DEADLINE) >= 0) {
+        LOG.warnf(
+            "%s's old task still runs after %ss; %s goes ahead and waits for the port",
+            yielding, TAKEOVER_DEADLINE.toSeconds(), spec.wireAlias());
+        return;
+      }
+      try {
+        pause.pause(TWIN_DRAIN_WAIT);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        return;
+      }
+    }
+  }
+
+  /** A live service's published ports with their mode, {@code <published>/<protocol> <mode>}. */
+  static final String SPEC_PORT_MODES_FORMAT =
+      "{{range .Spec.EndpointSpec.Ports}}{{.PublishedPort}}/{{.Protocol}} {{.PublishMode}}"
+          + "{{println}}{{end}}";
+
+  /** A live service's update order, {@code start-first} or {@code stop-first}. */
+  static final String UPDATE_ORDER_FORMAT = "{{.Spec.UpdateConfig.Order}}";
+
+  /** Whether {@code service} keeps a host-mode port once {@code released} are removed. */
+  private boolean keepsHostPort(String service, List<String> released) {
+    Set<String> gone = new HashSet<>();
+    released.forEach(port -> gone.add(portKeyOfLive(port)));
+    ContainerProcess.Result inspected =
+        run(SwarmArgv.serviceInspect(runtime, service, SPEC_PORT_MODES_FORMAT), INSPECT_TIMEOUT);
+    if (inspected.exitCode() != 0) {
+      return true;
+    }
+    for (String line : lines(safe(inspected.output()))) {
+      String[] parts = line.strip().split(" ");
+      if (parts.length == 2 && "host".equals(parts[1]) && !gone.contains(parts[0])) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** {@code service}'s live update order, or null when it cannot be read (then none is stated). */
+  private String liveUpdateOrder(String service) {
+    ContainerProcess.Result inspected =
+        run(SwarmArgv.serviceInspect(runtime, service, UPDATE_ORDER_FORMAT), INSPECT_TIMEOUT);
+    String order = inspected.exitCode() == 0 ? safe(inspected.output()).strip() : "";
+    return order.equals("start-first") || order.equals("stop-first") ? order : null;
+  }
+
+  private String taskContainers(String service) {
+    ContainerProcess.Result tasks =
+        run(
+            SwarmArgv.psQuiet(runtime, List.of(SwarmArgv.labelFilter(SWARM_SERVICE_LABEL, service))),
+            INSPECT_TIMEOUT);
+    return tasks.exitCode() == 0 ? safe(tasks.output()) : "";
+  }
+
+  private List<String> livePorts(String service) {
+    ContainerProcess.Result inspected =
+        run(SwarmArgv.serviceInspect(runtime, service, SPEC_PORTS_FORMAT), INSPECT_TIMEOUT);
+    return inspected.exitCode() == 0 ? lines(safe(inspected.output())) : List.of();
+  }
+
+  /** {@code <published>/<protocol>} of a {@link #SPEC_PORTS_FORMAT} line. */
+  static String portKeyOfLive(String line) {
+    String value = line.strip();
+    int colon = value.indexOf(':');
+    int slash = value.indexOf('/');
+    if (colon < 1 || slash < colon) {
+      return value;
+    }
+    return value.substring(0, colon) + value.substring(slash);
+  }
+
+  /** The publishes in {@code wanted} the live service does not have yet. */
+  private List<ServiceExtras.Publish> missingPublishes(
+      String service, List<ServiceExtras.Publish> wanted) {
+    Set<String> live = new HashSet<>();
+    livePorts(service).forEach(port -> live.add(portKeyOfLive(port)));
+    return wanted.stream().filter(publish -> !live.contains(publish.portKey())).toList();
+  }
+
+  /** {@code argv} with {@code --publish-add} per publish, right after {@code --detach}. */
+  static List<String> withPublishAdditions(
+      List<String> argv, List<ServiceExtras.Publish> publishes, PublishMode mode) {
+    if (publishes.isEmpty()) {
+      return argv;
+    }
+    List<String> flags = new ArrayList<>();
+    for (ServiceExtras.Publish publish : publishes) {
+      flags.add("--publish-add");
+      flags.add(
+          "published="
+              + publish.published()
+              + ",target="
+              + publish.target()
+              + ",protocol="
+              + (publish.protocol() == null ? "tcp" : publish.protocol())
+              + ",mode="
+              + mode.spelling());
+    }
+    int at = argv.indexOf("--detach");
+    int insert = at < 0 ? Math.min(3, argv.size()) : at + 1;
+    List<String> spliced = new ArrayList<>(argv.subList(0, insert));
+    spliced.addAll(flags);
+    spliced.addAll(argv.subList(insert, argv.size()));
+    return List.copyOf(spliced);
   }
 
   /**
@@ -2103,6 +2307,43 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     return new PullResult(missing ? PullOutcome.IMAGE_MISSING : PullOutcome.ERROR, output);
   }
 
+  /** The registry digests of a local image, one {@code <repo>@sha256:…} per line. */
+  static final String REPO_DIGESTS_FORMAT = "{{range .RepoDigests}}{{println .}}{{end}}";
+
+  /**
+   * {@code imageRef} as {@code <repo>:<tag>@sha256:…}, from the digest the local store recorded
+   * when it pulled that repository (qits-3259 T1.2). Empty when the store holds none for it.
+   */
+  @Override
+  public Optional<String> localDigest(String imageRef) {
+    ContainerProcess.Result inspected =
+        run(
+            List.of(runtime, "image", "inspect", "--format", REPO_DIGESTS_FORMAT, imageRef),
+            INSPECT_TIMEOUT);
+    if (inspected.exitCode() != 0 || inspected.timedOut()) {
+      return Optional.empty();
+    }
+    return pinnedTo(imageRef, lines(safe(inspected.output())));
+  }
+
+  /** The digest line of {@code imageRef}'s own repository, appended to it. Package-private. */
+  static Optional<String> pinnedTo(String imageRef, List<String> repoDigests) {
+    if (imageRef == null || imageRef.contains("@")) {
+      return Optional.empty();
+    }
+    int colon = imageRef.lastIndexOf(':');
+    String repository =
+        colon > imageRef.lastIndexOf('/') ? imageRef.substring(0, colon) : imageRef;
+    for (String line : repoDigests) {
+      String entry = line.strip();
+      int at = entry.indexOf("@sha256:");
+      if (at > 0 && entry.substring(0, at).equals(repository)) {
+        return Optional.of(imageRef + entry.substring(at));
+      }
+    }
+    return Optional.empty();
+  }
+
   // --- the argv ------------------------------------------------------------------------------
 
   /**
@@ -2162,6 +2403,15 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     // The repository's own volumes first, and what they cover is what deployment config no longer
     // contributes. See `volumeFlags` for why the order and the dedupe are the whole migration.
     Set<String> declaredTargets = volumeFlags(service, spec);
+    // The platform certificate for `tls: wildcard` (qits-3260), read-only, at a target nothing
+    // else may claim: deployment config's mounts at it are dropped like a declared volume's.
+    // A `volumes:` entry at the same target wins: a second --mount there is refused by docker.
+    if (spec.access().tlsWildcard() && !declaredTargets.contains(TLS_MOUNT_TARGET)) {
+      service.mount(
+          Mount.volume(
+              DeploymentIdentifiers.requireVolumeSource(tlsVolume.strip()), TLS_MOUNT_TARGET, true));
+      declaredTargets.add(TLS_MOUNT_TARGET);
+    }
     extras(service, extras, spec.publishMode(), declaredTargets);
     // The placement and routing labels, on the SERVICE alone (qits-2174) — see `serviceLabels`.
     return withServiceLabels(
@@ -2450,6 +2700,15 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
         || isResolverEdge(spec);
   }
 
+  /**
+   * Whether the spec declares {@code dns_resolver: true} (qits-3256): qits-dns. It is a resolver
+   * itself, so it is never handed {@code --dns}, and it counts as a resolver edge for the VIP-move
+   * re-apply and the update-monitor floor.
+   */
+  private static boolean declaresResolver(ServiceSpec spec) {
+    return spec.access().dnsResolver();
+  }
+
   private boolean isPrivateEdge(ServiceSpec spec) {
     return privateEdgeApplication != null
         && !privateEdgeApplication.isBlank()
@@ -2462,7 +2721,9 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
    * behind them, and whose monitor is floored at their start period.
    */
   private boolean isResolverEdge(ServiceSpec spec) {
-    return isPrivateEdge(spec) || resolverApplications().contains(spec.applicationName());
+    return isPrivateEdge(spec)
+        || declaresResolver(spec)
+        || resolverApplications().contains(spec.applicationName());
   }
 
   /**
@@ -2999,16 +3260,68 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
    * the wanted list is established, so a private edge that is missing for a moment never turns
    * into every private service on the platform recreated without a resolver.
    */
-  private String resolverDrift(String service, List<String> wanted) {
+  private ResolverMove resolverMove(String service, List<String> wanted) {
     Optional<List<String>> live = liveNameservers(service);
     if (live.isEmpty()) {
       LOG.warnf(
           "Could not read the resolvers of %s, so nothing is recreated over them — the next"
               + " deployment asks again",
           service);
-      return null;
+      return ResolverMove.NONE;
     }
-    return live.get().equals(wanted) ? null : live.get().toString();
+    return resolverMove(live.get(), wanted);
+  }
+
+  /**
+   * How a live resolver list becomes {@code wanted} (qits-3256 B2) — package-private for the test.
+   *
+   * <ul>
+   *   <li>{@link ResolverMove#NONE} when it already is, or when it holds the same servers with the
+   *       same first one: that is what a rolling update leaves, since the CLI sorts the list.
+   *   <li>A rolling update — {@code --dns-rm} each live server not wanted, {@code --dns-add} each
+   *       wanted one not live — when the CLI's sorted result asks the VIP ({@code wanted}'s first)
+   *       first. The CLI applies additions, then removals, so a server in both would be lost: that
+   *       is why the delta is minimal rather than "remove all, add all". A rolling update keeps the
+   *       service's VIP; a recreate does not.
+   *   <li>A recreate otherwise: the sort would ask an upstream first, and a private name would get
+   *       the public answer.
+   * </ul>
+   */
+  static ResolverMove resolverMove(List<String> live, List<String> wanted) {
+    if (live.equals(wanted) || wanted.isEmpty()) {
+      return ResolverMove.NONE;
+    }
+    String vip = wanted.get(0);
+    boolean sameServers = new HashSet<>(live).equals(new HashSet<>(wanted));
+    if (sameServers && !live.isEmpty() && live.get(0).equals(vip)) {
+      return ResolverMove.NONE;
+    }
+    List<String> removals = live.stream().filter(server -> !wanted.contains(server)).distinct().toList();
+    List<String> additions = wanted.stream().filter(server -> !live.contains(server)).distinct().toList();
+    List<String> sorted = new ArrayList<>(new TreeSet<>(wanted));
+    if (sameServers || !sorted.get(0).equals(vip)) {
+      return new ResolverMove(live.toString(), List.of(), List.of(), live);
+    }
+    return new ResolverMove(null, removals, additions, live);
+  }
+
+  /**
+   * One deployment's answer to resolver drift: nothing, a rolling delta, or a recreate ({@code
+   * recreate} names the live list for the WARN).
+   */
+  record ResolverMove(
+      String recreate, List<String> removals, List<String> additions, List<String> live) {
+    static final ResolverMove NONE = new ResolverMove(null, List.of(), List.of(), List.of());
+
+    ResolverMove {
+      removals = removals == null ? List.of() : List.copyOf(removals);
+      additions = additions == null ? List.of() : List.copyOf(additions);
+      live = live == null ? List.of() : List.copyOf(live);
+    }
+
+    boolean rolling() {
+      return recreate == null && (!removals.isEmpty() || !additions.isEmpty());
+    }
   }
 
   /**
@@ -3104,14 +3417,17 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     } else if (wantsPrivateEdgeResolvers(spec)) {
       LOG.warnf("%s gets no private-edge resolver: %s", name, resolvers.why());
     }
-    RouteLabels routing = spec.routing();
-    return withMountRemovals(
-        withServiceLabels(
-            withUpdateParallelism(SwarmArgv.serviceUpdate(runtime, service, delta.build()), spec),
-            serviceLabels(spec, networks),
-            "--label-add",
-            routing.absent()),
-        retiredMountRemovals(spec, name));
+    MountDelta mounts = mountDelta(spec, name);
+    return withMountAdditions(
+        withMountRemovals(
+            withServiceLabels(
+                withUpdateParallelism(
+                    SwarmArgv.serviceUpdate(runtime, service, delta.build()), spec),
+                serviceLabels(spec, networks),
+                "--label-add",
+                absentLabels(spec)),
+            mounts.removals()),
+        mounts.additions());
   }
 
   /**
@@ -3138,7 +3454,8 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
    * After the private edge was deployed and its VIP moved — which only a recreate does; an
    * ordinary release is a {@code service update} and keeps it — every private or both service this
    * process deployed whose first resolver is not the new VIP is applied again from its last spec.
-   * Its resolver drift then recreates it with the new list. Each failure is a WARN and never fails
+   * Its resolver drift then moves it to the new list by a rolling update, which keeps its own VIP
+   * (qits-3256 B2), or recreates it when the CLI's sorted order would not ask the new VIP first. Each failure is a WARN and never fails
    * the edge's own deployment, which has already converged. A service whose live resolvers cannot
    * be read is left to its next deployment.
    */
@@ -3242,16 +3559,40 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
    * the spec no longer states is {@code --label-rm}'d.
    */
   List<String> buildUpdateArgv(ServiceSpec spec, String name, List<String> extraNetworks) {
+    return buildUpdateArgv(spec, name, extraNetworks, ResolverMove.NONE);
+  }
+
+  /**
+   * The update, also moving the resolvers by {@code resolvers}' rolling delta (qits-3256 B2) — a
+   * {@code --dns-rm} per server to drop and a {@code --dns-add} per server to add.
+   */
+  List<String> buildUpdateArgv(
+      ServiceSpec spec, String name, List<String> extraNetworks, ResolverMove resolvers) {
     ServiceUpdate.Builder delta = ServiceUpdate.builder();
     eu.wohlben.qits.containers.driver.swarm.ServiceSpec service = updateSpec(spec, name, delta);
     extraNetworks.forEach(delta::networkRemoval);
-    return withMountRemovals(
-        withServiceLabels(
-            withUpdateParallelism(SwarmArgv.serviceUpdate(runtime, service, delta.build()), spec),
-            serviceLabels(spec, collapse(spec)),
-            "--label-add",
-            spec.routing().absent()),
-        retiredMountRemovals(spec, name));
+    if (resolvers.rolling()) {
+      if (!resolvers.removals().isEmpty()) {
+        delta.dnsRemovals(resolvers.removals());
+      }
+      if (!resolvers.additions().isEmpty()) {
+        delta.dnsAdditions(resolvers.additions());
+      }
+      LOG.infof(
+          "%s moves its resolvers from %s by a rolling update: --dns-rm %s, --dns-add %s",
+          name, resolvers.live(), resolvers.removals(), resolvers.additions());
+    }
+    MountDelta mounts = mountDelta(spec, name);
+    return withMountAdditions(
+        withMountRemovals(
+            withServiceLabels(
+                withUpdateParallelism(
+                    SwarmArgv.serviceUpdate(runtime, service, delta.build()), spec),
+                serviceLabels(spec, collapse(spec)),
+                "--label-add",
+                absentLabels(spec)),
+            mounts.removals()),
+        mounts.additions());
   }
 
   /**
@@ -3261,7 +3602,7 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
    * WARN, and the next deployment asks again. The extras snapshot is read only when there is a
    * candidate, so a service without the retired mount costs exactly that inspect.
    */
-  private List<String> retiredMountRemovals(ServiceSpec spec, String name) {
+  private MountDelta mountDelta(ServiceSpec spec, String name) {
     ContainerProcess.Result inspected =
         run(SwarmArgv.serviceInspect(runtime, name, SPEC_MOUNTS_FORMAT), INSPECT_TIMEOUT);
     if (inspected.exitCode() != 0 || inspected.timedOut()) {
@@ -3269,9 +3610,124 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
           "Could not read the mounts of %s, so a retired mount it may still carry stays one more"
               + " deployment: %s",
           name, inspected.output());
-      return List.of();
+      return MountDelta.NONE;
     }
     List<String> live = lines(inspected.output());
+    List<String> removals = new ArrayList<>(retiredMountRemovals(spec, name, live));
+    TlsDelta tls =
+        tlsDelta(
+            spec.access().tlsWildcard(),
+            volumesDeclare(spec, TLS_MOUNT_TARGET),
+            // Asked only when the answer decides a removal: it reads the extras snapshot.
+            () -> bindsOrConfigDeclare(spec, TLS_MOUNT_TARGET),
+            DeploymentIdentifiers.requireVolumeSource(tlsVolume.strip()),
+            live);
+    if (!tls.additions().isEmpty()) {
+      LOG.infof("%s mounts the platform certificate at %s", name, TLS_MOUNT_TARGET);
+    }
+    if (!tls.removals().isEmpty()) {
+      LOG.infof("%s no longer declares `tls: wildcard`; its certificate mount goes", name);
+    }
+    removals.addAll(tls.removals());
+    return new MountDelta(List.copyOf(removals), tls.additions());
+  }
+
+  /** Whether the repository's own {@code volumes:} put a mount at {@code target}. */
+  private static boolean volumesDeclare(ServiceSpec spec, String target) {
+    return spec.volumes().stream().anyMatch(volume -> target.equals(volume.target()));
+  }
+
+  /** Whether a declared bind or a deployment config mount sits at {@code target}. */
+  private boolean bindsOrConfigDeclare(ServiceSpec spec, String target) {
+    return spec.shape().binds().stream().anyMatch(bind -> target.equals(bind.target()))
+        || extrasOf(spec).mounts().stream().anyMatch(mount -> target.equals(mount.target()));
+  }
+
+  /** The certificate mount's share of one update's mount delta. */
+  record TlsDelta(List<String> removals, List<String> additions) {}
+
+  /**
+   * What an update does to the certificate mount at {@link DeploymentDriver#TLS_MOUNT_TARGET}
+   * (qits-3260), by the create path's own precedence. A delta removes only what the deployer itself
+   * added for a key that is now gone:
+   *
+   * <ul>
+   *   <li>A mount the repository's own {@code volumes:} declare at the target is never touched, with
+   *       or without {@code tls: wildcard}: the create path renders it and skips the certificate
+   *       mount. Removing it left qits-public's new task without its certificate, and every update
+   *       rolled back (2026-12-07).
+   *   <li>{@code tls: wildcard} adds the configured volume when the live mount there is not it;
+   *       {@code --mount-add} of a held target replaces that mount, a rolling update. (The create
+   *       path drops a bind or a config mount at the target in its favour.)
+   *   <li>Without the key, a bind or a config mount at the target is the create path's own and
+   *       stays. Otherwise only a live mount of the configured volume goes: that is the one the
+   *       deployer added. Any other source there is not the deployer's and stays.
+   * </ul>
+   *
+   * Package-private for the argv test.
+   */
+  static TlsDelta tlsDelta(
+      boolean tlsWildcard,
+      boolean volumesDeclare,
+      java.util.function.BooleanSupplier bindsOrConfigDeclare,
+      String tlsVolume,
+      List<String> liveMounts) {
+    TlsDelta none = new TlsDelta(List.of(), List.of());
+    if (volumesDeclare) {
+      return none;
+    }
+    String liveSource = liveSourceAt(liveMounts, TLS_MOUNT_TARGET);
+    if (tlsWildcard) {
+      return tlsVolume.equals(liveSource)
+          ? none
+          : new TlsDelta(List.of(), List.of(tlsMountSpelling(tlsVolume)));
+    }
+    if (!tlsVolume.equals(liveSource) || bindsOrConfigDeclare.getAsBoolean()) {
+      return none;
+    }
+    return new TlsDelta(List.of(TLS_MOUNT_TARGET), List.of());
+  }
+
+  /** What one update adds to and removes from a live service's mounts, by target. */
+  record MountDelta(List<String> removals, List<String> additions) {
+    static final MountDelta NONE = new MountDelta(List.of(), List.of());
+  }
+
+  /** The source of the live mount at {@code target}, or null when there is none. */
+  static String liveSourceAt(List<String> liveMounts, String target) {
+    for (String line : liveMounts) {
+      int bar = line.lastIndexOf('|');
+      if (bar > 0 && line.substring(bar + 1).strip().equals(target)) {
+        return line.substring(0, bar).strip();
+      }
+    }
+    return null;
+  }
+
+  /** The certificate mount as {@code --mount}/{@code --mount-add} spells it (qits-3260). */
+  static String tlsMountSpelling(String volume) {
+    return Mount.volume(volume, TLS_MOUNT_TARGET, true).spelling();
+  }
+
+  /** {@code argv} with {@code --mount-add <spelling>} per addition, right after {@code --detach}. */
+  static List<String> withMountAdditions(List<String> argv, List<String> additions) {
+    if (additions.isEmpty()) {
+      return argv;
+    }
+    List<String> flags = new ArrayList<>();
+    for (String spelling : additions) {
+      flags.add("--mount-add");
+      flags.add(spelling);
+    }
+    int at = argv.indexOf("--detach");
+    int insert = at < 0 ? Math.min(3, argv.size()) : at + 1;
+    List<String> spliced = new ArrayList<>(argv.subList(0, insert));
+    spliced.addAll(flags);
+    spliced.addAll(argv.subList(insert, argv.size()));
+    return List.copyOf(spliced);
+  }
+
+  private List<String> retiredMountRemovals(ServiceSpec spec, String name, List<String> live) {
     if (retiredMountRemovals(live, Set.of()).isEmpty()) {
       return List.of();
     }
@@ -3389,7 +3845,7 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     service.envOverrides(extras.env());
     // ...and what the service still carries that nothing above states any more. See envRemovals:
     // an update that only ever added is why a deleted entry outlived every deployment.
-    delta.envRemovals(envRemovals(name, extras));
+    delta.envRemovals(envRemovals(name, extras, spec));
     return service.build();
   }
 
@@ -3625,7 +4081,36 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
       labels.add(PLACEMENT_LABEL + "=" + networks.get(0));
     }
     labels.addAll(spec.routing().labels());
+    // The direct-access labels (qits-3260, qits-3262), only when they say something: absent is
+    // `ingress: edge` and `public_name: false`, so every other service's labels stay as they were.
+    if (spec.access().ingressWire() != null) {
+      labels.add(INGRESS_LABEL + "=" + spec.access().ingressWire());
+    }
+    if (spec.access().tlsWildcard()) {
+      labels.add(TLS_LABEL + "=wildcard");
+    }
+    if (spec.access().publicName()) {
+      labels.add(PUBLIC_NAME_LABEL + "=true");
+    }
     return List.copyOf(labels);
+  }
+
+  /**
+   * The optional service labels this spec does NOT state — what an update {@code --label-rm}s: the
+   * routing ones ({@link RouteLabels#absent()}) and the direct-access ones (qits-3260).
+   */
+  static List<String> absentLabels(ServiceSpec spec) {
+    List<String> absent = new ArrayList<>(spec.routing().absent());
+    if (spec.access().ingressWire() == null) {
+      absent.add(INGRESS_LABEL);
+    }
+    if (!spec.access().tlsWildcard()) {
+      absent.add(TLS_LABEL);
+    }
+    if (!spec.access().publicName()) {
+      absent.add(PUBLIC_NAME_LABEL);
+    }
+    return List.copyOf(absent);
   }
 
   /**
@@ -3732,7 +4217,32 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
               spec.inherited(),
               spec.environmentName());
     }
-    return own.withoutEnvEqualTo(spec.imageDefaults());
+    return withoutYieldedPorts(spec, own.withoutEnvEqualTo(spec.imageDefaults()));
+  }
+
+  /**
+   * {@code extras} without the publishes another application took over from this one (qits-3259
+   * T1.3, {@code AccessShape#yieldedPorts}), each dropped with a WARN; {@code extras} itself when
+   * none is.
+   */
+  static ServiceExtras withoutYieldedPorts(ServiceSpec spec, ServiceExtras extras) {
+    Set<String> yielded = spec.access().yieldedPorts();
+    if (yielded.isEmpty() || extras.publishes().isEmpty()) {
+      return extras;
+    }
+    List<ServiceExtras.Publish> kept = new ArrayList<>();
+    for (ServiceExtras.Publish publish : extras.publishes()) {
+      if (yielded.contains(publish.portKey())) {
+        LOG.warnf(
+            "%s: deployment config publishes %s, but another application took that port over;"
+                + " it is left out",
+            spec.applicationName(), publish.portKey());
+      } else {
+        kept.add(publish);
+      }
+    }
+    return new ServiceExtras(
+        extras.mounts(), List.copyOf(kept), extras.groups(), extras.env(), extras.aliases());
   }
 
   /**
@@ -3899,6 +4409,11 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
           .map(String::strip)
           .filter(password -> !password.isEmpty())
           .ifPresent(password -> variables.add(SERVER_PASSWORD_VARIABLE + "=" + password));
+    }
+    // Where `tls: wildcard`'s certificate is (qits-3260): two files under the read-only mount.
+    if (spec.access().tlsWildcard()) {
+      variables.add(TLS_CERT_VARIABLE + "=" + TLS_MOUNT_TARGET + "/" + tlsCertFile.strip());
+      variables.add(TLS_KEY_VARIABLE + "=" + TLS_MOUNT_TARGET + "/" + tlsKeyFile.strip());
     }
     for (ResourceBinding binding : spec.resources()) {
       String key =
@@ -4142,8 +4657,14 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
    * <p><b>Only an update does this.</b> A create has no predecessor to diff against, and {@code
    * service create} has no such flag.
    */
-  private List<String> envRemovals(String name, ServiceExtras extras) {
+  private List<String> envRemovals(String name, ServiceExtras extras, ServiceSpec spec) {
     Set<String> stated = new HashSet<>();
+    // The certificate pair is the deployer's own while the spec says `tls: wildcard`, and removed
+    // like any unstated key once it stops saying it (qits-3260).
+    if (spec.access().tlsWildcard()) {
+      stated.add(TLS_CERT_VARIABLE);
+      stated.add(TLS_KEY_VARIABLE);
+    }
     for (String variable : extras.env()) {
       int equals = variable.indexOf('=');
       stated.add(equals > 0 ? variable.substring(0, equals) : variable);
@@ -4455,6 +4976,59 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     } catch (RuntimeException e) {
       return Optional.empty();
     }
+  }
+
+  /**
+   * The three direct-access labels of a live service (qits-3260), one per line: {@link
+   * DeploymentDriver#INGRESS_LABEL}, {@link DeploymentDriver#TLS_LABEL}, then {@link
+   * DeploymentDriver#PUBLIC_NAME_LABEL}. A label the service does not carry prints {@code <no
+   * value>}.
+   */
+  static final String ACCESS_LABELS_FORMAT =
+      "{{index .Spec.Labels \"" + INGRESS_LABEL + "\"}}\n{{index .Spec.Labels \""
+          + TLS_LABEL + "\"}}\n{{index .Spec.Labels \""
+          + PUBLIC_NAME_LABEL + "\"}}";
+
+  /**
+   * {@link #ACCESS_LABELS_FORMAT} read back. Empty when the inspect fails or the ingress label
+   * holds a word this build does not know.
+   */
+  @Override
+  public Optional<AccessShape> liveAccess(String name) {
+    try {
+      String service = resolveService(name);
+      if (service == null) {
+        return Optional.empty();
+      }
+      ContainerProcess.Result inspected =
+          run(SwarmArgv.serviceInspect(runtime, service, ACCESS_LABELS_FORMAT), INSPECT_TIMEOUT);
+      if (inspected.exitCode() != 0 || inspected.timedOut()) {
+        return Optional.empty();
+      }
+      return accessOf(safe(inspected.output()));
+    } catch (RuntimeException e) {
+      return Optional.empty();
+    }
+  }
+
+  /** The {@link #ACCESS_LABELS_FORMAT} output as an {@link AccessShape}. Package-private for tests. */
+  static Optional<AccessShape> accessOf(String output) {
+    String[] lines = output.split("\\R", -1);
+    String ingress = lines.length > 0 ? labelValue(lines[0]) : null;
+    String tls = lines.length > 1 ? labelValue(lines[1]) : null;
+    String publicName = lines.length > 2 ? labelValue(lines[2]) : null;
+    AccessShape.Ingress parsed = AccessShape.Ingress.of(ingress);
+    if (parsed == null) {
+      return Optional.empty();
+    }
+    return Optional.of(
+        new AccessShape(
+            parsed, "wildcard".equals(tls), "true".equals(publicName), false, null));
+  }
+
+  private static String labelValue(String line) {
+    String value = line.strip();
+    return value.isEmpty() || "<no value>".equals(value) ? null : value;
   }
 
   /**

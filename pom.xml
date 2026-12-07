@@ -43,7 +43,7 @@
          value. It is deliberately NOT a `-SNAPSHOT`: the image build resolves this reactor from
          source, so a snapshot coordinate would only invite a resolver to look for one in a
          repository that will never hold it. -->
-    <version>2026.1206.131134</version>
+    <version>2026.1207.11858</version>
     <packaging>pom</packaging>
     <name>qits-platform-deployments</name>
 
@@ -114,9 +114,9 @@
         <qits.idp-golden-masters.version>2026.1202.215958</qits.idp-golden-masters.version>
         <qits.githost-golden-masters.version>2026.1109.41303</qits.githost-golden-masters.version>
         <qits.artifacts-golden-masters.version>2026.1206.123542</qits.artifacts-golden-masters.version>
-        <qits.edge-golden-masters.version>2026.1115.212737</qits.edge-golden-masters.version>
+        <qits.edge-golden-masters.version>2026.1207.2839</qits.edge-golden-masters.version>
         <qits.egress-golden-masters.version>2026.1130.155946</qits.egress-golden-masters.version>
-        <qits.projects-golden-masters.version>2026.1206.74635</qits.projects-golden-masters.version>
+        <qits.projects-golden-masters.version>2026.1206.233755</qits.projects-golden-masters.version>
         <!-- THE CONSUMER PACTS ConsumerPactVerificationTest verifies (qits-1149): one jar per consumer
              that commits `pacts/<consumer>_qits-deployments-service.json`, test scope. Exact pins;
              qits-maintenance bumps each when its consumer releases a changed pact. -->
@@ -129,6 +129,7 @@
         <!-- qits-landing-app's Deployments › Requests page (ticket qits-2315):
              `pacts/qits-landing-app_qits-deployments-service.json`. -->
         <qits.landing-app-pacts-qits-deployments-service.version>2026.1123.90130</qits.landing-app-pacts-qits-deployments-service.version>
+        <qits.public-service-pacts-qits-deployments-service.version>2026.1207.1400</qits.public-service-pacts-qits-deployments-service.version>
         <!-- The one golden-master reader for Java consumers, from qits-integrations-quarkus. -->
         <qits.pact-consumer.version>2026.1205.2328</qits.pact-consumer.version>
         <qits.maven.repository.url>https://registry.qits.wohlben.eu/artifacts/maven/maven</qits.maven.repository.url>
@@ -410,6 +411,12 @@
                 <groupId>${project.groupId}</groupId>
                 <artifactId>qits-landing-app-pacts-qits-deployments-service</artifactId>
                 <version>${qits.landing-app-pacts-qits-deployments-service.version}</version>
+            </dependency>
+            <dependency>
+                <!-- The landing app's consumer pact (ticket qits-2315), verified by ConsumerPactVerificationTest. -->
+                <groupId>${project.groupId}</groupId>
+                <artifactId>qits-public-service-pacts-qits-deployments-service</artifactId>
+                <version>${qits.public-service-pacts-qits-deployments-service.version}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>

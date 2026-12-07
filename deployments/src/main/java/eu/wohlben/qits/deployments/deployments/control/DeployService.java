@@ -204,6 +204,15 @@ public class DeployService implements ReleaseAnnouncements {
   /** The release's {@code egress.yml}, read beside the spec (epic qits-2523). Never fails a deploy. */
   @Inject EgressDeclarations egress;
 
+  /** The release's {@code public.yml}, read beside the spec (qits-3262). Never fails a deploy. */
+  @Inject PublicDeclarations publicClaims;
+
+  /** The repository each application is bound to (qits-3259). */
+  @Inject ApplicationBindings bindings;
+
+  /** Ports one application took over from another (qits-3259 T1.3). */
+  @Inject PublishOwners publishOwners;
+
   @Inject ServiceCatalog catalog;
   @Inject EnvironmentService environments;
   @Inject ResourceProvisioning resourceProvisioning;
@@ -1243,6 +1252,7 @@ public class DeployService implements ReleaseAnnouncements {
     if (snapshot == null) {
       return; // said why at the point it decided
     }
+    AccessShape access = liveAccess(row.containerName());
     announce(
         row.deploymentId(),
         announcer ->
@@ -1265,7 +1275,9 @@ public class DeployService implements ReleaseAnnouncements {
                     // A row records no variant; an adopted deployment is announced as the
                     // application it is, which is all the edges read.
                     null)
-                    .withProjectId(projectSlugs.ofApplication(row.applicationName())),
+                    .withProjectId(projectSlugs.ofApplication(row.applicationName()))
+                    // Nor ingress or public_name: the live service's labels say them (qits-3260).
+                    .withAccess(access.ingressWire(), access.publicNameWire()),
                 row.causationId()));
   }
 
@@ -1286,6 +1298,19 @@ public class DeployService implements ReleaseAnnouncements {
     } catch (RuntimeException e) {
       LOG.debugf(e, "Could not read the exposure of %s; announcing it public", serviceName);
       return DeploymentDriver.Exposure.PUBLIC;
+    }
+  }
+
+  /** The live service's access labels (qits-3260) for an adopted row; NONE when unknown. */
+  private AccessShape liveAccess(String serviceName) {
+    if (serviceName == null || serviceName.isBlank()) {
+      return AccessShape.NONE;
+    }
+    try {
+      return driver.liveAccess(serviceName).orElse(AccessShape.NONE);
+    } catch (RuntimeException e) {
+      LOG.debugf(e, "Could not read the access labels of %s; announcing ingress edge", serviceName);
+      return AccessShape.NONE;
     }
   }
 
@@ -1832,10 +1857,12 @@ public class DeployService implements ReleaseAnnouncements {
       String image,
       String variant,
       Map<String, String> imageDefaults,
-      DeploymentDriver.InheritedSettings inherited) {
+      DeploymentDriver.InheritedSettings inherited,
+      AccessShape access) {
 
     /** Null and empty say the same thing: the file declared no image defaults. */
     Target {
+      access = access == null ? AccessShape.NONE : access;
       imageDefaults = imageDefaults == null ? Map.of() : imageDefaults;
       inherited = inherited == null ? DeploymentDriver.InheritedSettings.NONE : inherited;
     }
@@ -2134,6 +2161,8 @@ public class DeployService implements ReleaseAnnouncements {
         }
         spec = read.spec();
         DeploymentSpecParser.checkVariant(spec, variant, mainApplication, source);
+        checkRepositoryBinding(
+            spec.application(), mainApplication, spec.volumes(), repository, source);
         // Whose settings its inherit_settings: names — the one fact the file cannot state.
         spec = spec.variantOf(mainApplication);
       } catch (RuntimeException e) {
@@ -2278,10 +2307,30 @@ public class DeployService implements ReleaseAnnouncements {
     // that is absent, refused or unreadable is a version with no routes — never this deployment's
     // failure; record() swallows everything.
     egress.record(repository, applicationName, version, SpecSource.egressPath(variant));
+    // The path prefixes it may claim on qits-public (qits-3262), the same way: never a failure.
+    publicClaims.record(repository, applicationName, version, SpecSource.publicPath(variant));
 
     List<Target> targets;
     try {
-      targets = register(applicationName, spec, causationId, variant, defaultImage);
+      if (variant == null && spec != null) {
+        // The release's repository is the identity the file cannot choose (qits-3259). A variant
+        // is checked in deployVariants, where its main application is known.
+        checkRepositoryBinding(
+            applicationName,
+            null,
+            spec.volumes(),
+            repository,
+            SpecSource.SPEC_PATH + " of " + applicationName);
+      }
+    } catch (SpecException refused) {
+      LOG.warnf("Refusing %s@%s: %s", applicationName, version, refused.getMessage());
+      failure = "[" + refused.getMessage() + "]";
+    }
+    try {
+      targets =
+          failure != null
+              ? alreadyRegistered(applicationName, variant)
+              : register(applicationName, spec, causationId, variant, defaultImage);
     } catch (RuntimeException e) {
       // Registration is a local transaction, so this is a bug rather than an outage — and a bug
       // here is exactly the shape that once cost an hour of silence: a fire-and-forget sender,
@@ -2309,6 +2358,15 @@ public class DeployService implements ReleaseAnnouncements {
                 variant == null && spec != null ? spec.variants() : List.of()),
             targets);
     if (failure != null) {
+      if (queued.isEmpty()) {
+        // Refused before it was ever registered: no place for a FAILED row (qits-3256).
+        recordRefusedRequest(
+            new Release(
+                runId, repository, applicationName, version, commitSha, packageName, priority,
+                hold, causationId),
+            failure);
+        return;
+      }
       for (Queued row : queued) {
         finish(row.deploymentId(), row.target(), PdDeploymentStatus.FAILED, failure);
       }
@@ -2384,6 +2442,21 @@ public class DeployService implements ReleaseAnnouncements {
         "%s@%s carries no %s at its tag, so it is recorded and not deployed: a published image is"
             + " not necessarily a service",
         release.applicationName(), release.version(), SpecSource.SPEC_PATH);
+    recordRefusedRequest(release, detail);
+    for (String deploymentId : heldRows) {
+      finishHeld(deploymentId, PdDeploymentStatus.FAILED, "[" + detail + "]");
+    }
+  }
+
+  /**
+   * A release this component decided not to deploy, written down as a request row with {@link
+   * PdQualityGate#UNMET} and {@code detail} as its {@code gate_detail}, pointing at no deployment.
+   *
+   * <p>Used where a release has no place to record a {@code FAILED} deployment on: a repository that
+   * declares no file, and the first release of an application registered nowhere whose file is
+   * refused (qits-3256: qits-dns 2026.1207.2924 left only a log line, and the log was evicted).
+   */
+  private void recordRefusedRequest(Release release, String detail) {
     List<PdEnvironment> entry = entryTiers();
     // Where it WOULD have gone, so the refusal sits on the same tier's page as the deployments it
     // is standing in for. Null when nothing is designated yet — pd_deployment_request's own null,
@@ -2401,9 +2474,6 @@ public class DeployService implements ReleaseAnnouncements {
               request.gateDetail = detail;
               request.gateSettledAt = Instant.now();
             });
-    for (String deploymentId : heldRows) {
-      finishHeld(deploymentId, PdDeploymentStatus.FAILED, "[" + detail + "]");
-    }
   }
 
   /**
@@ -2448,20 +2518,26 @@ public class DeployService implements ReleaseAnnouncements {
         "Could not read the deployment spec of %s@%s: %s",
         application, version, cause.getMessage());
 
-    List<Queued> queued =
-        queue(
-            new Release(
-                runId,
-                repository,
-                application,
-                version,
-                commitSha,
-                packageName,
-                priority,
-                hold,
-                causationId,
-                variants),
-            alreadyRegistered(application));
+    Release release =
+        new Release(
+            runId,
+            repository,
+            application,
+            version,
+            commitSha,
+            packageName,
+            priority,
+            hold,
+            causationId,
+            variants);
+    List<Target> places = alreadyRegistered(application);
+    if (places.isEmpty() && !retryable) {
+      // The first release of an application registered nowhere: no place for a FAILED row, so the
+      // refusal is a request row instead of a log line alone.
+      recordRefusedRequest(release, failure);
+      return;
+    }
+    List<Queued> queued = queue(release, places);
     List<String> rows = new ArrayList<>();
     for (Queued row : queued) {
       finish(
@@ -2940,7 +3016,9 @@ public class DeployService implements ReleaseAnnouncements {
         // its own rows, after its own deployment converged.
         spec.imageDefaults(),
         // A variant's inherit_settings:, naming the main application it reads them from (qits-2784).
-        spec.inheritSettings());
+        spec.inheritSettings(),
+        // The direct-access keys (qits-3256 .. qits-3262): labels, the certificate, the event.
+        spec.access());
   }
 
   /**
@@ -3289,6 +3367,8 @@ public class DeployService implements ReleaseAnnouncements {
                 // ...and no image defaults: nothing converges off one of them, so nothing retires.
                 Map.of(),
                 // ...and no inherited settings: nothing is started off one of them.
+                null,
+                // ...and no access keys: nothing is announced live off one of them.
                 null));
       }
     }
@@ -3480,6 +3560,7 @@ public class DeployService implements ReleaseAnnouncements {
     request.projectId =
         canonicalProjectId(
             release.repository() == null ? null : release.repository().projectId());
+    request.repoName = release.repository() == null ? null : release.repository().repoName();
     request.qualityGate = PdQualityGate.UNMET;
     request.createdAt = Instant.now();
     requests.persist(request);
@@ -3662,6 +3743,11 @@ public class DeployService implements ReleaseAnnouncements {
     /** A variant's {@code inherit_settings:}, NONE for every other place (qits-2784). */
     DeploymentDriver.InheritedSettings inherited() {
       return target.inherited();
+    }
+
+    /** The direct-access keys (qits-3260), {@link AccessShape#NONE} for nearly every file. */
+    AccessShape access() {
+      return target.access();
     }
 
     /**
@@ -3930,6 +4016,11 @@ public class DeployService implements ReleaseAnnouncements {
         /* fall through */
       }
     }
+    // A stop-first update deploys the image it just warmed up BY DIGEST (qits-3259 T1.2). Swarm
+    // pulls a tag again, after the old task is already gone — the 31 s registry timeout of
+    // qits-2826 — but finds a digest it already holds locally and starts at once. The tag stays in
+    // the reference, so everything that reads the version off the running image still can.
+    imageRef = pinnedForStopFirst(plan, imageRef);
 
     // The route tables (qits-3186): a deployment that would make an edge refuse the table it
     // changes fails here, with the edge's reason, while nothing has been stopped or applied. Asked
@@ -4249,6 +4340,18 @@ public class DeployService implements ReleaseAnnouncements {
       announceRetired(plan, cutover.finishedAt());
     }
     announceActive(plan, name, cutover.finishedAt());
+    // The ports it took over are its own from now on (qits-3259 T1.3).
+    if (plan.access().takesOverPublishesFrom() != null && plan.shape() != null) {
+      try {
+        publishOwners.record(
+            plan.environmentId(),
+            plan.applicationName(),
+            plan.access().takesOverPublishesFrom(),
+            plan.shape().publishes());
+      } catch (RuntimeException e) {
+        LOG.warnf(e, "Could not record the ports %s took over", plan.applicationName());
+      }
+    }
     // ...and then the predecessor itself, every step after the frames: see retireAfterCutover.
     retireAfterCutover(plan, rename, name);
     // ...and last the settings this image now ships as its own defaults — only here, past the
@@ -5101,8 +5204,9 @@ public class DeployService implements ReleaseAnnouncements {
         plan.volumes(),
         plan.stopGracePeriod(),
         // ...and the host-facing half the repository declared beside them. The driver unions it
-        // with deployment config's mounts, publishes and aliases while both sources are live.
-        plan.shape(),
+        // with deployment config's mounts, publishes and aliases while both sources are live. A
+        // port another application took over is left out (qits-3259 T1.3).
+        publishOwners.withoutTakenPorts(plan.environmentId(), plan.applicationName(), plan.shape()),
         // The declared predecessor, from which the driver derives the old wire address as an
         // alias; null for every spec without `renamed_from`, which renders exactly what it did.
         plan.renamedFrom(),
@@ -5118,7 +5222,67 @@ public class DeployService implements ReleaseAnnouncements {
         // port, the API document and the navigation entries — the route tables' one source.
         plan.routeLabels(),
         // The main application's settings a variant reads (qits-2784); NONE for everything else.
-        plan.inherited());
+        plan.inherited(),
+        // ingress, tls, public_name and the rest of the direct-access keys (qits-3260).
+        // A port another application took over is left out of deployment config's publishes too
+        // (qits-3259 T1.3): the driver drops these from the extras.
+        plan.access()
+            .withYieldedPorts(publishOwners.takenFrom(plan.environmentId(), plan.applicationName())));
+  }
+
+  /**
+   * Refuses a file whose application, or whose main application for a variant, is bound to another
+   * repository ({@link ApplicationBindings}), and a guarded shared volume mounted from a repository
+   * that may not ({@link DeploymentSpecParser#checkVolumeReaders}, {@link
+   * DeploymentSpecParser#checkVolumeRepository}). qits-3259.
+   */
+  private void checkRepositoryBinding(
+      String application,
+      String mainApplication,
+      List<DeploymentSpec.VolumeSpec> volumes,
+      RepositoryRef repository,
+      String source) {
+    for (String name : mainApplication == null
+        ? List.of(application)
+        : List.of(mainApplication, application)) {
+      Optional<String> conflict = bindings.conflict(name, repository);
+      if (conflict.isPresent()) {
+        throw new SpecException(source + ": " + conflict.get());
+      }
+    }
+    DeploymentSpecParser.checkVolumeReaders(volumes, application, mainApplication, source);
+    String slug = null;
+    if (repository != null && repository.projectId() != null) {
+      // The release names its project by id or by slug; the event comes from the platform, never
+      // from the file, so a slug the listing cannot resolve is still the release's own word.
+      String id = projectSlugs.idOf(repository.projectId());
+      slug = projectSlugs.slugOf(id != null ? id : repository.projectId());
+      slug = slug != null ? slug : repository.projectId();
+    }
+    String named =
+        slug == null || repository.repoName() == null ? null : slug + "/" + repository.repoName();
+    DeploymentSpecParser.checkVolumeRepository(volumes, application, mainApplication, named, source);
+  }
+
+  /**
+   * {@code imageRef} pinned to the local digest for a stop-first deployment ({@code
+   * <repo>:<tag>@sha256:…}), else unchanged. A store with no registry digest for it — a seed image
+   * built on the host — or a runtime that cannot say keeps the tag.
+   */
+  private String pinnedForStopFirst(Plan plan, String imageRef) {
+    if (plan.updateOrder() != DeploymentDriver.UpdateOrder.STOP_FIRST) {
+      return imageRef;
+    }
+    try {
+      Optional<String> pinned = driver.localDigest(imageRef);
+      if (pinned.isPresent()) {
+        LOG.infof("%s is stop-first: deploying %s by its local digest", plan.applicationName(), pinned.get());
+        return pinned.get();
+      }
+    } catch (RuntimeException e) {
+      LOG.debugf(e, "Could not read the local digest of %s; deploying it by tag", imageRef);
+    }
+    return imageRef;
   }
 
   /**
@@ -5667,7 +5831,8 @@ public class DeployService implements ReleaseAnnouncements {
                     plan.endpoints(),
                     plan.exposure().wire(),
                     plan.variant())
-                    .withProjectId(projectSlugs.ofApplication(plan.applicationName())),
+                    .withProjectId(projectSlugs.ofApplication(plan.applicationName()))
+                    .withAccess(plan.access().ingressWire(), plan.access().publicNameWire()),
                 plan.cause()));
   }
 
@@ -6157,11 +6322,12 @@ public class DeployService implements ReleaseAnnouncements {
         new RepositoryRef(
             held.repoId,
             held.projectId != null ? held.projectId : named == null ? null : named.projectId,
-            named == null ? null : named.repoName);
+            held.repoName != null ? held.repoName : named == null ? null : named.repoName);
     String application = held.applicationName;
     SpecSource.SpecRead read;
     DeploymentSpec spec;
     String defaultImage = null;
+    String heldMainApplication = null;
     try {
       read = specs.read(repository, SpecSource.tagRev(held.version));
       spec = read.spec();
@@ -6177,6 +6343,7 @@ public class DeployService implements ReleaseAnnouncements {
         DeploymentSpecParser.checkVariant(
             spec, held.variant, mainApplication, path + " of " + mainApplication + "@" + held.version);
         spec = spec.variantOf(mainApplication);
+        heldMainApplication = mainApplication;
       }
     } catch (RuntimeException unreadable) {
       throw new BadGatewayException(
@@ -6187,6 +6354,19 @@ public class DeployService implements ReleaseAnnouncements {
               + " to deploy it: "
               + unreadable.getMessage(),
           unreadable);
+    }
+    // The repository binding and the guarded volumes again (qits-3259): an approval deploys only
+    // what the release itself would have, and the binding may have moved while it was held.
+    try {
+      checkRepositoryBinding(
+          application,
+          heldMainApplication,
+          spec.volumes(),
+          repository,
+          SpecSource.SPEC_PATH + " of " + application + "@" + held.version);
+    } catch (SpecException refused) {
+      throw new ConflictException(
+          "The deployment request " + held.id + " cannot be approved: " + refused.getMessage());
     }
     String healthPath = resolveHealthPath(application, spec, findService(application));
     Target target =

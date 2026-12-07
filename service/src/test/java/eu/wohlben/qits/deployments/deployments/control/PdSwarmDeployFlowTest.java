@@ -263,11 +263,11 @@ public class PdSwarmDeployFlowTest {
     // reach the driver naming the MAIN application — the one fact the variant file cannot state.
     String environmentId = createEnvironment("swarm-variant-writer");
     specs.script(
-        "repo-swarm-writer",
+        "qits-edge-service",
         DeploymentSpecParser.parse(
             "application: qits-edge\nvariants: private\n", "deployments.yml of repo-swarm-writer"));
     specs.scriptAt(
-        "repo-swarm-writer",
+        "qits-edge-service",
         SpecSource.variantPath("private"),
         DeploymentSpecParser.parseVariant(
             "application: qits-edge-private\nexposure: private\n"
@@ -275,7 +275,7 @@ public class PdSwarmDeployFlowTest {
                 + "inherit_settings: QITS_EDGE_DNS_NODE_ADDRESS, QITS_EDGE_ACME_EMAIL\n",
             "deployments.private.yml of repo-swarm-writer"));
 
-    postRelease("run-variant-writer", "repo-swarm-writer");
+    postRelease("run-variant-writer", "repo-swarm-writer", "qits", "qits-edge-service");
     List<Map<String, Object>> deployments = awaitSettled(environmentId, 2);
     for (Map<String, Object> row : deployments) {
       assertEquals("ACTIVE", row.get("status"), row.toString());
@@ -304,6 +304,120 @@ public class PdSwarmDeployFlowTest {
             .inherited()
             .isEmpty(),
         "the main application inherits nothing");
+  }
+
+  @Test
+  public void aVariantOfAnotherRepositoryIsRefusedTheTunnelKey() {
+    // qits-3259: a variant reading the tunnel key from a repository that is not the owner's is
+    // refused (the parser's name rule; the repository rule is DeploymentSpecParserTest's).
+    String environmentId = createEnvironment("swarm-squat");
+    specs.script(
+        "squat-service",
+        DeploymentSpecParser.parse(
+            "application: squat-edge\nvariants: private\n", "deployments.yml of repo-swarm-squat"));
+    specs.scriptAt(
+        "squat-service",
+        SpecSource.variantPath("private"),
+        DeploymentSpecParser.parseVariant(
+            "application: squat-edge-private\n"
+                + "volumes: shared:qits-edge-private-wireguard:/k:ro\n",
+            "deployments.private.yml of repo-swarm-squat"));
+    postRelease("run-squat", "repo-swarm-squat", "qits", "squat-service");
+    List<Map<String, Object>> rows = awaitSettled(environmentId, 2);
+    Map<String, Object> variant =
+        rows.stream()
+            .filter(row -> "squat-edge-private".equals(row.get("applicationName")))
+            .findFirst()
+            .orElseThrow(() -> new AssertionError(rows.toString()));
+    assertEquals("FAILED", variant.get("status"), variant.toString());
+    assertTrue(String.valueOf(variant.get("detail")).contains("qits-edge-private-wireguard"), variant.toString());
+
+  }
+
+  @Test
+  public void rowsWrittenBeforeTheRepositoryNameBindNothing() {
+    // qits-3259 review: a row from before V30 has no repo_name, and its repo_id may be the
+    // repository NAME pre-identity releases stored. Such a row must not refuse the next release.
+    String environmentId = createEnvironment("swarm-legacy");
+    for (String repo : List.of("legacy-a", "legacy-b", "legacy-c")) {
+      specs.script(
+          repo, DeploymentSpecParser.parse("application: swarm-legacy-app\n", "deployments.yml of " + repo));
+    }
+    postRelease("run-legacy-a", "repo-legacy-a", "qits", "legacy-a");
+    awaitSettled(environmentId, 1);
+    QuarkusTransaction.requiringNew()
+        .run(
+            () ->
+                eu.wohlben.qits.deployments.deployments.entity.PdDeploymentRequest.update(
+                    "repoName = null, repoId = ?1 where applicationName = ?2",
+                    "qits-legacy-name",
+                    "swarm-legacy-app"));
+
+    postRelease("run-legacy-b", "repo-legacy-b", "qits", "legacy-b");
+    List<Map<String, Object>> rows = awaitSettled(environmentId, 2);
+    assertTrue(
+        rows.stream()
+            .anyMatch(row -> "run-legacy-b".equals(row.get("runId")) && "ACTIVE".equals(row.get("status"))),
+        "a legacy row refuses nothing: " + rows);
+
+    // ...and the release after this version binds the application.
+    postRelease("run-legacy-c", "repo-legacy-c", "qits", "legacy-c");
+    List<Map<String, Object>> after = awaitSettled(environmentId, 3);
+    Map<String, Object> refused =
+        after.stream()
+            .filter(row -> "run-legacy-c".equals(row.get("runId")))
+            .findFirst()
+            .orElseThrow(() -> new AssertionError(after.toString()));
+    assertEquals("FAILED", refused.get("status"), refused.toString());
+    assertTrue(
+        String.valueOf(refused.get("detail")).contains("belongs to the repository qits/legacy-b"),
+        refused.toString());
+  }
+
+  @Test
+  public void anApplicationIsBoundToTheRepositoryThatReleasedItFirst() {
+    String environmentId = createEnvironment("swarm-bound");
+    specs.script(
+        "bound-a",
+        DeploymentSpecParser.parse("application: swarm-bound-app\n", "deployments.yml of a"));
+    specs.script(
+        "bound-b",
+        DeploymentSpecParser.parse(
+            "application: swarm-bound-other\nvariants: private\n", "deployments.yml of b"));
+    specs.scriptAt(
+        "bound-b",
+        SpecSource.variantPath("private"),
+        DeploymentSpecParser.parseVariant(
+            "application: swarm-bound-app\n", "deployments.private.yml of b"));
+    specs.script(
+        "bound-c",
+        DeploymentSpecParser.parse("application: swarm-bound-app\n", "deployments.yml of c"));
+
+    postRelease("run-bound-a", "repo-swarm-bound-a", "qits", "bound-a");
+    awaitSettled(environmentId, 1);
+    // A main file of another repository naming the bound application is refused.
+    postRelease("run-bound-c", "repo-swarm-bound-c", "qits", "bound-c");
+    awaitSettled(environmentId, 2);
+    // So is a variant file of another repository naming it — the refused release did not take
+    // the name over.
+    postRelease("run-bound-b", "repo-swarm-bound-b", "qits", "bound-b");
+    List<Map<String, Object>> rows = awaitSettled(environmentId, 4);
+
+    List<Map<String, Object>> bound =
+        rows.stream().filter(row -> "swarm-bound-app".equals(row.get("applicationName"))).toList();
+    assertEquals(3, bound.size(), rows.toString());
+    assertEquals(
+        1,
+        bound.stream().filter(row -> "ACTIVE".equals(row.get("status"))).count(),
+        "only the first repository's deployment runs: " + bound);
+    assertEquals(
+        2,
+        bound.stream()
+            .filter(
+                row -> "FAILED".equals(row.get("status"))
+                    && String.valueOf(row.get("detail")).contains("belongs to the repository qits/bound-a"))
+            .count(),
+        bound.toString());
   }
 
   @Test
@@ -684,6 +798,23 @@ public class PdSwarmDeployFlowTest {
         .statusCode(201)
         .extract()
         .path("environment.id");
+  }
+
+  private void postRelease(String runId, String repoId, String projectId, String repoName) {
+    given()
+        .header("Authorization", SuiteBearers.platform())
+        .contentType(ContentType.JSON)
+        .body(
+            Map.of(
+                "runId", runId,
+                "repoId", repoId,
+                "projectId", projectId,
+                "repoName", repoName,
+                "version", VERSION))
+        .when()
+        .post("/deployments/api/events/software-released")
+        .then()
+        .statusCode(202);
   }
 
   private void postRelease(String runId, String repoId) {

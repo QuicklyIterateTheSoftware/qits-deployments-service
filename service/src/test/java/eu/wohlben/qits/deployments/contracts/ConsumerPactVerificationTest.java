@@ -268,6 +268,11 @@ class ConsumerPactVerificationTest {
     return states.params(ProviderStates.AN_EGRESS_GRANT_TABLE_WITH_ONE_ROUTE);
   }
 
+  @State(ProviderStates.A_PUBLIC_CLAIM_TABLE_WITH_ONE_CLAIM)
+  Map<String, String> aPublicClaimTableWithOneClaim() {
+    return states.params(ProviderStates.A_PUBLIC_CLAIM_TABLE_WITH_ONE_CLAIM);
+  }
+
   @State(ProviderStates.AN_EMPTY_EGRESS_GRANT_TABLE)
   Map<String, String> anEmptyEgressGrantTable() {
     return states.params(ProviderStates.AN_EMPTY_EGRESS_GRANT_TABLE);

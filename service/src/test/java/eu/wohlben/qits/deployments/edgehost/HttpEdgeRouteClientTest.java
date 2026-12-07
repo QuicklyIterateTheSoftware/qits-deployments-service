@@ -56,14 +56,16 @@ class HttpEdgeRouteClientTest {
   @Test
   void eachEdgeIsDialledAtItsOwnAddressWithTheMachineBearer() throws IOException {
     String url = serve(204, "");
-    HttpEdgeRouteClient client = EdgeRouteClients.at("http://127.0.0.1:1", url + "/");
+    HttpEdgeRouteClient client = EdgeRouteClients.at(url + "/", "http://127.0.0.1:1");
 
     client.push("private", "{\"edge\":\"private\",\"version\":1}");
 
     assertEquals(
         List.of("PUT /edge-route-table Bearer " + EdgeRouteClients.BEARER), seen);
-    assertThrows(EdgeRouteException.class, () -> client.push("public", "{}"), "port 1 refuses");
+    assertThrows(EdgeRouteException.class, () -> client.push("overlay", "{}"), "port 1 refuses");
     assertThrows(EdgeRouteException.class, () -> client.push("intranet", "{}"));
+    // qits-3262 T8: the public edge has no address any more.
+    assertThrows(EdgeRouteException.class, () -> client.push("public", "{}"));
   }
 
   @Test
@@ -71,7 +73,7 @@ class HttpEdgeRouteClientTest {
     // qits-2304: a third target, its own url, sent the private table as it is.
     String url = serve(204, "");
     HttpEdgeRouteClient client =
-        EdgeRouteClients.at("http://127.0.0.1:1", "http://127.0.0.1:1", url);
+        EdgeRouteClients.at("http://127.0.0.1:1", url);
 
     client.push("overlay", "{\"edge\":\"private\",\"version\":1}");
 
@@ -84,9 +86,9 @@ class HttpEdgeRouteClientTest {
     String url = serve(503, "{\"error\":\"idp unreachable\"}");
     HttpEdgeRouteClient client = EdgeRouteClients.at(url);
 
-    EdgeRouteException push = assertThrows(EdgeRouteException.class, () -> client.push("public", "{}"));
+    EdgeRouteException push = assertThrows(EdgeRouteException.class, () -> client.push("private", "{}"));
     assertTrue(push.getMessage().contains("503"), push.getMessage());
-    assertThrows(EdgeRouteException.class, () -> client.held("public"));
+    assertThrows(EdgeRouteException.class, () -> client.held("private"));
   }
 
   @Test
@@ -104,8 +106,8 @@ class HttpEdgeRouteClientTest {
 
   @Test
   void anEdgeThatHoldsNoTableAnswersNoVersion() throws IOException {
-    String url = serve(200, "{\"edge\":\"public\",\"version\":null,\"receivedAt\":null}");
+    String url = serve(200, "{\"edge\":\"private\",\"version\":null,\"receivedAt\":null}");
 
-    assertEquals(OptionalLong.empty(), EdgeRouteClients.at(url).held("public"));
+    assertEquals(OptionalLong.empty(), EdgeRouteClients.at(url).held("private"));
   }
 }

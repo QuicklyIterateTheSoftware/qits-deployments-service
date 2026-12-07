@@ -15,7 +15,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.jboss.logging.Logger;
 
 /**
- * <b>Carries each edge's route table to it</b> (epic qits-2174, task qits-2198): {@code PUT
+ * <b>Carries each private edge's route table to it</b> (epic qits-2174, task qits-2198): {@code PUT
  * {url}/edge-route-table} through {@link EdgeRouteClient}, with this component's own {@code
  * qits:system} bearer.
  *
@@ -35,6 +35,9 @@ import org.jboss.logging.Logger;
  * carries it ({@link EdgeRouteTables#targetsOf}) — the private one to qits-edge-private AND
  * qits-edge-overlay — and each target is read, compared and WARNed about on its own. The overlay
  * edge before its first deployment is one WARN for the {@code overlay} target and nothing else.
+ *
+ * <p><b>The public edge is pushed nothing</b> (qits-3262 T8): only {@link
+ * EdgeRouteTables#PUSH_TARGETS}, the private and overlay edges. The public table is still built.
  *
  * <p><b>A push never blocks or fails a deploy.</b> Every method here catches everything: a failure
  * is one WARN per edge per outage, {@code route table push to <edge> failed: <reason>}, and the
@@ -101,7 +104,7 @@ public class EdgeRoutePusher {
       push(target);
     }
     String target = EdgeRouteTables.edgeOf(application);
-    if (target != null && !pushed.contains(target)) {
+    if (target != null && EdgeRouteTables.PUSH_TARGETS.contains(target) && !pushed.contains(target)) {
       push(target);
     }
   }
@@ -118,7 +121,7 @@ public class EdgeRoutePusher {
       LOG.warnf(e, "Could not rebuild the route tables; the next pass tries again");
       moved = List.of();
     }
-    for (String edge : EdgeRouteTables.TARGETS) {
+    for (String edge : EdgeRouteTables.PUSH_TARGETS) {
       if (moved.contains(EdgeRouteTables.tableOf(edge))) {
         push(edge);
         continue;
@@ -157,6 +160,9 @@ public class EdgeRoutePusher {
    * Push one target the stored table it carries. Whether the edge now holds it. Never throws.
    */
   boolean push(String edge) {
+    if (!EdgeRouteTables.PUSH_TARGETS.contains(edge)) {
+      return false;
+    }
     Optional<PdEdgeRouteTable> stored = stored(edge);
     if (stored.isEmpty()) {
       return false;
@@ -201,9 +207,12 @@ public class EdgeRoutePusher {
     }
   }
 
-  /** Every target carrying one of {@code moved}'s tables, in {@link EdgeRouteTables#TARGETS} order. */
+  /**
+   * Every push target carrying one of {@code moved}'s tables, in {@link
+   * EdgeRouteTables#PUSH_TARGETS} order.
+   */
   private static List<String> targetsOf(List<String> moved) {
-    return EdgeRouteTables.TARGETS.stream()
+    return EdgeRouteTables.PUSH_TARGETS.stream()
         .filter(target -> moved.contains(EdgeRouteTables.tableOf(target)))
         .toList();
   }

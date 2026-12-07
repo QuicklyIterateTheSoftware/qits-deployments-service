@@ -94,7 +94,37 @@ inherit_settings: QITS_EDGE_ACME_EMAIL   # variant file only: the main applicati
 routes: /artifacts,/artifacts/api    # optional public path prefixes, ordered
 upstream_port: 8080                  # default; target port behind every declared route
 navigation: Artifacts:3              # optional label:positive-position for the first route
+ingress: direct                      # default edge; direct = qits-dns answers its names with its own VIP; needs tls: wildcard
+tls: wildcard                        # the service serves TLS itself: the certificate read-only at /run/qits/tls
+public_name: true                    # qits-public only: qits-dns writes its host as a public name
+dns_resolver: true                   # the service IS a resolver (qits-dns): never handed --dns
+takes_over_publishes_from: qits-edge-private   # that application gives up these ports first
 ```
+
+**The direct-access keys** (qits-3256 .. qits-3262). Each is absent in every file before them, and
+then nothing changes.
+
+- `ingress: edge|direct` travels as the label `qits.platform.deployments.ingress` and as
+  `DeploymentActive.ingress`, both absent for `edge`. `direct` without `tls: wildcard` is refused.
+- `tls: wildcard` mounts the volume `qits.deployments.tls.volume` (`qits-edge-letsencrypt`)
+  read-only at `/run/qits/tls` and sets `QITS_TLS_CERT_FILE` and `QITS_TLS_KEY_FILE` (from
+  `qits.deployments.tls.cert-file` and `qits.deployments.tls.key-file`). A live service gets the
+  mount by a rolling `--mount-add`; dropping the key removes it.
+- `public_name: true` is the label `qits.platform.deployments.public-name` and
+  `DeploymentActive.publicName`.
+- `dns_resolver: true`: the service gets no `--dns` and its VIP counts as a resolver, so a move of it
+  re-applies the services that resolve through it. Resolver drift on a live service is applied by a
+  rolling `--dns-rm`/`--dns-add` update; a recreate only when the order docker sorts the list into
+  would not put the resolver first.
+- `takes_over_publishes_from: <application>` (needs `publishes`): after the image is pulled, the
+  named application's service drops each of these ports (`--publish-rm`, start-first, 2 s stop grace)
+  and its old task is waited for (at most 5 minutes); only then does this service get the ports. Its
+  ACTIVE deployment records them in `pd_publish_owner`, and another application's publish of such a
+  port is left out of its deployments with a WARN.
+
+**A stop-first update deploys by digest** (qits-3259). After the warm-up pull, the image's local
+registry digest is read and the service is deployed as `<repo>:<tag>@sha256:…`, so swarm starts the
+new task from the local image instead of pulling the tag again after the old task is gone.
 
 `application:` is what this repository **deploys as**, and it is the one key that changes an
 identity rather than a behaviour. Absent — every file today — the application name is the
@@ -103,9 +133,17 @@ the swarm service and its wire alias, the container name, the image `qits/<appli
 provisioned database, the derived host label, the catalogue key, the extras family and every
 `Deployment*` event. It exists so a repository can be **renamed** without moving anything that runs —
 `qits-ci` becomes the repository `qits-ci-service`, writes `application: qits-ci`, and the platform
-does not notice. Two repositories claiming one application name is last-wins and this component
-cannot refuse it (these tables record an application name and no repository identity); changing the
-key on a live application is a decommission and a new application, not a rename.
+does not notice. **An application is bound to the repository that released it** (qits-3259,
+`ApplicationBindings`): the repository of its newest deployment request that went live. A main or
+variant file from another repository that names it is refused, and its rows are recorded FAILED; a
+refused release does not take the name over. A decommission frees the name. Changing the key on a
+live application is a decommission and a new application, not a rename.
+
+**Guarded shared volumes check the repository too.** `qits-edge-private-wireguard` (the tunnel key)
+may be mounted, read-only, only by `qits-gateway` released from `qits/qits-gateway-service`, and by
+variants of `qits-edge` released from `qits/qits-edge-service`. A read-write mount of
+`qits-edge-letsencrypt` needs a variant of `qits-edge` from `qits/qits-edge-service`. Its read-only
+mount stays open to any application.
 
 `replicas:` is how many tasks the service runs (qits-2523): a whole number from 1 to 5, and 1 when
 the file says nothing, so every file today deploys exactly as before. The create declares it and every
@@ -458,7 +496,7 @@ qits-private` and `--network-rm qits-net`, never two with a bridged state betwee
 
 ## Split check
 
-**The split is checked continuously, as the runtime and the public edge show it** (qits-2174, task
+**The split is checked continuously, as the runtime shows it** (qits-2174, task
 qits-2215; `deployments/control/SplitCheck`). On the observation pass at most every
 `qits.deployments.split-check.every` (`10m`), and once after each deploy of `qits-edge`,
 `qits-edge-private` or `qits-edge-overlay` reaches healthy:
@@ -469,16 +507,9 @@ qits-2215; `deployments/control/SplitCheck`). On the observation pass at most ev
   networks are not exactly its `qits.platform.deployments.placement` label. Nothing is exempt. One
   ERROR per finding: `network bridge: <svc> on [<nets>]`, `network misplaced: <svc> labelled <net>
   but on [<nets>]`.
-- **The public edge** (`PublicEdgeProbe`, `edgehost/TlsPublicEdgeProbe`): every application in the
-  private route table with a browser host must NOT be served there. The deployer is private and its
-  resolvers ask a private-kind edge first, so a plain request would reach that edge; the probe
-  resolves the apex `qits.<domain>` (only the public edge serves it), opens TLS to that address on
-  443 with SNI and `Host` `<host>.qits.<domain>` and HTTPS hostname verification, and sends `GET
-  <primary path>/q/health/ready` with the deployer's own `qits:system` bearer and `Connection:
-  close`. `404` and `421` (the public edge's answer for a private deployment's name, qits-2223) pass;
-  anything else — 2xx, 3xx, a 401/403 from a gate it was routed to, 5xx — is an ERROR `private app
-  <app> answers <status> on the public edge`. No answer at all fails the check too, with its reason.
-  `qits.deployments.split-check.timeout-seconds` (5) bounds each probe.
+- **No public-edge probe** (qits-3262 T8). The check used to ask the public edge at
+  `node.<domain>` for every private application. The public edge is stripped, so that probe is
+  gone and a missing public edge is never a fault. `privateApps` stays in the answer, always empty.
 
 **`GET /deployments/api/split-check`** answers the last result and never runs a check — `503` before
 the first one; roles `qits:admin`, `qits:admin-agent`, `qits:desk-admin`, `qits:desk`, `qits:agent`:
@@ -525,13 +556,14 @@ resolver: docker's resolver fell through to public DNS, which answers a private 
 unroutable `100.96.0.1`. `qits-edge-overlay` carries only the second job and publishes nothing, so
 it updates start-first and never leaves that gap. Tunnel peers keep using `qits-edge-private`.
 
-**Two tables are built and stored, three targets are pushed** (`EdgeRouteTables`, `EdgeRoutePusher`).
+**Two tables are built and stored, two targets are pushed** (`EdgeRouteTables`, `EdgeRoutePusher`).
+The public table is still built and answered, but it is pushed to nobody: the public edge is
+stripped of its route table (qits-3262), so nothing dials `node.<domain>` any more.
 A *table* is a `pd_edge_route_table` row (`public`, `private`) and the name `GET
 /deployments/api/edge-routes/{edge}` answers; a *push target* is an edge the table is carried to:
 
 | target | table it carries | url key (default) |
 |---|---|---|
-| `public` | `public` | `qits.deployments.edges.public-url` (`https://node.<domain>`, the node record qits-edge writes — no application's name, because `qits.<domain>` (qits-2360) and `idp.qits.<domain>` (qits-2738) are answered publicly by the tunnel address; qits-2821) |
 | `private` | `private` | `qits.deployments.edges.private-url` (`http://<env>-qits-edge-private:80`) |
 | `overlay` | `private` | `qits.deployments.edges.overlay-url` (`http://<env>-qits-edge-overlay:80`) |
 
@@ -834,6 +866,30 @@ replicas, start-first, one at a time, so the redeploy drops no call.
 
 One INFO line, `egress secret <KEY> changed in <tier>; redeploying qits-egress <live version>`
 (several keys comma-separated), never the value.
+
+## Public claims
+
+A repository may carry **`.config/qits/public.yml`** (a variant: `public.<variant>.yml`) beside
+`deployments.yml` (qits-3262): the path prefixes its application may claim on qits-public, at
+`https://public.qits.<domain>/<prefix>`. It is read at the release tag the egress.yml way
+(`PublicDeclarationParser`, `PublicDeclarations`, `pd_public_declaration`). A refused or unreadable
+file claims nothing and never fails the deployment.
+
+```yaml
+version: 1
+claims:
+  - prefix: /onboarding/api/redeem   # /seg(/seg)*, segments [a-z0-9][a-z0-9._-]*, no trailing slash
+```
+
+`/`, `/q` and `/.well-known` are qits-public's own and refused. **`GET
+/deployments/api/public-claims`** (`getPublicClaims`; `qits:system`, `qits:admin`, `qits:agent`)
+answers the table (`PublicClaimTables`): `{version, claims[{principal, application, environment,
+deployedVersion, prefix}], refused[{principal, application, environment, deployedVersion,
+reason}]}`, with the version as the `ETag` and `304` for a matching `If-None-Match`. It is built
+from the ACTIVE versions plus those still QUEUED or STARTING, so a start-first task's new prefix is
+granted. Prefixes may not overlap across applications in an environment (equal, or one a
+segment-prefix of the other); the holder in the stored table wins, then the older deployment, and
+an overlapping newcomer is refused as a whole file and listed under `refused`.
 
 ## Addressing: every peer through the edge, one exception
 

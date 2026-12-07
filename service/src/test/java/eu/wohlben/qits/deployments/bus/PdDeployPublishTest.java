@@ -136,6 +136,7 @@ public class PdDeployPublishTest {
 
     // The name is the one fact only the deployer holds: under swarm it is the wire alias, so the
     // event names the address peers dial rather than something only this host could resolve.
+    assertFalse(active.payload.contains("ingress"), "edge is the default: " + active.payload);
     String containerName = driver.applied().get(0).wireAlias();
     assertTrue(active.payload.contains("\"containerName\":\"" + containerName + "\""),
         active.payload);
@@ -244,6 +245,50 @@ public class PdDeployPublishTest {
     assertTrue(
         payload.contains("{\"label\":\"Refinement\",\"position\":1,\"slot\":\"platform\"}"),
         payload);
+  }
+
+  @Test
+  public void aDirectApplicationAnnouncesItsIngressAndPublicName() {
+    String environmentId = createEnvironment("pub-direct");
+    specs.script(
+        "repo-pub-direct",
+        eu.wohlben.qits.deployments.deployments.control.DeploymentSpecParser.parse(
+            "routes: /direct\nhost: direct\ningress: direct\ntls: wildcard\npublic_name: true\n",
+            "test"));
+
+    postRelease("run-pub-direct", "repo-pub-direct", null);
+    awaitSettled(environmentId, 1);
+
+    String payload = only("DeploymentActive").payload;
+    assertTrue(payload.contains("\"ingress\":\"direct\""), payload);
+    assertTrue(payload.contains("\"publicName\":true"), payload);
+    var applied = driver.applied().get(0).access();
+    assertTrue(applied.tlsWildcard(), "the driver is told to hand out the certificate");
+    assertEquals("direct", applied.ingressWire());
+  }
+
+  @Test
+  public void aStopFirstDeploymentRunsTheWarmedUpImageByDigest() {
+    String environmentId = createEnvironment("pub-digest");
+    String digest = "sha256:" + "a".repeat(64);
+    driver.scriptDigest(digest);
+    specs.script(
+        "repo-pub-digest",
+        eu.wohlben.qits.deployments.deployments.control.DeploymentSpecParser.parse(
+            "update_order: stop-first\n", "test"));
+    specs.script(
+        "repo-pub-tag",
+        eu.wohlben.qits.deployments.deployments.control.DeploymentSpecParser.parse("", "test"));
+
+    postRelease("run-pub-digest", "repo-pub-digest", null);
+    awaitSettled(environmentId, 1);
+    String pinned = driver.applied().get(0).imageRef();
+    assertTrue(pinned.endsWith(":" + VERSION + "@" + digest), pinned);
+
+    postRelease("run-pub-tag", "repo-pub-tag", null);
+    awaitSettled(environmentId, 2);
+    String tagged = driver.applied().get(1).imageRef();
+    assertTrue(tagged.endsWith(":" + VERSION), "start-first keeps the tag: " + tagged);
   }
 
   @Test

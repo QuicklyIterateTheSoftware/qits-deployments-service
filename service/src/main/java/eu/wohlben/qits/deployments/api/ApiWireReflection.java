@@ -4,6 +4,7 @@ import eu.wohlben.qits.deployments.deployments.control.ArtifactPurge;
 import eu.wohlben.qits.deployments.deployments.control.EdgeRouteTables;
 import eu.wohlben.qits.deployments.deployments.control.EgressDeclarationParser;
 import eu.wohlben.qits.deployments.deployments.control.EgressGrantTables;
+import eu.wohlben.qits.deployments.deployments.control.PublicClaimTables;
 import eu.wohlben.qits.deployments.deployments.dto.EdgeRouteStatusDto;
 import eu.wohlben.qits.deployments.deployments.dto.EdgeRouteTableDto;
 import eu.wohlben.qits.deployments.deployments.dto.EgressGrantTableDto;
@@ -12,9 +13,11 @@ import eu.wohlben.qits.deployments.deployments.dto.PdDatabaseMoveDto;
 import eu.wohlben.qits.deployments.deployments.dto.PdDecommissionDto;
 import eu.wohlben.qits.deployments.deployments.dto.PdDeploymentDto;
 import eu.wohlben.qits.deployments.deployments.dto.PdDeploymentRequestDto;
+import eu.wohlben.qits.deployments.deployments.dto.PdIdpClientClaimDto;
 import eu.wohlben.qits.deployments.deployments.dto.PdPinDto;
 import eu.wohlben.qits.deployments.deployments.dto.PdSettingDto;
 import eu.wohlben.qits.deployments.deployments.dto.PdSettingsPreviewDto;
+import eu.wohlben.qits.deployments.deployments.dto.PublicClaimTableDto;
 import eu.wohlben.qits.deployments.deployments.entity.PdQualityGate;
 import eu.wohlben.qits.deployments.environments.dto.PdApplicationDto;
 import eu.wohlben.qits.deployments.environments.dto.PdEnvironmentDto;
@@ -63,6 +66,8 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
       PdPinController.ListPinsResponse.class,
       PdSettingController.PutSettingRequest.class,
       PdSettingController.ListSettingsResponse.class,
+      PdIdpClientClaimController.ListIdpClientClaimsResponse.class,
+      PdIdpClientClaimDto.class,
       PdEventController.SoftwareReleasedEvent.class,
       PdEnvironmentDto.class,
       PdApplicationDto.class,
@@ -91,6 +96,10 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
       EgressGrantTableDto.Refused.class,
       EgressGrantTables.Content.class,
       EgressDeclarationParser.Route.class,
+      PublicClaimTableDto.class,
+      PublicClaimTableDto.Claim.class,
+      PublicClaimTableDto.Refused.class,
+      PublicClaimTables.Content.class,
       SplitCheckDto.class,
       SplitCheckDto.Bridged.class,
       SplitCheckDto.Misplaced.class,

@@ -118,18 +118,31 @@ class PdEdgeRouteTablesTest {
 
   @Test
   void aNewVersionIsPushedToItsEdgeAndAnUnchangedOneIsNot() {
-    driver.scriptLabelledServices(List.of(routed("qits-rt-e", "public", "rte")));
+    driver.scriptLabelledServices(List.of(routed("qits-rt-e", "private", "rte")));
 
     pusher.refresh();
-    assertEquals(1, edges.pushesTo("public").size());
     assertEquals(1, edges.pushesTo("private").size());
     assertEquals(
-        tables.storedRow("public").orElseThrow().body,
-        edges.pushesTo("public").get(0).table(),
+        tables.storedRow("private").orElseThrow().body,
+        edges.pushesTo("private").get(0).table(),
         "the push carries the stored table verbatim");
 
     pusher.refresh();
-    assertEquals(1, edges.pushesTo("public").size(), "an unchanged table is not pushed again");
+    assertEquals(1, edges.pushesTo("private").size(), "an unchanged table is not pushed again");
+  }
+
+  @Test
+  void thePublicEdgeIsNeverPushedNorRead() {
+    // qits-3262 T8: the public table is still built, but nothing goes to node.<domain>.
+    driver.scriptLabelledServices(List.of(routed("qits-rt-n", "public", "rtn")));
+
+    pusher.refresh();
+    pusher.afterDeploy("qits-edge");
+    pusher.observe();
+
+    assertTrue(tables.storedRow("public").isPresent(), "the public table is still built");
+    assertEquals(0, edges.pushesTo("public").size());
+    assertEquals(0, edges.readsOf("public"));
   }
 
   @Test
@@ -138,8 +151,7 @@ class PdEdgeRouteTablesTest {
     edges.reset();
 
     pusher.afterDeploy("qits-edge");
-    assertEquals(1, edges.pushesTo("public").size());
-    assertEquals(0, edges.pushesTo("private").size());
+    assertEquals(List.of(), edges.pushes(), "the public edge's deploy pushes nothing (qits-3262)");
 
     pusher.afterDeploy("qits-edge-private");
     assertEquals(1, edges.pushesTo("private").size());
@@ -154,7 +166,7 @@ class PdEdgeRouteTablesTest {
         "the overlay edge is sent the private table, verbatim");
 
     pusher.afterDeploy("qits-ci");
-    assertEquals(3, edges.pushes().size(), "another application's deploy pushes nothing unchanged");
+    assertEquals(2, edges.pushes().size(), "another application's deploy pushes nothing unchanged");
   }
 
   @Test
@@ -194,54 +206,50 @@ class PdEdgeRouteTablesTest {
 
   @Test
   void aPassPushesToAnEdgeThatReportsAnOlderVersionAndNotToOneThatReportsTheSame() {
-    driver.scriptLabelledServices(List.of(routed("qits-rt-f", "public", "rtf")));
+    driver.scriptLabelledServices(List.of(routed("qits-rt-f", "private", "rtf")));
     pusher.refresh();
-    long stored = version("public");
     edges.reset();
 
     // Every edge holds what was pushed: the pass reads each and pushes nothing.
-    edges.reportHeld("public", stored);
     edges.reportHeld("private", version("private"));
     edges.reportHeld("overlay", version("private"));
     pusher.observe();
-    assertEquals(1, edges.readsOf("public"));
+    assertEquals(0, edges.readsOf("public"), "the public edge is not read (qits-3262)");
     assertEquals(1, edges.readsOf("private"));
     assertEquals(1, edges.readsOf("overlay"), "the overlay edge is asked on its own");
     assertEquals(List.of(), edges.pushes());
 
-    // The public edge was redeployed onto an empty cache, the private one onto an older table.
-    edges.reportHeld("public", null);
+    // The private edge was redeployed onto an older table.
     edges.reportHeld("private", version("private") - 1);
     pusher.observe();
-    assertEquals(1, edges.pushesTo("public").size());
     assertEquals(1, edges.pushesTo("private").size());
     assertEquals(0, edges.pushesTo("overlay").size(), "the overlay edge still holds the version");
   }
 
   @Test
   void aFailedPushNeitherThrowsNorStopsTheOtherEdgeAndTheNextPassRetries() {
-    driver.scriptLabelledServices(List.of(routed("qits-rt-g", "public", "rtg")));
-    edges.failWith("public", "connection refused");
+    driver.scriptLabelledServices(List.of(routed("qits-rt-g", "private", "rtg")));
+    edges.failWith("private", "connection refused");
 
     assertDoesNotThrow(() -> pusher.refresh());
-    assertEquals(1, edges.pushesTo("public").size());
-    assertEquals(1, edges.pushesTo("private").size(), "the other edge is pushed regardless");
+    assertEquals(1, edges.pushesTo("private").size());
+    assertEquals(1, edges.pushesTo("overlay").size(), "the other edge is pushed regardless");
     assertDoesNotThrow(() -> pusher.observe());
 
-    edges.clearFailure("public");
+    edges.clearFailure("private");
     pusher.observe();
     assertEquals(
-        version("public"),
-        edges.held("public").orElseThrow(),
+        version("private"),
+        edges.held("private").orElseThrow(),
         "the pass after the outage delivers the stored version");
   }
 
   @Test
   void aFailedPushDoesNotFailTheDeploymentThatTriggeredIt() throws Exception {
     String environmentId = createEnvironment("edge-rt-push-fails");
-    driver.scriptLabelledServices(List.of(routed("qits-rt-h", "public", "rth")));
-    edges.failWith("public", "connection refused");
+    driver.scriptLabelledServices(List.of(routed("qits-rt-h", "private", "rth")));
     edges.failWith("private", "connection refused");
+    edges.failWith("overlay", "connection refused");
 
     given()
         .header("Authorization", SuiteBearers.platform())
@@ -266,7 +274,7 @@ class PdEdgeRouteTablesTest {
     assertEquals(1, deployments.size());
     assertEquals("ACTIVE", deployments.get(0).get("status"));
     assertTrue(driver.labelReads() >= 1, "the deployment rebuilt the route tables");
-    assertTrue(edges.pushesTo("public").size() >= 1, "and tried to push the new version");
+    assertTrue(edges.pushesTo("private").size() >= 1, "and tried to push the new version");
   }
 
   // --- qits-3186: the edge is asked before the apply, and what each edge holds is reported -----
