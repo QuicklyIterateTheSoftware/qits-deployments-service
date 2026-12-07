@@ -215,6 +215,57 @@ public class PdDeployPublishTest {
   }
 
   @Test
+  public void aRefusedFirstReleaseAnnouncesOneFailureAndWritesOneRow() {
+    // qits-3256: qits-dns 2026.1207.2924 was refused (its file named `inherit_settings`) before it
+    // was registered anywhere. Its release request stayed RELEASED for good, because qits-projects
+    // ends one only on an event, and the refusal published none.
+    String environmentId = createEnvironment("pub-refused");
+    String reason = ".config/qits/deployments.yml line 33: `inherit_settings` belongs in a variant";
+    specs.scriptFailure("repo-pub-refused", reason);
+
+    postRelease("run-pub-refused", "repo-pub-refused", null);
+    drain();
+
+    OutboxEvent failed = only("DeploymentFailed");
+    assertTrue(failed.payload.contains("\"status\":\"DECLARATION_REFUSED\""), failed.payload);
+    assertTrue(failed.payload.contains("inherit_settings"), failed.payload);
+    assertTrue(failed.payload.contains("\"version\":\"" + VERSION + "\""), failed.payload);
+    assertTrue(
+        failed.payload.contains("\"applicationName\":\"repo-pub-refused\""), failed.payload);
+    assertTrue(
+        failed.payload.contains("\"environmentId\":\"" + environmentId + "\""), failed.payload);
+    assertFalse(failed.payload.contains("deploymentId"), "there is no deployment: " + failed.payload);
+    assertEquals(1, refusedRows("repo-pub-refused").size());
+
+    // The same release again, as a rerun of its publish announces it: no second row, and the
+    // announcement went out the first time, so none again.
+    postRelease("run-pub-refused", "repo-pub-refused", null);
+    drain();
+
+    assertEquals(1, refusedRows("repo-pub-refused").size(), "no second row");
+    only("DeploymentFailed");
+    assertNotNull(refusedRows("repo-pub-refused").get(0).refusalAnnouncedAt);
+  }
+
+  private void drain() {
+    try {
+      deployService.awaitIdle();
+    } catch (Exception e) {
+      throw new IllegalStateException("the deploy worker did not drain", e);
+    }
+  }
+
+  private List<eu.wohlben.qits.deployments.deployments.entity.PdDeploymentRequest> refusedRows(
+      String application) {
+    return QuarkusTransaction.requiringNew()
+        .call(
+            () ->
+                eu.wohlben.qits.deployments.deployments.entity.PdDeploymentRequest
+                    .<eu.wohlben.qits.deployments.deployments.entity.PdDeploymentRequest>list(
+                        "applicationName = ?1 and deploymentId is null", application));
+  }
+
+  @Test
   public void theActiveEventPublishesTheResolvedRoutesHostAndNavigation() {
     String environmentId = createEnvironment("pub-routes");
     specs.script(
