@@ -278,6 +278,14 @@ public class ProviderStates {
    */
   public static final String A_BRIDGED_SERVICE = "a bridged service";
 
+  /**
+   * The resolver drift report (qits-3256): two private services, {@code contract-match} whose
+   * live resolvers are the wanted list and {@code contract-drift} whose VIP moved, so its next
+   * deployment updates them by a rolling update.
+   */
+  public static final String A_PRIVATE_SERVICE_WHOSE_RESOLVERS_DRIFT =
+      "a private service whose resolvers drift";
+
   /** When the split-check states ran their check. */
   static final Instant SPLIT_CHECKED_AT = Instant.parse("2025-11-16T09:30:00Z");
 
@@ -409,6 +417,7 @@ public class ProviderStates {
     states.put(A_PUBLIC_CLAIM_TABLE_WITH_ONE_CLAIM, this::aPublicClaimTableWithOneClaim);
     states.put(A_CLEAN_SPLIT, () -> aSplitCheck(false));
     states.put(A_BRIDGED_SERVICE, () -> aSplitCheck(true));
+    states.put(A_PRIVATE_SERVICE_WHOSE_RESOLVERS_DRIFT, this::aPrivateServiceWhoseResolversDrift);
   }
 
   /** Every state name this provider answers for. */
@@ -645,6 +654,28 @@ public class ProviderStates {
     QuarkusTransaction.requiringNew().run(() -> PdEdgeRouteTable.deleteAll());
     edgeRouteTables.rebuild(SPLIT_CHECKED_AT);
     splitCheck.run(SPLIT_CHECKED_AT);
+    return new Setup(new TreeMap<>(), List.of());
+  }
+
+  /** See {@link #A_PRIVATE_SERVICE_WHOSE_RESOLVERS_DRIFT}: a report the fake driver answers. */
+  private Setup aPrivateServiceWhoseResolversDrift() {
+    awaitIdle();
+    driver.reset();
+    List<String> wanted = List.of("10.231.0.9", "185.12.64.1");
+    driver.scriptResolverDrift(
+        new eu.wohlben.qits.deployments.deployments.dto.ResolverDriftDto(
+            SPLIT_CHECKED_AT.toString(),
+            List.of("qits-edge-overlay", "qits-edge-private"),
+            wanted,
+            null,
+            List.of(
+                new eu.wohlben.qits.deployments.deployments.dto.ResolverDriftDto.DriftedService(
+                    "dev-contract-drift",
+                    "contract-drift",
+                    List.of("10.231.0.5", "185.12.64.1"),
+                    "rolling"),
+                new eu.wohlben.qits.deployments.deployments.dto.ResolverDriftDto.DriftedService(
+                    "dev-contract-match", "contract-match", wanted, "match"))));
     return new Setup(new TreeMap<>(), List.of());
   }
 

@@ -253,6 +253,11 @@ class ConsumerPactVerificationTest {
     return states.params(ProviderStates.A_CLEAN_SPLIT);
   }
 
+  @State(ProviderStates.A_PRIVATE_SERVICE_WHOSE_RESOLVERS_DRIFT)
+  Map<String, String> aPrivateServiceWhoseResolversDrift() {
+    return states.params(ProviderStates.A_PRIVATE_SERVICE_WHOSE_RESOLVERS_DRIFT);
+  }
+
   @State(ProviderStates.A_BRIDGED_SERVICE)
   Map<String, String> aBridgedService() {
     return states.params(ProviderStates.A_BRIDGED_SERVICE);

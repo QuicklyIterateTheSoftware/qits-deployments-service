@@ -313,6 +313,29 @@
       ]
     },
     {
+      "name": "a private service whose resolvers drift",
+      "slug": "a-private-service-whose-resolvers-drift",
+      "params": {},
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getResolverDrift",
+          "method": "GET",
+          "path": "/deployments/api/resolver-drift",
+          "status": 200,
+          "file": "a-private-service-whose-resolvers-drift/getResolverDrift.json",
+          "frozen": {
+            "ids": [],
+            "instants": [
+              "$.checkedAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
       "name": "a project with deployment requests",
       "slug": "a-project-with-deployment-requests",
       "params": {

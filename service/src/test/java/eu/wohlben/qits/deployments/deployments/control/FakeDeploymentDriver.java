@@ -144,6 +144,7 @@ public class FakeDeploymentDriver implements DeploymentDriver {
       new java.util.concurrent.ConcurrentLinkedDeque<>();
 
   public void reset() {
+    resolverDrift = NO_DRIFT;
     digests.clear();
     attachedNetworks.clear();
     queuedConvergences.clear();
@@ -192,11 +193,21 @@ public class FakeDeploymentDriver implements DeploymentDriver {
     return labelReads.get();
   }
 
+  private static final eu.wohlben.qits.deployments.deployments.dto.ResolverDriftDto NO_DRIFT =
+      new eu.wohlben.qits.deployments.deployments.dto.ResolverDriftDto(
+          "2026-12-07T00:00:00Z", List.of("qits-edge-private"), List.of(), null, List.of());
+
+  private volatile eu.wohlben.qits.deployments.deployments.dto.ResolverDriftDto resolverDrift =
+      NO_DRIFT;
+
+  /** Script the resolver drift report (qits-3256). */
+  public void scriptResolverDrift(eu.wohlben.qits.deployments.deployments.dto.ResolverDriftDto report) {
+    this.resolverDrift = report;
+  }
+
   @Override
   public Optional<eu.wohlben.qits.deployments.deployments.dto.ResolverDriftDto> resolverDrift() {
-    return Optional.of(
-        new eu.wohlben.qits.deployments.deployments.dto.ResolverDriftDto(
-            "2026-12-07T00:00:00Z", List.of("qits-edge-private"), List.of(), null, List.of()));
+    return Optional.ofNullable(resolverDrift);
   }
 
   @Override

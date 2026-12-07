@@ -566,6 +566,15 @@ class GoldenMasterRecordingTest {
               200,
               null,
               null),
+          // qits-3256: the resolver drift report, one service matching and one drifting.
+          new Interaction(
+              ProviderStates.A_PRIVATE_SERVICE_WHOSE_RESOLVERS_DRIFT,
+              "getResolverDrift",
+              "GET",
+              "/deployments/api/resolver-drift",
+              200,
+              null,
+              null),
           // Recorded by GatedGoldenMasterRecordingTest: only a gated application answers 401.
           write(
               ProviderStates.THE_MACHINE_GATE_IS_ON,
