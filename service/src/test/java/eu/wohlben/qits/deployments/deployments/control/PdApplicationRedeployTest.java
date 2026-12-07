@@ -152,12 +152,14 @@ class PdApplicationRedeployTest {
     assertEquals(place.id(), accepted.getString("applicationId"));
     assertEquals(place.application(), accepted.getString("applicationName"));
     assertEquals(place.environmentId(), accepted.getString("environmentId"));
-    assertEquals(active, accepted.getString("deploymentId"), "the ACTIVE row it replaces");
+    String answered = accepted.getString("deploymentId");
+    assertNotEquals(active, answered, "the new deployment, never the ACTIVE row it replaces");
     assertEquals(V1, accepted.getString("version"));
     deployService.awaitIdle();
 
     List<PdDeployment> rows = rows(place);
     PdDeployment again = rows.get(0);
+    assertEquals(answered, again.id, "the 202 names the deployment row the redeploy created");
     assertEquals(PdDeploymentStatus.ACTIVE, again.status, again.detail);
     assertEquals(V1, again.version, "the serving version, not a new one");
     assertNotEquals(active, again.id, "a deployment row of its own");
@@ -169,9 +171,11 @@ class PdApplicationRedeployTest {
     assertEquals(again.id, requests.get(0).deploymentId);
     assertEquals(V1, requests.get(0).version);
 
-    // A second redeploy is the same door again.
-    redeploy(place.id()).statusCode(202);
+    // A second redeploy is the same door again, and names its own new row.
+    String second = redeploy(place.id()).statusCode(202).extract().jsonPath().getString("deploymentId");
+    assertNotEquals(again.id, second);
     deployService.awaitIdle();
+    assertEquals(second, rows(place).get(0).id);
     assertEquals(PdDeploymentStatus.ACTIVE, rows(place).get(0).status);
     assertEquals(V1, rows(place).get(0).version);
     assertEquals(applied + 2, driver.applied().size());

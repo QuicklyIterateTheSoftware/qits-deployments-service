@@ -744,6 +744,30 @@ public class DeployService implements ReleaseAnnouncements {
       String packageName,
       String variant,
       UUID causationId) {
+    redeployOne(
+        repository, releasedName, applicationName, environmentId, version, packageName, variant,
+        causationId, null);
+  }
+
+  /**
+   * {@link #redeployOne}, with the new deployment row's id minted by the caller (qits-3185): the
+   * redeploy door answers on the request thread, before this runs on the worker, and its 202 must
+   * name the deployment it creates — not the {@code ACTIVE} one it replaces. A refusal ({@link
+   * #refuseOne}) writes no deployment, so the minted id then names nothing and the request row
+   * {@code UNMET} says why.
+   *
+   * @param deploymentId the id the new {@code QUEUED} row takes; null mints one here
+   */
+  void redeployOne(
+      RepositoryRef repository,
+      String releasedName,
+      String applicationName,
+      String environmentId,
+      String version,
+      String packageName,
+      String variant,
+      UUID causationId,
+      String deploymentId) {
     Release refused =
         new Release(
             null, repository, applicationName, version, null, packageName, null, DeployHold.NONE,
@@ -828,7 +852,7 @@ public class DeployService implements ReleaseAnnouncements {
         version,
         environment.name,
         variant == null ? ", without its variants" : " (the variant " + variant + ")");
-    for (Queued row : queue(release, List.of(target))) {
+    for (Queued row : queue(release, List.of(target), deploymentId)) {
       executeQueued(row, version, read.commitSha());
     }
   }
@@ -3511,6 +3535,17 @@ public class DeployService implements ReleaseAnnouncements {
    * release addressing three tiers queues three deployments and says so three times.
    */
   private List<Queued> queue(Release release, List<Target> targets) {
+    return queue(release, targets, null);
+  }
+
+  /**
+   * {@link #queue}, with the id of the one deployment row it writes chosen by the caller — {@link
+   * #redeployOne}'s, whose door has already answered with it. Non-null only for a single target.
+   */
+  private List<Queued> queue(Release release, List<Target> targets, String deploymentId) {
+    if (deploymentId != null && targets.size() != 1) {
+      throw new IllegalArgumentException("a preset deployment id names exactly one target");
+    }
     if (targets.isEmpty()) {
       return List.of();
     }
@@ -3555,7 +3590,7 @@ public class DeployService implements ReleaseAnnouncements {
                           verdict.detail());
                       continue;
                     }
-                    queued.add(handOff(request, release, target));
+                    queued.add(handOff(request, release, target, deploymentId));
                   }
                   return queued;
                 });
@@ -3576,7 +3611,12 @@ public class DeployService implements ReleaseAnnouncements {
    * produce a deployment from a request cannot write one differently.
    */
   private Queued handOff(PdDeploymentRequest request, Release release, Target target) {
-    Queued row = persistQueued(release, target);
+    return handOff(request, release, target, null);
+  }
+
+  private Queued handOff(
+      PdDeploymentRequest request, Release release, Target target, String deploymentId) {
+    Queued row = persistQueued(release, target, deploymentId);
     request.deploymentId = row.deploymentId();
     return row;
   }
@@ -3690,9 +3730,9 @@ public class DeployService implements ReleaseAnnouncements {
   }
 
   /** One {@code QUEUED} row. Inside {@link #queue}'s transaction, never on its own. */
-  private Queued persistQueued(Release release, Target target) {
+  private Queued persistQueued(Release release, Target target, String deploymentId) {
     PdDeployment deployment = new PdDeployment();
-    deployment.id = Ids.newId().toString();
+    deployment.id = deploymentId != null ? deploymentId : Ids.newId().toString();
     // The generic causation column, set EXPLICITLY. This runs on pd-deploy-worker, behind the
     // queue hop the intake made: CausationScope does not follow work, so CausationStamp would read
     // null here and record a decision nobody made. An author-set value is what the stamp yields to.
