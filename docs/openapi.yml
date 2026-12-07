@@ -2,6 +2,901 @@
 # Run `./mvnw -pl service -am test -Dtest=OpenApiSchemaExportTest -Dsurefire.failIfNoSpecifiedTests=false` to regenerate.
 ---
 openapi: 3.1.0
+components:
+  schemas:
+    Application:
+      type: object
+      properties:
+        environment:
+          type: string
+        application:
+          type: string
+        exposure:
+          type: string
+        browserHost:
+          type: string
+        apiDocsPath:
+          type: string
+        endpoints:
+          type: array
+          items:
+            $ref: "#/components/schemas/Endpoint"
+        navigation:
+          type: array
+          items:
+            $ref: "#/components/schemas/Navigation"
+    ApplicationSpec:
+      type: object
+      deprecated: true
+      required:
+      - repoId
+      - name
+      properties:
+        repoId:
+          type: string
+          pattern: \S
+        name:
+          type: string
+          pattern: \S
+        healthPath:
+          type: string
+    Bridged:
+      type: object
+      properties:
+        service:
+          type: string
+        networks:
+          type: array
+          items:
+            type: string
+    Claim:
+      type: object
+      properties:
+        principal:
+          type: string
+        application:
+          type: string
+        environment:
+          type: string
+        deployedVersion:
+          type: string
+        prefix:
+          type: string
+    CreateEnvironmentRequest:
+      type: object
+      required:
+      - name
+      properties:
+        name:
+          type: string
+          pattern: \S
+        network:
+          type: string
+        designated:
+          type: boolean
+        platform:
+          type: boolean
+          deprecated: true
+        applications:
+          type: array
+          items:
+            $ref: "#/components/schemas/ApplicationSpec"
+          deprecated: true
+    DeclineRequest:
+      type: object
+      properties:
+        note:
+          type: string
+    DecommissionRequest:
+      type: object
+      properties:
+        repositories:
+          type: array
+          items:
+            type: string
+    DeploymentRequestResponse:
+      type: object
+      properties:
+        deploymentRequest:
+          $ref: "#/components/schemas/PdDeploymentRequestDto"
+        deployment:
+          $ref: "#/components/schemas/PdDeploymentDto"
+    DriftedService:
+      type: object
+      properties:
+        service:
+          type: string
+        application:
+          type: string
+        live:
+          type: array
+          items:
+            type: string
+        verdict:
+          type: string
+    EdgeRouteStatusDto:
+      type: object
+      properties:
+        healthy:
+          type: boolean
+        targets:
+          type: array
+          items:
+            $ref: "#/components/schemas/EdgeTarget"
+    EdgeRouteTableDto:
+      type: object
+      properties:
+        edge:
+          type: string
+        version:
+          type: integer
+          format: int64
+        builtAt:
+          type: string
+        applications:
+          type: array
+          items:
+            $ref: "#/components/schemas/Application"
+        withdrawn:
+          type: array
+          items:
+            $ref: "#/components/schemas/Withdrawn"
+    EdgeTarget:
+      type: object
+      properties:
+        target:
+          type: string
+        table:
+          type: string
+        version:
+          type: integer
+          format: int64
+        held:
+          type: integer
+          format: int64
+        state:
+          type: string
+        healthy:
+          type: boolean
+        reason:
+          type: string
+        checkedAt:
+          type: string
+    EgressGrantTableDto:
+      type: object
+      properties:
+        version:
+          type: integer
+          format: int64
+        routes:
+          type: array
+          items:
+            $ref: "#/components/schemas/Route"
+        refused:
+          type: array
+          items:
+            $ref: "#/components/schemas/Refused"
+    Endpoint:
+      type: object
+      properties:
+        path:
+          type: string
+        upstreamHost:
+          type: string
+        upstreamPort:
+          type: integer
+          format: int32
+    EnvironmentResponse:
+      type: object
+      properties:
+        environment:
+          $ref: "#/components/schemas/PdEnvironmentDto"
+    Instant:
+      type: string
+      format: date-time
+      examples:
+      - 2022-03-10T16:15:50Z
+    ListApplicationsResponse:
+      type: object
+      properties:
+        applications:
+          type: array
+          items:
+            $ref: "#/components/schemas/PdApplicationDto"
+    ListDecommissionsResponse:
+      type: object
+      properties:
+        decommissions:
+          type: array
+          items:
+            $ref: "#/components/schemas/PdDecommissionDto"
+    ListDeploymentRequestsResponse:
+      type: object
+      properties:
+        deploymentRequests:
+          type: array
+          items:
+            $ref: "#/components/schemas/PdDeploymentRequestDto"
+    ListDeploymentsResponse:
+      type: object
+      properties:
+        deployments:
+          type: array
+          items:
+            $ref: "#/components/schemas/PdDeploymentDto"
+    ListEnvironmentsResponse:
+      type: object
+      properties:
+        environments:
+          type: array
+          items:
+            $ref: "#/components/schemas/PdEnvironmentDto"
+    ListIdpClientClaimsResponse:
+      type: object
+      properties:
+        claims:
+          type: array
+          items:
+            $ref: "#/components/schemas/PdIdpClientClaimDto"
+    ListLinksResponse:
+      type: object
+      properties:
+        services:
+          type: array
+          items:
+            $ref: "#/components/schemas/PdLinkedServiceDto"
+    ListMovesResponse:
+      type: object
+      properties:
+        moves:
+          type: array
+          items:
+            $ref: "#/components/schemas/PdDatabaseMoveDto"
+    ListPinsResponse:
+      type: object
+      properties:
+        pins:
+          type: array
+          items:
+            $ref: "#/components/schemas/PdPinDto"
+    ListServicesResponse:
+      type: object
+      properties:
+        services:
+          type: array
+          items:
+            $ref: "#/components/schemas/PdServiceDto"
+    ListSettingsResponse:
+      type: object
+      properties:
+        settings:
+          type: array
+          items:
+            $ref: "#/components/schemas/PdSettingDto"
+    Misplaced:
+      type: object
+      properties:
+        service:
+          type: string
+        placement:
+          type: string
+        networks:
+          type: array
+          items:
+            type: string
+    MoveRequest:
+      type: object
+      properties:
+        application:
+          type: string
+        resource:
+          type: string
+        server:
+          type: string
+        database:
+          type: string
+    MoveResponse:
+      type: object
+      properties:
+        move:
+          $ref: "#/components/schemas/PdDatabaseMoveDto"
+        note:
+          type: string
+    Navigation:
+      type: object
+      properties:
+        slot:
+          type: string
+        label:
+          type: string
+        position:
+          type: integer
+          format: int32
+        subpath:
+          type: string
+    PdApplicationDto:
+      type: object
+      properties:
+        id:
+          type: string
+        repoId:
+          type: string
+        name:
+          type: string
+        environmentId:
+          type: string
+        environmentName:
+          type: string
+        availableOnEnv:
+          type: boolean
+        branch:
+          type: string
+        healthPath:
+          type: string
+        createdAt:
+          $ref: "#/components/schemas/Instant"
+    PdDatabaseMoveDto:
+      type: object
+      properties:
+        id:
+          type: string
+        batchId:
+          type: string
+        applicationName:
+          type: string
+        environmentName:
+          type: string
+        resourceName:
+          type: string
+        sourceServer:
+          type: string
+        sourceDatabase:
+          type: string
+        targetServer:
+          type: string
+        targetDatabase:
+          type: string
+        specServer:
+          type: string
+        specDatabase:
+          type: string
+        keptDatabase:
+          type: string
+        origin:
+          type: string
+        requestedBy:
+          type: string
+        state:
+          type: string
+        sourceCounts:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64
+        targetCounts:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64
+        sourceRows:
+          type: integer
+          format: int64
+        targetRows:
+          type: integer
+          format: int64
+        sourceBytes:
+          type: integer
+          format: int64
+        targetFreeBytes:
+          type: integer
+          format: int64
+        volumeFreeBytes:
+          type: integer
+          format: int64
+        detail:
+          type: string
+        createdAt:
+          $ref: "#/components/schemas/Instant"
+        startedAt:
+          $ref: "#/components/schemas/Instant"
+        finishedAt:
+          $ref: "#/components/schemas/Instant"
+        dropAfter:
+          $ref: "#/components/schemas/Instant"
+        droppedAt:
+          $ref: "#/components/schemas/Instant"
+    PdDecommissionDto:
+      type: object
+      properties:
+        id:
+          type: string
+        applicationName:
+          type: string
+        environmentId:
+          type: string
+        actor:
+          type: string
+        decommissionedAt:
+          $ref: "#/components/schemas/Instant"
+        repositories:
+          type: array
+          items:
+            type: string
+        purgeOutcome:
+          $ref: "#/components/schemas/PurgeOutcome"
+        removed:
+          type: array
+          items:
+            $ref: "#/components/schemas/RemovedArtifact"
+        failureDetail:
+          type: string
+    PdDeploymentDto:
+      type: object
+      properties:
+        id:
+          type: string
+        applicationId:
+          type: string
+        applicationName:
+          type: string
+        version:
+          type: string
+        commitSha:
+          type: string
+        runId:
+          type: string
+        status:
+          $ref: "#/components/schemas/PdDeploymentStatus"
+        containerName:
+          type: string
+        detail:
+          type: string
+        createdAt:
+          $ref: "#/components/schemas/Instant"
+        finishedAt:
+          $ref: "#/components/schemas/Instant"
+        retiredSettings:
+          type: array
+          items:
+            type: string
+    PdDeploymentRequestDto:
+      type: object
+      properties:
+        id:
+          type: string
+        applicationName:
+          type: string
+        variant:
+          type: string
+        variants:
+          type: array
+          items:
+            type: string
+        version:
+          type: string
+        environmentId:
+          type: string
+        packageName:
+          type: string
+        priority:
+          type: string
+        repoId:
+          type: string
+        projectId:
+          type: string
+        qualityGate:
+          $ref: "#/components/schemas/PdQualityGate"
+        gateDetail:
+          type: string
+        deploymentId:
+          type: string
+        createdAt:
+          $ref: "#/components/schemas/Instant"
+        gateSettledAt:
+          $ref: "#/components/schemas/Instant"
+        deploymentStatus:
+          $ref: "#/components/schemas/PdDeploymentStatus"
+        deployHold:
+          type: boolean
+        releaseRequestQualifiedId:
+          type: string
+        approvedBy:
+          type: string
+        approvedAt:
+          $ref: "#/components/schemas/Instant"
+        declinedBy:
+          type: string
+        declinedAt:
+          $ref: "#/components/schemas/Instant"
+    PdDeploymentStatus:
+      type: string
+      enum:
+      - QUEUED
+      - STARTING
+      - ACTIVE
+      - IMAGE_MISSING
+      - SPEC_UNREADABLE
+      - FAILED
+      - ROLLED_BACK
+      - SUPERSEDED
+      - GONE
+      - SCALED_TO_ZERO
+      - DECLARATION_REFUSED
+      - DECOMMISSIONED
+    PdEnvironmentDto:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        network:
+          type: string
+        designated:
+          type: boolean
+        platform:
+          type: boolean
+        createdAt:
+          $ref: "#/components/schemas/Instant"
+        applications:
+          type: array
+          items:
+            $ref: "#/components/schemas/PdApplicationDto"
+    PdIdpClientClaimDto:
+      type: object
+      properties:
+        clientId:
+          type: string
+        applicationName:
+          type: string
+        environmentName:
+          type: string
+        createdAt:
+          $ref: "#/components/schemas/Instant"
+    PdLinkedServiceDto:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        availableOnEnv:
+          type: boolean
+        healthPath:
+          type: string
+    PdPinDto:
+      type: object
+      properties:
+        applicationName:
+          type: string
+        shas:
+          type: array
+          items:
+            type: string
+    PdQualityGate:
+      type: string
+      enum:
+      - UNMET
+      - MET
+    PdServiceDto:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        branch:
+          type: string
+        availableOnEnv:
+          type: boolean
+        healthPath:
+          type: string
+        createdAt:
+          $ref: "#/components/schemas/Instant"
+        environmentIds:
+          type: array
+          items:
+            type: string
+    PdSettingDto:
+      type: object
+      properties:
+        application:
+          type: string
+        environment:
+          type: string
+        key:
+          type: string
+        value:
+          type: string
+        secret:
+          type: boolean
+        updatedAt:
+          $ref: "#/components/schemas/Instant"
+        updatedBy:
+          type: string
+    PdSettingsPreviewDto:
+      type: object
+      properties:
+        application:
+          type: string
+        environment:
+          type: string
+        extrasIncluded:
+          type: boolean
+        added:
+          type: array
+          items:
+            $ref: "#/components/schemas/PreviewEntry"
+        removed:
+          type: array
+          items:
+            $ref: "#/components/schemas/PreviewEntry"
+        changed:
+          type: array
+          items:
+            $ref: "#/components/schemas/PreviewChange"
+        kept:
+          type: array
+          items:
+            $ref: "#/components/schemas/PreviewEntry"
+        unchanged:
+          type: integer
+          format: int32
+    PreviewChange:
+      type: object
+      properties:
+        key:
+          type: string
+        from:
+          type: string
+        to:
+          type: string
+        secret:
+          type: boolean
+    PreviewEntry:
+      type: object
+      properties:
+        key:
+          type: string
+        value:
+          type: string
+        secret:
+          type: boolean
+    PrivateApp:
+      type: object
+      properties:
+        application:
+          type: string
+        host:
+          type: string
+        status:
+          type: integer
+          format: int32
+        error:
+          type: string
+    PublicClaimTableDto:
+      type: object
+      properties:
+        version:
+          type: integer
+          format: int64
+        claims:
+          type: array
+          items:
+            $ref: "#/components/schemas/Claim"
+        refused:
+          type: array
+          items:
+            $ref: "#/components/schemas/Refused1"
+    PurgeOutcome:
+      type: string
+      enum:
+      - PURGED
+      - FAILED
+    PutSettingRequest:
+      type: object
+      properties:
+        value:
+          type: string
+        secret:
+          type: boolean
+    Refused:
+      type: object
+      properties:
+        principal:
+          type: string
+        application:
+          type: string
+        deployedVersion:
+          type: string
+        reason:
+          type: string
+    Refused1:
+      type: object
+      properties:
+        principal:
+          type: string
+        application:
+          type: string
+        environment:
+          type: string
+        deployedVersion:
+          type: string
+        reason:
+          type: string
+    RemovedArtifact:
+      type: object
+      properties:
+        type:
+          type: string
+        repository:
+          type: string
+        name:
+          type: string
+        versions:
+          type: array
+          items:
+            type: string
+    ResolverDriftDto:
+      type: object
+      properties:
+        checkedAt:
+          type: string
+        resolverApplications:
+          type: array
+          items:
+            type: string
+        wanted:
+          type: array
+          items:
+            type: string
+        why:
+          type: string
+        services:
+          type: array
+          items:
+            $ref: "#/components/schemas/DriftedService"
+    RetirementResponse:
+      type: object
+      properties:
+        applicationId:
+          type: string
+        applicationName:
+          type: string
+        environmentId:
+          type: string
+        currentDeploymentId:
+          type: string
+        previousStatus:
+          type: string
+        decommissionedIds:
+          type: array
+          items:
+            type: string
+        removedArtifacts:
+          type: array
+          items:
+            $ref: "#/components/schemas/RemovedArtifact"
+    RollbackRequest:
+      type: object
+      properties:
+        version:
+          type: string
+        reason:
+          type: string
+    Route:
+      type: object
+      properties:
+        principal:
+          type: string
+        application:
+          type: string
+        environment:
+          type: string
+        deployedVersion:
+          type: string
+        name:
+          type: string
+        target:
+          type: string
+        secret:
+          type: string
+        inject:
+          type: string
+        methods:
+          type: array
+          items:
+            type: string
+    ScaleRequest:
+      type: object
+      properties:
+        replicas:
+          type: integer
+          format: int32
+    SoftwareReleasedEvent:
+      type: object
+      properties:
+        runId:
+          type: string
+        repoId:
+          type: string
+          pattern: \S
+        projectId:
+          type: string
+        repoName:
+          type: string
+        application:
+          type: string
+        version:
+          type: string
+          pattern: \S
+        priority:
+          type: string
+        deployHold:
+          type: boolean
+        releaseRequestQualifiedId:
+          type: string
+      required:
+      - repoId
+      - version
+    SplitCheckDto:
+      type: object
+      properties:
+        checkedAt:
+          type: string
+        ok:
+          type: boolean
+        bridged:
+          type: array
+          items:
+            $ref: "#/components/schemas/Bridged"
+        misplaced:
+          type: array
+          items:
+            $ref: "#/components/schemas/Misplaced"
+        privateApps:
+          type: array
+          items:
+            $ref: "#/components/schemas/PrivateApp"
+    UpdateEnvironmentRequest:
+      type: object
+      properties:
+        name:
+          type: string
+        designated:
+          type: boolean
+        platform:
+          type: boolean
+          deprecated: true
+    UpsertServiceRequest:
+      type: object
+      properties:
+        branch:
+          type: string
+        availableOnEnv:
+          type: boolean
+        healthPath:
+          type: string
+        environmentIds:
+          type: array
+          items:
+            type: string
+    Withdrawn:
+      type: object
+      properties:
+        environment:
+          type: string
+        application:
+          type: string
+        host:
+          type: string
+        exposure:
+          type: string
+  securitySchemes:
+    SecurityScheme:
+      type: openIdConnect
+      openIdConnectUrl: http://dev-qits-idp:8080/idp/.well-known/openid-configuration
+      description: Authentication
 paths:
   /deployments/api/applications:
     get:
@@ -124,8 +1019,8 @@ paths:
           type: string
       responses:
         "202":
-          description: Queued on the deploy worker; the new deployment and the version
-            it deploys again are named
+          description: Queued on the deploy worker; the new deployment and the
+            version it deploys again are named
         "400":
           description: Not an application id
         "404":
@@ -1350,901 +2245,6 @@ paths:
         - qits:desk-admin
         - qits:desk
         - qits:agent
-components:
-  schemas:
-    Application:
-      type: object
-      properties:
-        environment:
-          type: string
-        application:
-          type: string
-        exposure:
-          type: string
-        browserHost:
-          type: string
-        apiDocsPath:
-          type: string
-        endpoints:
-          type: array
-          items:
-            $ref: "#/components/schemas/Endpoint"
-        navigation:
-          type: array
-          items:
-            $ref: "#/components/schemas/Navigation"
-    ApplicationSpec:
-      type: object
-      deprecated: true
-      required:
-      - repoId
-      - name
-      properties:
-        repoId:
-          type: string
-          pattern: \S
-        name:
-          type: string
-          pattern: \S
-        healthPath:
-          type: string
-    Bridged:
-      type: object
-      properties:
-        service:
-          type: string
-        networks:
-          type: array
-          items:
-            type: string
-    Claim:
-      type: object
-      properties:
-        principal:
-          type: string
-        application:
-          type: string
-        environment:
-          type: string
-        deployedVersion:
-          type: string
-        prefix:
-          type: string
-    CreateEnvironmentRequest:
-      type: object
-      required:
-      - name
-      properties:
-        name:
-          type: string
-          pattern: \S
-        network:
-          type: string
-        designated:
-          type: boolean
-        platform:
-          type: boolean
-          deprecated: true
-        applications:
-          type: array
-          items:
-            $ref: "#/components/schemas/ApplicationSpec"
-          deprecated: true
-    DeclineRequest:
-      type: object
-      properties:
-        note:
-          type: string
-    DecommissionRequest:
-      type: object
-      properties:
-        repositories:
-          type: array
-          items:
-            type: string
-    DeploymentRequestResponse:
-      type: object
-      properties:
-        deploymentRequest:
-          $ref: "#/components/schemas/PdDeploymentRequestDto"
-        deployment:
-          $ref: "#/components/schemas/PdDeploymentDto"
-    DriftedService:
-      type: object
-      properties:
-        service:
-          type: string
-        application:
-          type: string
-        live:
-          type: array
-          items:
-            type: string
-        verdict:
-          type: string
-    EdgeRouteStatusDto:
-      type: object
-      properties:
-        healthy:
-          type: boolean
-        targets:
-          type: array
-          items:
-            $ref: "#/components/schemas/EdgeTarget"
-    EdgeRouteTableDto:
-      type: object
-      properties:
-        edge:
-          type: string
-        version:
-          type: integer
-          format: int64
-        builtAt:
-          type: string
-        applications:
-          type: array
-          items:
-            $ref: "#/components/schemas/Application"
-        withdrawn:
-          type: array
-          items:
-            $ref: "#/components/schemas/Withdrawn"
-    EdgeTarget:
-      type: object
-      properties:
-        target:
-          type: string
-        table:
-          type: string
-        version:
-          type: integer
-          format: int64
-        held:
-          type: integer
-          format: int64
-        state:
-          type: string
-        healthy:
-          type: boolean
-        reason:
-          type: string
-        checkedAt:
-          type: string
-    EgressGrantTableDto:
-      type: object
-      properties:
-        version:
-          type: integer
-          format: int64
-        routes:
-          type: array
-          items:
-            $ref: "#/components/schemas/Route"
-        refused:
-          type: array
-          items:
-            $ref: "#/components/schemas/Refused"
-    Endpoint:
-      type: object
-      properties:
-        path:
-          type: string
-        upstreamHost:
-          type: string
-        upstreamPort:
-          type: integer
-          format: int32
-    EnvironmentResponse:
-      type: object
-      properties:
-        environment:
-          $ref: "#/components/schemas/PdEnvironmentDto"
-    Instant:
-      type: string
-      format: date-time
-      examples:
-      - 2022-03-10T16:15:50Z
-    ListApplicationsResponse:
-      type: object
-      properties:
-        applications:
-          type: array
-          items:
-            $ref: "#/components/schemas/PdApplicationDto"
-    ListDecommissionsResponse:
-      type: object
-      properties:
-        decommissions:
-          type: array
-          items:
-            $ref: "#/components/schemas/PdDecommissionDto"
-    ListDeploymentRequestsResponse:
-      type: object
-      properties:
-        deploymentRequests:
-          type: array
-          items:
-            $ref: "#/components/schemas/PdDeploymentRequestDto"
-    ListDeploymentsResponse:
-      type: object
-      properties:
-        deployments:
-          type: array
-          items:
-            $ref: "#/components/schemas/PdDeploymentDto"
-    ListEnvironmentsResponse:
-      type: object
-      properties:
-        environments:
-          type: array
-          items:
-            $ref: "#/components/schemas/PdEnvironmentDto"
-    ListIdpClientClaimsResponse:
-      type: object
-      properties:
-        claims:
-          type: array
-          items:
-            $ref: "#/components/schemas/PdIdpClientClaimDto"
-    ListLinksResponse:
-      type: object
-      properties:
-        services:
-          type: array
-          items:
-            $ref: "#/components/schemas/PdLinkedServiceDto"
-    ListMovesResponse:
-      type: object
-      properties:
-        moves:
-          type: array
-          items:
-            $ref: "#/components/schemas/PdDatabaseMoveDto"
-    ListPinsResponse:
-      type: object
-      properties:
-        pins:
-          type: array
-          items:
-            $ref: "#/components/schemas/PdPinDto"
-    ListServicesResponse:
-      type: object
-      properties:
-        services:
-          type: array
-          items:
-            $ref: "#/components/schemas/PdServiceDto"
-    ListSettingsResponse:
-      type: object
-      properties:
-        settings:
-          type: array
-          items:
-            $ref: "#/components/schemas/PdSettingDto"
-    Misplaced:
-      type: object
-      properties:
-        service:
-          type: string
-        placement:
-          type: string
-        networks:
-          type: array
-          items:
-            type: string
-    MoveRequest:
-      type: object
-      properties:
-        application:
-          type: string
-        resource:
-          type: string
-        server:
-          type: string
-        database:
-          type: string
-    MoveResponse:
-      type: object
-      properties:
-        move:
-          $ref: "#/components/schemas/PdDatabaseMoveDto"
-        note:
-          type: string
-    Navigation:
-      type: object
-      properties:
-        slot:
-          type: string
-        label:
-          type: string
-        position:
-          type: integer
-          format: int32
-        subpath:
-          type: string
-    PdApplicationDto:
-      type: object
-      properties:
-        id:
-          type: string
-        repoId:
-          type: string
-        name:
-          type: string
-        environmentId:
-          type: string
-        environmentName:
-          type: string
-        availableOnEnv:
-          type: boolean
-        branch:
-          type: string
-        healthPath:
-          type: string
-        createdAt:
-          $ref: "#/components/schemas/Instant"
-    PdDatabaseMoveDto:
-      type: object
-      properties:
-        id:
-          type: string
-        batchId:
-          type: string
-        applicationName:
-          type: string
-        environmentName:
-          type: string
-        resourceName:
-          type: string
-        sourceServer:
-          type: string
-        sourceDatabase:
-          type: string
-        targetServer:
-          type: string
-        targetDatabase:
-          type: string
-        specServer:
-          type: string
-        specDatabase:
-          type: string
-        keptDatabase:
-          type: string
-        origin:
-          type: string
-        requestedBy:
-          type: string
-        state:
-          type: string
-        sourceCounts:
-          type: object
-          additionalProperties:
-            type: integer
-            format: int64
-        targetCounts:
-          type: object
-          additionalProperties:
-            type: integer
-            format: int64
-        sourceRows:
-          type: integer
-          format: int64
-        targetRows:
-          type: integer
-          format: int64
-        sourceBytes:
-          type: integer
-          format: int64
-        targetFreeBytes:
-          type: integer
-          format: int64
-        volumeFreeBytes:
-          type: integer
-          format: int64
-        detail:
-          type: string
-        createdAt:
-          $ref: "#/components/schemas/Instant"
-        startedAt:
-          $ref: "#/components/schemas/Instant"
-        finishedAt:
-          $ref: "#/components/schemas/Instant"
-        dropAfter:
-          $ref: "#/components/schemas/Instant"
-        droppedAt:
-          $ref: "#/components/schemas/Instant"
-    PdDecommissionDto:
-      type: object
-      properties:
-        id:
-          type: string
-        applicationName:
-          type: string
-        environmentId:
-          type: string
-        actor:
-          type: string
-        decommissionedAt:
-          $ref: "#/components/schemas/Instant"
-        repositories:
-          type: array
-          items:
-            type: string
-        purgeOutcome:
-          $ref: "#/components/schemas/PurgeOutcome"
-        removed:
-          type: array
-          items:
-            $ref: "#/components/schemas/RemovedArtifact"
-        failureDetail:
-          type: string
-    PdDeploymentDto:
-      type: object
-      properties:
-        id:
-          type: string
-        applicationId:
-          type: string
-        applicationName:
-          type: string
-        version:
-          type: string
-        commitSha:
-          type: string
-        runId:
-          type: string
-        status:
-          $ref: "#/components/schemas/PdDeploymentStatus"
-        containerName:
-          type: string
-        detail:
-          type: string
-        createdAt:
-          $ref: "#/components/schemas/Instant"
-        finishedAt:
-          $ref: "#/components/schemas/Instant"
-        retiredSettings:
-          type: array
-          items:
-            type: string
-    PdDeploymentRequestDto:
-      type: object
-      properties:
-        id:
-          type: string
-        applicationName:
-          type: string
-        variant:
-          type: string
-        variants:
-          type: array
-          items:
-            type: string
-        version:
-          type: string
-        environmentId:
-          type: string
-        packageName:
-          type: string
-        priority:
-          type: string
-        repoId:
-          type: string
-        projectId:
-          type: string
-        qualityGate:
-          $ref: "#/components/schemas/PdQualityGate"
-        gateDetail:
-          type: string
-        deploymentId:
-          type: string
-        createdAt:
-          $ref: "#/components/schemas/Instant"
-        gateSettledAt:
-          $ref: "#/components/schemas/Instant"
-        deploymentStatus:
-          $ref: "#/components/schemas/PdDeploymentStatus"
-        deployHold:
-          type: boolean
-        releaseRequestQualifiedId:
-          type: string
-        approvedBy:
-          type: string
-        approvedAt:
-          $ref: "#/components/schemas/Instant"
-        declinedBy:
-          type: string
-        declinedAt:
-          $ref: "#/components/schemas/Instant"
-    PdDeploymentStatus:
-      type: string
-      enum:
-      - QUEUED
-      - STARTING
-      - ACTIVE
-      - IMAGE_MISSING
-      - SPEC_UNREADABLE
-      - FAILED
-      - ROLLED_BACK
-      - SUPERSEDED
-      - GONE
-      - SCALED_TO_ZERO
-      - DECLARATION_REFUSED
-      - DECOMMISSIONED
-    PdEnvironmentDto:
-      type: object
-      properties:
-        id:
-          type: string
-        name:
-          type: string
-        network:
-          type: string
-        designated:
-          type: boolean
-        platform:
-          type: boolean
-        createdAt:
-          $ref: "#/components/schemas/Instant"
-        applications:
-          type: array
-          items:
-            $ref: "#/components/schemas/PdApplicationDto"
-    PdIdpClientClaimDto:
-      type: object
-      properties:
-        clientId:
-          type: string
-        applicationName:
-          type: string
-        environmentName:
-          type: string
-        createdAt:
-          $ref: "#/components/schemas/Instant"
-    PdLinkedServiceDto:
-      type: object
-      properties:
-        id:
-          type: string
-        name:
-          type: string
-        availableOnEnv:
-          type: boolean
-        healthPath:
-          type: string
-    PdPinDto:
-      type: object
-      properties:
-        applicationName:
-          type: string
-        shas:
-          type: array
-          items:
-            type: string
-    PdQualityGate:
-      type: string
-      enum:
-      - UNMET
-      - MET
-    PdServiceDto:
-      type: object
-      properties:
-        id:
-          type: string
-        name:
-          type: string
-        branch:
-          type: string
-        availableOnEnv:
-          type: boolean
-        healthPath:
-          type: string
-        createdAt:
-          $ref: "#/components/schemas/Instant"
-        environmentIds:
-          type: array
-          items:
-            type: string
-    PdSettingDto:
-      type: object
-      properties:
-        application:
-          type: string
-        environment:
-          type: string
-        key:
-          type: string
-        value:
-          type: string
-        secret:
-          type: boolean
-        updatedAt:
-          $ref: "#/components/schemas/Instant"
-        updatedBy:
-          type: string
-    PdSettingsPreviewDto:
-      type: object
-      properties:
-        application:
-          type: string
-        environment:
-          type: string
-        extrasIncluded:
-          type: boolean
-        added:
-          type: array
-          items:
-            $ref: "#/components/schemas/PreviewEntry"
-        removed:
-          type: array
-          items:
-            $ref: "#/components/schemas/PreviewEntry"
-        changed:
-          type: array
-          items:
-            $ref: "#/components/schemas/PreviewChange"
-        kept:
-          type: array
-          items:
-            $ref: "#/components/schemas/PreviewEntry"
-        unchanged:
-          type: integer
-          format: int32
-    PreviewChange:
-      type: object
-      properties:
-        key:
-          type: string
-        from:
-          type: string
-        to:
-          type: string
-        secret:
-          type: boolean
-    PreviewEntry:
-      type: object
-      properties:
-        key:
-          type: string
-        value:
-          type: string
-        secret:
-          type: boolean
-    PrivateApp:
-      type: object
-      properties:
-        application:
-          type: string
-        host:
-          type: string
-        status:
-          type: integer
-          format: int32
-        error:
-          type: string
-    PublicClaimTableDto:
-      type: object
-      properties:
-        version:
-          type: integer
-          format: int64
-        claims:
-          type: array
-          items:
-            $ref: "#/components/schemas/Claim"
-        refused:
-          type: array
-          items:
-            $ref: "#/components/schemas/Refused1"
-    PurgeOutcome:
-      type: string
-      enum:
-      - PURGED
-      - FAILED
-    PutSettingRequest:
-      type: object
-      properties:
-        value:
-          type: string
-        secret:
-          type: boolean
-    Refused:
-      type: object
-      properties:
-        principal:
-          type: string
-        application:
-          type: string
-        deployedVersion:
-          type: string
-        reason:
-          type: string
-    Refused1:
-      type: object
-      properties:
-        principal:
-          type: string
-        application:
-          type: string
-        environment:
-          type: string
-        deployedVersion:
-          type: string
-        reason:
-          type: string
-    RemovedArtifact:
-      type: object
-      properties:
-        type:
-          type: string
-        repository:
-          type: string
-        name:
-          type: string
-        versions:
-          type: array
-          items:
-            type: string
-    ResolverDriftDto:
-      type: object
-      properties:
-        checkedAt:
-          type: string
-        resolverApplications:
-          type: array
-          items:
-            type: string
-        wanted:
-          type: array
-          items:
-            type: string
-        why:
-          type: string
-        services:
-          type: array
-          items:
-            $ref: "#/components/schemas/DriftedService"
-    RetirementResponse:
-      type: object
-      properties:
-        applicationId:
-          type: string
-        applicationName:
-          type: string
-        environmentId:
-          type: string
-        currentDeploymentId:
-          type: string
-        previousStatus:
-          type: string
-        decommissionedIds:
-          type: array
-          items:
-            type: string
-        removedArtifacts:
-          type: array
-          items:
-            $ref: "#/components/schemas/RemovedArtifact"
-    RollbackRequest:
-      type: object
-      properties:
-        version:
-          type: string
-        reason:
-          type: string
-    Route:
-      type: object
-      properties:
-        principal:
-          type: string
-        application:
-          type: string
-        environment:
-          type: string
-        deployedVersion:
-          type: string
-        name:
-          type: string
-        target:
-          type: string
-        secret:
-          type: string
-        inject:
-          type: string
-        methods:
-          type: array
-          items:
-            type: string
-    ScaleRequest:
-      type: object
-      properties:
-        replicas:
-          type: integer
-          format: int32
-    SoftwareReleasedEvent:
-      type: object
-      properties:
-        runId:
-          type: string
-        repoId:
-          type: string
-          pattern: \S
-        projectId:
-          type: string
-        repoName:
-          type: string
-        application:
-          type: string
-        version:
-          type: string
-          pattern: \S
-        priority:
-          type: string
-        deployHold:
-          type: boolean
-        releaseRequestQualifiedId:
-          type: string
-      required:
-      - repoId
-      - version
-    SplitCheckDto:
-      type: object
-      properties:
-        checkedAt:
-          type: string
-        ok:
-          type: boolean
-        bridged:
-          type: array
-          items:
-            $ref: "#/components/schemas/Bridged"
-        misplaced:
-          type: array
-          items:
-            $ref: "#/components/schemas/Misplaced"
-        privateApps:
-          type: array
-          items:
-            $ref: "#/components/schemas/PrivateApp"
-    UpdateEnvironmentRequest:
-      type: object
-      properties:
-        name:
-          type: string
-        designated:
-          type: boolean
-        platform:
-          type: boolean
-          deprecated: true
-    UpsertServiceRequest:
-      type: object
-      properties:
-        branch:
-          type: string
-        availableOnEnv:
-          type: boolean
-        healthPath:
-          type: string
-        environmentIds:
-          type: array
-          items:
-            type: string
-    Withdrawn:
-      type: object
-      properties:
-        environment:
-          type: string
-        application:
-          type: string
-        host:
-          type: string
-        exposure:
-          type: string
-  securitySchemes:
-    SecurityScheme:
-      type: openIdConnect
-      openIdConnectUrl: http://dev-qits-idp:8080/idp/.well-known/openid-configuration
-      description: Authentication
 info:
   title: qits-platform-deployments API
-  version: 2026.1207.81817
+  version: 2026.1207.31644
