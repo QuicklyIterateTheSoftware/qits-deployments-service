@@ -1080,3 +1080,13 @@ A clone of this repo alone builds and tests green — no monorepo, no docker, no
 seams that reach outside the process are faked in the suite. No node is needed.
 
 `AGENTS.md` carries the working conventions.
+
+One test is opt-in and needs a local docker whose swarm is active on a manager:
+`SwarmDeploymentDriverDockerTest` drives the real swarm driver and the real `docker` CLI through a
+take-over, its undo and a stuck update. CI never runs it. Run it with
+
+    ./mvnw -pl service test -Dtest=SwarmDeploymentDriverDockerTest -Dqits.docker-it=true \
+        -Dsurefire.failIfNoSpecifiedTests=false
+
+It builds `qitsit-sleeper:1` from the local `alpine:3` (no pull), names everything `qitsit-`, and
+removes what it made, also on failure. It takes about 12 minutes.
