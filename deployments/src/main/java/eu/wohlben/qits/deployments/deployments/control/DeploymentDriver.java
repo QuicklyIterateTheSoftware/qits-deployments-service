@@ -443,6 +443,25 @@ public interface DeploymentDriver {
   }
 
   /**
+   * What undoing a take-over did (qits-3259): the sentence for the row, and the port keys ({@code
+   * <published>/<protocol>}) the taker gave back, which its restored spec must not publish.
+   */
+  record TakeOverUndo(String sentence, java.util.Set<String> ports) {}
+
+  /**
+   * Undo the take-over {@link #apply} performed for {@code spec} when its deployment did not go
+   * live: the taker lets go of the taken ports (removed when this apply created it), then the
+   * yielding service is rolled back to its own spec, ports included. Empty when no take-over is
+   * on record for it. Never throws.
+   */
+  default Optional<TakeOverUndo> undoTakeOver(ServiceSpec spec) {
+    return Optional.empty();
+  }
+
+  /** {@code spec}'s deployment went live: its take-over, if any, is final. */
+  default void tookOverSettled(ServiceSpec spec) {}
+
+  /**
    * One service this component deployed, by name, with every service label it carries — the input
    * the route tables are built from (qits-2174, {@code EdgeRouteTables}).
    */

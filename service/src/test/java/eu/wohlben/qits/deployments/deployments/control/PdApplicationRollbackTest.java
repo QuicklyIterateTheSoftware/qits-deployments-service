@@ -385,6 +385,25 @@ class PdApplicationRollbackTest {
   }
 
   @Test
+  void theServingVersionAfterAFailedDeploymentPointsAtTheRedeploy() throws Exception {
+    // 2026-12-07: a failed take-over left its spec on the live service while the record named the
+    // previous version ACTIVE, and the rollback refused that version as "serving now". The
+    // refusal stays, and names the redeploy API that puts the ACTIVE version's spec back.
+    Place place = servingTwo("rb-fail");
+    driver.scriptConvergence(DeploymentDriver.Convergence.failed("never healthy"));
+    release(place.application(), V3);
+    driver.scriptConvergence(DeploymentDriver.Convergence.converged(List.of()));
+    assertEquals(PdDeploymentStatus.FAILED, rows(place).get(0).status);
+
+    String now = rollback(place.id(), V2).statusCode(409).extract().asString();
+    assertTrue(now.contains("its newest deployment " + V3 + " FAILED"), now);
+    assertTrue(now.contains("/applications/" + place.id() + "/redeploy deploys " + V2), now);
+
+    String healthy = rollback(servingTwo("rb-fine").id(), V2).statusCode(409).extract().asString();
+    assertFalse(healthy.contains("redeploy"), "no failed deployment, no hint: " + healthy);
+  }
+
+  @Test
   void aStopFirstOrUndeclaredApplicationIsRolledBackByAPerson() throws Exception {
     Place place = servingTwo("rb-sf");
     specs.script(

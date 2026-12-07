@@ -187,7 +187,82 @@ public class PdDirectAccessDeployTest {
     assertEquals(Set.of("47812/udp"), owners.heldBy(environmentId, "repo-drop-edge"));
   }
 
+  @Test
+  public void aFailedTakeOverPutsTheTakersLastActiveSpecBackWithoutThePort() {
+    // 2026-12-07: the gateway's take-over failed and both services stayed on their new specs while
+    // the record called the previous gateway ACTIVE. Now the take-over is undone and that ACTIVE
+    // deployment is what runs again.
+    String environmentId = createEnvironment("takeover-fails");
+    script("repo-fail-gw", "update_order: stop-first\n");
+    postRelease("run-fail-1", "repo-fail-gw", "2026.1207.130000");
+    awaitSettled(environmentId, 1, "ACTIVE");
+
+    script(
+        "repo-fail-gw",
+        "update_order: stop-first\npublishes: 47814:47814/udp, 8085:8080\npublish_mode: host\n"
+            + "takes_over_publishes_from: repo-fail-edge\n");
+    driver.scriptConvergences(DeploymentDriver.Convergence.failed("never healthy"));
+    driver.scriptTakeOverUndo(
+        new DeploymentDriver.TakeOverUndo(
+            "dev-repo-fail-gw removed, its taken ports with it; dev-repo-fail-edge rolled back to its"
+                + " own spec, its ports with it",
+            Set.of("47814/udp")));
+    postRelease("run-fail-2", "repo-fail-gw", "2026.1207.130001");
+    awaitSettled(environmentId, 2, null);
+
+    List<DeploymentDriver.ServiceSpec> applied = driver.applied();
+    assertEquals(3, applied.size(), "first deploy, failed take-over, restore: " + applied);
+    DeploymentDriver.ServiceSpec restored = applied.get(2);
+    assertTrue(restored.imageRef().contains("2026.1207.130000"), restored.imageRef());
+    assertNull(restored.access().takesOverPublishesFrom(), "the restore takes nothing over");
+    assertEquals(List.of("8085:8080"), restored.shape().publishes(), "the given-back port is out");
+    assertTrue(restored.access().yieldedPorts().contains("47814/udp"));
+    assertEquals(List.of("repo-fail-gw"), driver.undoneTakeOvers());
+
+    List<Map<String, Object>> rows = rows(environmentId);
+    Map<String, Object> failed = rowOf(rows, "2026.1207.130001");
+    assertEquals("FAILED", failed.get("status"));
+    String detail = String.valueOf(failed.get("detail"));
+    assertTrue(detail.contains("take-over undone"), detail);
+    assertTrue(detail.contains("was restored"), detail);
+    assertEquals("ACTIVE", rowOf(rows, "2026.1207.130000").get("status"), "and it runs again");
+    assertEquals(Map.of(), owners.ownersIn(environmentId), "nothing was taken");
+  }
+
+  @Test
+  public void aTakeOverThatGoesLiveIsSettled() {
+    String environmentId = createEnvironment("takeover-settles");
+    script(
+        "repo-settle-gw",
+        "update_order: stop-first\npublishes: 47815:47815/udp\npublish_mode: host\n"
+            + "takes_over_publishes_from: repo-settle-edge\n");
+    postRelease("run-settle-1", "repo-settle-gw", "2026.1207.140000");
+    awaitSettled(environmentId, 1, "ACTIVE");
+
+    assertEquals(List.of("repo-settle-gw"), driver.settledTakeOvers());
+    assertEquals(List.of(), driver.undoneTakeOvers());
+  }
+
   // --- helpers ---------------------------------------------------------------------------------
+
+  private List<Map<String, Object>> rows(String environmentId) {
+    return given()
+        .header("Authorization", SuiteBearers.operator())
+        .when()
+        .get("/deployments/api/deployments?environmentId=" + environmentId)
+        .then()
+        .statusCode(200)
+        .extract()
+        .jsonPath()
+        .getList("deployments");
+  }
+
+  private static Map<String, Object> rowOf(List<Map<String, Object>> rows, String version) {
+    return rows.stream()
+        .filter(row -> version.equals(row.get("version")) || version.equals(row.get("imageTag")))
+        .findFirst()
+        .orElseThrow(() -> new AssertionError("no row for " + version + " in " + rows));
+  }
 
   private void script(String repo, String yaml) {
     specs.script(repo, DeploymentSpecParser.parse(yaml, "test"));

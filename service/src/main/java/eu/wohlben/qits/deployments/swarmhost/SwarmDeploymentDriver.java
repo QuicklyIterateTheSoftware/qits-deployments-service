@@ -1307,6 +1307,19 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
         LOG.warnf("%s leaves %s: a service sits on %s alone", target, extra, networks.get(0));
       }
     }
+    // `takes_over_publishes_from:` (qits-3259 T1.3): the image is already pulled (by digest when
+    // stop-first); the yielding application gives the ports up and its old task exits; only then
+    // does this service get them — created with them, or updated with --publish-add. BEFORE the
+    // recreate's removal and the seed twin's: a take-over that fails refuses with this service
+    // untouched, and the yielding one is rolled back to its own spec (2026-12-07 cutover).
+    TakeOver takeOver = TakeOver.NONE;
+    if (!self && spec.access().takesOverPublishesFrom() != null) {
+      List<ServiceExtras.Publish> wanted = shapeOf(spec, extrasOf(spec)).publishes();
+      takeOver = takeOverPorts(spec, wanted);
+      if (takeOver.failure() != null) {
+        return new ApplyResult(ApplyOutcome.REFUSED, takeOver.failure());
+      }
+    }
     if (recreate) {
       // Destructive, and announced before it happens: the writable layer of the running task goes
       // with the service. Everything an application is supposed to keep is on a volume — which is
@@ -1347,7 +1360,7 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
         // The service is gone and its task is not: creating now would be a second writer on the
         // volume. It stays absent, and the next deployment takes the create path.
         LOG.warnf("Refusing to deploy %s: %s", name, stillStopping);
-        return new ApplyResult(ApplyOutcome.REFUSED, stillStopping);
+        return new ApplyResult(ApplyOutcome.REFUSED, withYieldUndone(takeOver, stillStopping));
       }
     }
     if (!self) {
@@ -1360,42 +1373,34 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
       String twinStillStopping = reapSeedTwin(spec, name);
       if (twinStillStopping != null) {
         LOG.warnf("Refusing to deploy %s: %s", name, twinStillStopping);
-        return new ApplyResult(ApplyOutcome.REFUSED, twinStillStopping);
+        return new ApplyResult(ApplyOutcome.REFUSED, withYieldUndone(takeOver, twinStillStopping));
       }
     }
-    // `takes_over_publishes_from:` (qits-3259 T1.3): the image is already pulled (by digest when
-    // stop-first); the yielding application gives the ports up and its old task exits; only then
-    // does this service get them — created with them, or updated with --publish-add.
-    boolean tookOver = false;
-    if (!self && spec.access().takesOverPublishesFrom() != null) {
-      List<ServiceExtras.Publish> wanted = shapeOf(spec, extrasOf(spec)).publishes();
-      takeOverPorts(spec, wanted);
-      if (updating) {
-        argv = withPublishAdditions(argv, missingPublishes(target, wanted), spec.publishMode());
-      }
-      tookOver = true;
+    if (takeOver.yielded()) {
+      takenOver.put(target, takeOver.asCreated(!updating || recreate));
     }
-    // The ports pd_publish_owner records this application as holding (qits-3259): an update
-    // never states published ports, so a held port it no longer declares is removed (a taker
-    // at its standby version), and one it declares and lacks is added (an original owner a port
-    // was given back to). Every other service has none, and its argv is unchanged.
-    if (updating && !self && !spec.access().heldPorts().isEmpty()) {
-      HeldPortDelta held =
-          heldPortDelta(
-              livePorts(target),
-              shapeOf(spec, extrasOf(spec)).publishes(),
-              spec.access().heldPorts(),
-              !tookOver);
-      if (!held.removals().isEmpty()) {
-        LOG.infof("%s gives up %s, which it no longer declares", target, held.removals());
-        argv = withPublishRemovals(argv, held.removals());
-      }
-      if (!held.additions().isEmpty()) {
-        LOG.infof(
-            "%s publishes %s again",
-            target,
-            held.additions().stream().map(ServiceExtras.Publish::portKey).toList());
-        argv = withPublishAdditions(argv, held.additions(), spec.publishMode());
+    // The published ports, to exactly what a create would publish (2026-12-07): a live port
+    // nothing declares any more goes — a taker at its standby version, a port taken over from this
+    // one, a publish a repository dropped — and a declared one the live service lacks comes. Each
+    // in docker's long form with its mode, which is what makes a host-mode removal real.
+    if (updating && !self) {
+      Optional<List<String>> live = livePortsRead(target);
+      if (live.isEmpty()) {
+        LOG.warnf("Could not read the ports of %s, so this update leaves them as they are", target);
+      } else {
+        PublishDelta ports =
+            publishDelta(live.get(), shapeOf(spec, extrasOf(spec)).publishes(), spec.publishMode());
+        if (!ports.removals().isEmpty()) {
+          LOG.infof("%s stops publishing %s, which it does not declare", target, ports.removals());
+          argv = withPublishRemovals(argv, ports.removals());
+        }
+        if (!ports.additions().isEmpty()) {
+          LOG.infof(
+              "%s publishes %s",
+              target,
+              ports.additions().stream().map(ServiceExtras.Publish::portKey).toList());
+          argv = withPublishAdditions(argv, ports.additions(), spec.publishMode());
+        }
       }
     }
     // Asked before the update, which restores the replica count: a service standing at 0 has no
@@ -1406,7 +1411,7 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     if (result.exitCode() != 0 || result.timedOut()) {
       LOG.warnf(
           "Could not %s service %s: %s", updating ? "update" : "create", name, result.output());
-      return new ApplyResult(ApplyOutcome.REFUSED, result.output());
+      return new ApplyResult(ApplyOutcome.REFUSED, withYieldUndone(takeOver, result.output()));
     }
     if (!self && certificateBinding(spec) != null) {
       pruneCertificateSecrets(certificateSerial(spec));
@@ -1459,10 +1464,47 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     return new ApplyResult(ApplyOutcome.APPLIED, null);
   }
 
-  /** A live service's published ports, one {@code <published>:<target>/<protocol>} per line. */
+  /**
+   * A live service's published ports, one {@code <published>:<target>/<protocol> <mode>} per line.
+   * The mode is read because {@code --publish-rm} needs it: docker matches a port to remove by
+   * target, protocol AND mode, and the short {@code 47812:47812/udp} means mode ingress, so it left
+   * a host-mode port in place and answered 0 (measured on docker 29, 2026-12-07: the gateway
+   * cutover's yield removed nothing). See {@link #publishRmSpelling}.
+   */
   static final String SPEC_PORTS_FORMAT =
       "{{range .Spec.EndpointSpec.Ports}}{{.PublishedPort}}:{{.TargetPort}}/{{.Protocol}}"
-          + "{{println}}{{end}}";
+          + " {{.PublishMode}}{{println}}{{end}}";
+
+  /**
+   * The {@code --publish-rm} value for one {@link #SPEC_PORTS_FORMAT} line, in docker's long form
+   * with the port's own mode: {@code mode=host,published=47812,target=47812,protocol=udp}. A line
+   * without a mode is an ingress port, docker's default. Package-private for the argv test.
+   */
+  static String publishRmSpelling(String line) {
+    String value = line.strip();
+    String mode = "ingress";
+    int space = value.indexOf(' ');
+    if (space > 0) {
+      String named = value.substring(space + 1).strip();
+      if (!named.isEmpty()) {
+        mode = named;
+      }
+      value = value.substring(0, space);
+    }
+    int colon = value.indexOf(':');
+    int slash = value.indexOf('/');
+    if (colon < 1 || slash < colon) {
+      throw new IllegalArgumentException("not a published port: " + line);
+    }
+    return "mode="
+        + mode
+        + ",published="
+        + value.substring(0, colon)
+        + ",target="
+        + value.substring(colon + 1, slash)
+        + ",protocol="
+        + value.substring(slash + 1);
+  }
 
   /** How long the yielding application's old task is waited for before this one goes ahead. */
   static final Duration TAKEOVER_DEADLINE = Duration.ofMinutes(5);
@@ -1476,12 +1518,32 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
    * the ports (a cold boot, a second deployment), is a plain deploy. A failure is a WARN: the new
    * task then waits for the port, which swarm schedules by itself.
    */
-  private void takeOverPorts(ServiceSpec spec, List<ServiceExtras.Publish> wanted) {
+  /**
+   * What a take-over did: the yielding service and the port keys it gave up, or {@code failure}
+   * when it did not let go — then it has been put back on its own spec ({@link #undoYield}).
+   */
+  record TakeOver(String yielding, Set<String> ports, String failure, boolean created) {
+    static final TakeOver NONE = new TakeOver(null, Set.of(), null, false);
+
+    TakeOver(String yielding, Set<String> ports, String failure) {
+      this(yielding, ports, failure, false);
+    }
+
+    TakeOver asCreated(boolean created) {
+      return new TakeOver(yielding, ports, failure, created);
+    }
+
+    boolean yielded() {
+      return yielding != null && failure == null;
+    }
+  }
+
+  TakeOver takeOverPorts(ServiceSpec spec, List<ServiceExtras.Publish> wanted) {
     String from = spec.access().takesOverPublishesFrom();
     String yielding = PdNetworks.alias(spec.environmentName(), from);
     if (wanted.isEmpty() || !serviceExists(yielding)) {
       LOG.infof("%s takes over from %s, which holds nothing: a plain deploy", spec.wireAlias(), yielding);
-      return;
+      return TakeOver.NONE;
     }
     Set<String> keys = new HashSet<>();
     wanted.forEach(publish -> keys.add(publish.portKey()));
@@ -1493,13 +1555,15 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     }
     if (held.isEmpty()) {
       LOG.infof("%s holds none of %s: nothing to take over", yielding, keys);
-      return;
+      return TakeOver.NONE;
     }
+    Set<String> heldKeys = new java.util.TreeSet<>();
+    held.forEach(port -> heldKeys.add(portKeyOfLive(port)));
     List<String> before = lines(taskContainers(yielding));
     List<String> argv = new ArrayList<>(List.of(runtime, "service", "update", "--detach"));
     for (String port : held) {
       argv.add("--publish-rm");
-      argv.add(port);
+      argv.add(publishRmSpelling(port));
     }
     // Start-first only when the yielding service holds no host-mode port after this: a host port
     // has one binder per node, so a start-first update of a service still holding one would
@@ -1512,64 +1576,195 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     LOG.infof("%s takes %s over from %s", spec.wireAlias(), held, yielding);
     ContainerProcess.Result yielded = run(List.copyOf(argv), APPLY_TIMEOUT);
     if (yielded.exitCode() != 0 || yielded.timedOut()) {
-      LOG.warnf("%s could not give up %s: %s", yielding, held, yielded.output());
-      return;
+      return failedTakeOver(
+          spec, yielding, heldKeys, yielding + " could not give up " + heldKeys + ": "
+              + safe(yielded.output()).strip(), false);
+    }
+    // docker answers 0 to a --publish-rm that matched nothing: read the spec back.
+    List<String> still = new ArrayList<>();
+    List<String> after = livePorts(yielding);
+    for (String port : after) {
+      if (heldKeys.contains(portKeyOfLive(port))) {
+        still.add(port.strip());
+      }
+    }
+    if (still.isEmpty() && after.isEmpty() && !portsReadable(yielding)) {
+      still.add("(its ports could not be read)");
+    }
+    if (!still.isEmpty()) {
+      return failedTakeOver(
+          spec,
+          yielding,
+          heldKeys,
+          yielding + " still publishes " + still + " after its update removed them",
+          true);
     }
     Instant started = clock.instant();
     while (true) {
       List<String> now = lines(taskContainers(yielding));
       if (now.stream().noneMatch(before::contains)) {
-        LOG.infof("%s's old task is gone: %s is free", yielding, held);
-        return;
+        LOG.infof("%s's old task is gone: %s is free", yielding, heldKeys);
+        return new TakeOver(yielding, heldKeys, null);
       }
       if (Duration.between(started, clock.instant()).compareTo(TAKEOVER_DEADLINE) >= 0) {
-        LOG.warnf(
-            "%s's old task still runs after %ss; %s goes ahead and waits for the port",
-            yielding, TAKEOVER_DEADLINE.toSeconds(), spec.wireAlias());
-        return;
+        return failedTakeOver(
+            spec,
+            yielding,
+            heldKeys,
+            yielding + "'s old task still runs after " + TAKEOVER_DEADLINE.toSeconds() + "s",
+            true);
       }
       try {
         pause.pause(TWIN_DRAIN_WAIT);
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
-        return;
+        return failedTakeOver(spec, yielding, heldKeys, "interrupted while waiting for " + yielding, true);
       }
     }
   }
 
-  /** What an update does to the held ports: live lines to remove, publishes to add. */
-  record HeldPortDelta(List<String> removals, List<ServiceExtras.Publish> additions) {}
+  /** {@code detail}, after the yielding service of a performed take-over was rolled back. */
+  private String withYieldUndone(TakeOver takeOver, String detail) {
+    if (!takeOver.yielded()) {
+      return detail;
+    }
+    return detail + "\n[" + undoYield(takeOver.yielding()) + "]";
+  }
+
+  /** Whether {@code service}'s ports can be read at all — an empty answer is then "none". */
+  private boolean portsReadable(String service) {
+    ContainerProcess.Result inspected =
+        run(SwarmArgv.serviceInspect(runtime, service, SPEC_PORTS_FORMAT), INSPECT_TIMEOUT);
+    return inspected.exitCode() == 0 && !inspected.timedOut();
+  }
+
+  /** A take-over that did not happen: the yielder rolled back when it was updated, and why. */
+  private TakeOver failedTakeOver(
+      ServiceSpec spec, String yielding, Set<String> ports, String why, boolean updated) {
+    String sentence =
+        "[take-over refused: " + why + "; " + spec.wireAlias() + " was not touched";
+    if (updated) {
+      sentence += "; " + undoYield(yielding);
+    }
+    sentence += "]";
+    LOG.errorf("%s", sentence);
+    return new TakeOver(yielding, ports, sentence);
+  }
 
   /**
-   * The held-port delta of one update (qits-3259), package-private for the argv test: each live
-   * port ({@link #SPEC_PORTS_FORMAT} line) that is held and not wanted goes; with {@code
-   * addMissing}, each wanted publish that is held and not live comes.
+   * Puts the yielding service back on the spec it had before it gave its ports up: {@code docker
+   * service rollback} to its previous spec, which still publishes them. Under a stuck start-first
+   * update this also ends the Pending task. Answers the sentence that says what happened.
    */
-  static HeldPortDelta heldPortDelta(
-      List<String> live,
-      List<ServiceExtras.Publish> wanted,
-      Set<String> held,
-      boolean addMissing) {
-    Set<String> wantedKeys = new HashSet<>();
-    wanted.forEach(publish -> wantedKeys.add(publish.portKey()));
-    Set<String> liveKeys = new HashSet<>();
+  String undoYield(String yielding) {
+    ContainerProcess.Result rolled =
+        run(List.of(runtime, "service", "rollback", "--detach", yielding), APPLY_TIMEOUT);
+    if (rolled.exitCode() != 0 || rolled.timedOut()) {
+      LOG.errorf("Could not roll %s back to its own spec: %s", yielding, rolled.output());
+      return yielding + " could NOT be rolled back to its own spec: " + safe(rolled.output()).strip();
+    }
+    LOG.infof("%s rolled back to its own spec, its ports with it", yielding);
+    return yielding + " rolled back to its own spec, its ports with it";
+  }
+
+  /** The take-overs this process performed, taker service → what it took, until it converges. */
+  private final Map<String, TakeOver> takenOver = new java.util.concurrent.ConcurrentHashMap<>();
+
+  /**
+   * The taker lets go first — a host port has one binder per node, so the yielding service's
+   * rolled-back task could not bind it while the taker's still does: a taker this apply created is
+   * removed (its last ACTIVE spec is the caller's to restore), an updated one loses the taken ports
+   * by {@code --publish-rm} (swarm's own rollback may already have done that, and then it matches
+   * nothing). Then the yielding service is rolled back to its own spec.
+   */
+  @Override
+  public Optional<TakeOverUndo> undoTakeOver(ServiceSpec spec) {
+    String target = nameOf(spec);
+    TakeOver taken = takenOver.remove(target);
+    if (taken == null || !taken.yielded()) {
+      return Optional.empty();
+    }
+    String taker;
+    if (taken.created()) {
+      String stillStopping = removeForRecreate(spec, target);
+      taker =
+          stillStopping == null
+              ? target + " removed, its taken ports with it"
+              : target + " removed, but " + stillStopping;
+    } else {
+      List<String> argv = new ArrayList<>(List.of(runtime, "service", "update", "--detach"));
+      for (String port : livePorts(target)) {
+        if (taken.ports().contains(portKeyOfLive(port))) {
+          argv.add("--publish-rm");
+          argv.add(publishRmSpelling(port));
+        }
+      }
+      if (argv.size() == 4) {
+        taker = target + " publishes none of " + taken.ports() + " any more";
+      } else {
+        argv.add(target);
+        ContainerProcess.Result released = run(List.copyOf(argv), APPLY_TIMEOUT);
+        taker =
+            released.exitCode() == 0 && !released.timedOut()
+                ? target + " gave " + taken.ports() + " up"
+                : target + " could NOT give " + taken.ports() + " up: "
+                    + safe(released.output()).strip();
+      }
+    }
+    LOG.warnf("Undoing the take-over of %s: %s", taken.ports(), taker);
+    return Optional.of(
+        new TakeOverUndo(taker + "; " + undoYield(taken.yielding()), taken.ports()));
+  }
+
+  @Override
+  public void tookOverSettled(ServiceSpec spec) {
+    takenOver.remove(spec.wireAlias());
+  }
+
+  /** What an update does to the published ports: live lines to remove, publishes to add. */
+  record PublishDelta(List<String> removals, List<ServiceExtras.Publish> additions) {}
+
+  /**
+   * The publish delta of one update, package-private for the argv test: each live port ({@link
+   * #SPEC_PORTS_FORMAT} line) that no wanted publish states — same published port, target,
+   * protocol and mode — goes, and each wanted publish no live port states comes. A port whose
+   * target or mode changed is both.
+   */
+  static PublishDelta publishDelta(
+      List<String> live, List<ServiceExtras.Publish> wanted, PublishMode mode) {
+    Map<String, ServiceExtras.Publish> wantedLines = new LinkedHashMap<>();
+    for (ServiceExtras.Publish publish : wanted) {
+      wantedLines.put(
+          publish.published()
+              + ":"
+              + publish.target()
+              + "/"
+              + (publish.protocol() == null ? "tcp" : publish.protocol())
+              + " "
+              + mode.spelling(),
+          publish);
+    }
+    Set<String> liveLines = new HashSet<>();
     List<String> removals = new ArrayList<>();
     for (String line : live) {
-      String key = portKeyOfLive(line);
-      liveKeys.add(key);
-      if (held.contains(key) && !wantedKeys.contains(key)) {
-        removals.add(line.strip());
+      String value = line.strip();
+      if (value.isEmpty()) {
+        continue;
+      }
+      String normal = value.indexOf(' ') < 0 ? value + " ingress" : value;
+      liveLines.add(normal);
+      if (!wantedLines.containsKey(normal)) {
+        removals.add(normal);
       }
     }
     List<ServiceExtras.Publish> additions = new ArrayList<>();
-    if (addMissing) {
-      for (ServiceExtras.Publish publish : wanted) {
-        if (held.contains(publish.portKey()) && !liveKeys.contains(publish.portKey())) {
-          additions.add(publish);
-        }
-      }
-    }
-    return new HeldPortDelta(List.copyOf(removals), List.copyOf(additions));
+    wantedLines.forEach(
+        (line, publish) -> {
+          if (!liveLines.contains(line)) {
+            additions.add(publish);
+          }
+        });
+    return new PublishDelta(List.copyOf(removals), List.copyOf(additions));
   }
 
   /** {@code argv} with {@code --publish-rm} per live port line, right after {@code --detach}. */
@@ -1580,7 +1775,7 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     List<String> flags = new ArrayList<>();
     for (String port : removals) {
       flags.add("--publish-rm");
-      flags.add(port);
+      flags.add(publishRmSpelling(port));
     }
     int at = argv.indexOf("--detach");
     int insert = at < 0 ? Math.min(3, argv.size()) : at + 1;
@@ -1632,6 +1827,29 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     return tasks.exitCode() == 0 ? safe(tasks.output()) : "";
   }
 
+  /**
+   * {@code service}'s live port lines, or empty when they cannot be read — a failed inspect, or an
+   * answer with a line that is not a {@link #SPEC_PORTS_FORMAT} line.
+   */
+  private Optional<List<String>> livePortsRead(String service) {
+    ContainerProcess.Result inspected =
+        run(SwarmArgv.serviceInspect(runtime, service, SPEC_PORTS_FORMAT), INSPECT_TIMEOUT);
+    if (inspected.exitCode() != 0 || inspected.timedOut()) {
+      return Optional.empty();
+    }
+    List<String> live = lines(safe(inspected.output()));
+    for (String line : live) {
+      if (!line.isBlank() && !LIVE_PORT_LINE.matcher(line.strip()).matches()) {
+        return Optional.empty();
+      }
+    }
+    return Optional.of(live);
+  }
+
+  /** One {@link #SPEC_PORTS_FORMAT} line: {@code <published>:<target>/<protocol>[ <mode>]}. */
+  static final java.util.regex.Pattern LIVE_PORT_LINE =
+      java.util.regex.Pattern.compile("\\d+:\\d+/[a-z]+( (host|ingress))?");
+
   private List<String> livePorts(String service) {
     ContainerProcess.Result inspected =
         run(SwarmArgv.serviceInspect(runtime, service, SPEC_PORTS_FORMAT), INSPECT_TIMEOUT);
@@ -1641,20 +1859,16 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
   /** {@code <published>/<protocol>} of a {@link #SPEC_PORTS_FORMAT} line. */
   static String portKeyOfLive(String line) {
     String value = line.strip();
+    int space = value.indexOf(' ');
+    if (space > 0) {
+      value = value.substring(0, space);
+    }
     int colon = value.indexOf(':');
     int slash = value.indexOf('/');
     if (colon < 1 || slash < colon) {
       return value;
     }
     return value.substring(0, colon) + value.substring(slash);
-  }
-
-  /** The publishes in {@code wanted} the live service does not have yet. */
-  private List<ServiceExtras.Publish> missingPublishes(
-      String service, List<ServiceExtras.Publish> wanted) {
-    Set<String> live = new HashSet<>();
-    livePorts(service).forEach(port -> live.add(portKeyOfLive(port)));
-    return wanted.stream().filter(publish -> !live.contains(publish.portKey())).toList();
   }
 
   /** {@code argv} with {@code --publish-add} per publish, right after {@code --detach}. */
@@ -3932,7 +4146,7 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     } else if (wantsPrivateEdgeResolvers(spec)) {
       LOG.warnf("%s gets no private-edge resolver: %s", name, resolvers.why());
     }
-    MountDelta mounts = mountDelta(spec, name);
+    MountDelta mounts = mountDelta(spec, name, false);
     return withMountAdditions(
         withMountRemovals(
             withServiceLabels(
@@ -4097,7 +4311,7 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
           "%s moves its resolvers from %s by a rolling update: --dns-rm %s, --dns-add %s",
           name, resolvers.live(), resolvers.removals(), resolvers.additions());
     }
-    MountDelta mounts = mountDelta(spec, name);
+    MountDelta mounts = mountDelta(spec, name, true);
     return withSecretDelta(
         withMountAdditions(
             withMountRemovals(
@@ -4120,7 +4334,7 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
    * WARN, and the next deployment asks again. The extras snapshot is read only when there is a
    * candidate, so a service without the retired mount costs exactly that inspect.
    */
-  private MountDelta mountDelta(ServiceSpec spec, String name) {
+  private MountDelta mountDelta(ServiceSpec spec, String name, boolean undeclaredGo) {
     ContainerProcess.Result inspected =
         run(SwarmArgv.serviceInspect(runtime, name, SPEC_MOUNTS_FORMAT), INSPECT_TIMEOUT);
     if (inspected.exitCode() != 0 || inspected.timedOut()) {
@@ -4139,6 +4353,25 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     for (String target : undeclaredCertificateMounts(spec, tlsVolume.strip(), live)) {
       LOG.infof("%s no longer declares the certificate volume at %s; that mount goes", name, target);
       removals.add(target);
+    }
+    if (undeclaredGo) {
+      // A shared volume this application does not own and nothing states any more goes too, by a
+      // rolling --mount-rm (2026-12-07: the gateway's standby version kept the edge's wireguard
+      // volume, so the tunnel's key stayed in it). Only shared volumes: an undeclared mount of an
+      // application's OWN volume may be its data, supplied by the seed stack, and removing it
+      // would start it empty — see the estate test. Not the deployer's own update.
+      // The extras are read only when a candidate is live, so every other update costs nothing.
+      boolean candidate =
+          !undeclaredSharedMounts(live, Set.of(), spec.applicationName()).isEmpty();
+      for (String target :
+          candidate
+              ? undeclaredSharedMounts(live, desiredMountTargets(spec), spec.applicationName())
+              : List.<String>of()) {
+        if (!removals.contains(target)) {
+          LOG.infof("%s no longer declares the mount at %s; it goes", name, target);
+          removals.add(target);
+        }
+      }
     }
     String volume = DeploymentIdentifiers.requireVolumeSource(tlsVolume.strip());
     String subpath = tlsSubpath();
@@ -4211,6 +4444,42 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
       found.add(target);
     }
     return found;
+  }
+
+  /**
+   * Every target a create of {@code spec} would mount: declared {@code volumes:}, declared binds
+   * and deployment config's mounts, and the certificate target, which {@link #tlsDelta} decides.
+   */
+  private Set<String> desiredMountTargets(ServiceSpec spec) {
+    Set<String> desired = new HashSet<>();
+    spec.volumes().forEach(volume -> desired.add(volume.target()));
+    shapeOf(spec, extrasOf(spec)).mounts().forEach(mount -> desired.add(mount.target()));
+    desired.add(TLS_MOUNT_TARGET);
+    return desired;
+  }
+
+  /**
+   * The targets among {@code liveMounts} ({@link #SPEC_MOUNTS_FORMAT} lines) that hold a shared
+   * volume {@code application} does not own and that no target in {@code desired} holds, for
+   * {@code --mount-rm}. Package-private for the argv test.
+   */
+  static List<String> undeclaredSharedMounts(
+      List<String> liveMounts, Set<String> desired, String application) {
+    Set<String> removals = new LinkedHashSet<>();
+    for (String line : liveMounts) {
+      int bar = line.lastIndexOf('|');
+      if (bar <= 0) {
+        continue;
+      }
+      String source = line.substring(0, bar).strip();
+      String target = line.substring(bar + 1).strip();
+      if (!target.isEmpty()
+          && !desired.contains(target)
+          && DeploymentSpecParser.isSharedVolumeNotOwnedBy(source, application)) {
+        removals.add(target);
+      }
+    }
+    return List.copyOf(removals);
   }
 
   /** Whether the repository's own {@code volumes:} put a mount at {@code target}. */

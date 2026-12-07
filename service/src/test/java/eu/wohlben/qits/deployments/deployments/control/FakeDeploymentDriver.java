@@ -145,6 +145,9 @@ public class FakeDeploymentDriver implements DeploymentDriver {
 
   public void reset() {
     resolverDrift = NO_DRIFT;
+    takeOverUndo = null;
+    undoneTakeOvers.clear();
+    settledTakeOvers.clear();
     digests.clear();
     attachedNetworks.clear();
     queuedConvergences.clear();
@@ -208,6 +211,36 @@ public class FakeDeploymentDriver implements DeploymentDriver {
   @Override
   public Optional<eu.wohlben.qits.deployments.deployments.dto.ResolverDriftDto> resolverDrift() {
     return Optional.ofNullable(resolverDrift);
+  }
+
+  private volatile TakeOverUndo takeOverUndo;
+  private final List<String> undoneTakeOvers = Collections.synchronizedList(new ArrayList<>());
+  private final List<String> settledTakeOvers = Collections.synchronizedList(new ArrayList<>());
+
+  /** What the next {@link #undoTakeOver} answers, once (qits-3259); none by default. */
+  public void scriptTakeOverUndo(TakeOverUndo undo) {
+    this.takeOverUndo = undo;
+  }
+
+  @Override
+  public Optional<TakeOverUndo> undoTakeOver(ServiceSpec spec) {
+    undoneTakeOvers.add(spec.applicationName());
+    TakeOverUndo answer = takeOverUndo;
+    takeOverUndo = null;
+    return Optional.ofNullable(answer);
+  }
+
+  @Override
+  public void tookOverSettled(ServiceSpec spec) {
+    settledTakeOvers.add(spec.applicationName());
+  }
+
+  public List<String> undoneTakeOvers() {
+    return List.copyOf(undoneTakeOvers);
+  }
+
+  public List<String> settledTakeOvers() {
+    return List.copyOf(settledTakeOvers);
   }
 
   @Override

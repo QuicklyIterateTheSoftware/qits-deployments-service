@@ -634,12 +634,30 @@ public class ApplicationScaling {
           asked.equals(serving)
               ? asked + " is the version " + application + " is serving in " + tier + " now"
               : asked + " never served " + application + " in " + tier;
+      // A newer deployment that FAILED may have left its spec on the live service (a recreate,
+      // a take-over: 2026-12-07) while the record still names this version: the redeploy API is
+      // what puts the ACTIVE version's spec back, so the refusal says so.
+      PdDeployment newest = rows.get(0);
+      String repair =
+          asked.equals(serving)
+                  && newest != active
+                  && newest.status == PdDeploymentStatus.FAILED
+              ? "; its newest deployment "
+                  + newest.version
+                  + " FAILED, and if the live service still runs that spec, POST"
+                  + " /deployments/api/applications/"
+                  + applicationId
+                  + "/redeploy deploys "
+                  + serving
+                  + " again"
+              : "";
       throw new ConflictException(
           why
               + ", so there is nothing to roll back to; "
               + (accepted.isEmpty()
                   ? "no other version ever served there"
-                  : "the versions that served there are " + String.join(", ", accepted)));
+                  : "the versions that served there are " + String.join(", ", accepted))
+              + repair);
     }
     DatabaseMoves.Live coordinates = databaseMoves.coordinates(application, target);
     return new RollbackPlan(application, environmentId, tier, serving, active.id, coordinates);

@@ -7023,24 +7023,330 @@ class SwarmDeploymentDriverTest {
 
   // --- held ports: the way back of a take-over (qits-3259) ----------------------------------------
 
+  // --- publish flags against what docker 29 does (2026-12-07 gateway cutover) ---------------------
+
   @Test
-  void aHeldPortNoLongerDeclaredGoesAndADeclaredOneLackingComes() {
+  void aPortIsRemovedInTheLongFormWithItsOwnMode() {
+    // Proved by hand on docker 29.7.2: `--publish-rm 47999:47999/udp` and `--publish-rm 47999/udp`
+    // answer 0 and leave a host-mode port; `mode=host,published=…,target=…,protocol=udp` removes
+    // it. The short form removes an ingress port, so ingress is spelled out too.
+    assertEquals(
+        "mode=host,published=47812,target=47812,protocol=udp",
+        SwarmDeploymentDriver.publishRmSpelling("47812:47812/udp host"));
+    assertEquals(
+        "mode=ingress,published=8081,target=8080,protocol=tcp",
+        SwarmDeploymentDriver.publishRmSpelling("8081:8080/tcp ingress"));
+    assertEquals(
+        "mode=host,published=8443,target=443,protocol=tcp",
+        SwarmDeploymentDriver.publishRmSpelling("8443:443/tcp host\n"));
+    assertEquals(
+        "mode=ingress,published=53,target=53,protocol=udp",
+        SwarmDeploymentDriver.publishRmSpelling("53:53/udp"),
+        "a line with no mode is docker's default, ingress");
+    assertEquals("47812/udp", SwarmDeploymentDriver.portKeyOfLive("47812:47812/udp host"));
+    assertEquals("8081/tcp", SwarmDeploymentDriver.portKeyOfLive("8081:8080/tcp"));
+  }
+
+  @Test
+  void removalsAndAdditionsSpellEveryModeAndProtocolInTheExactArgv() {
+    List<String> base = List.of("docker", "service", "update", "--detach", "--image", "x", "svc");
+    List<String> removed =
+        SwarmDeploymentDriver.withPublishRemovals(
+            base, List.of("47812:47812/udp host", "8081:8080/tcp ingress"));
+    assertEquals(
+        List.of(
+            "docker", "service", "update", "--detach",
+            "--publish-rm", "mode=host,published=47812,target=47812,protocol=udp",
+            "--publish-rm", "mode=ingress,published=8081,target=8080,protocol=tcp",
+            "--image", "x", "svc"),
+        removed);
+    List<String> added =
+        SwarmDeploymentDriver.withPublishAdditions(
+            base,
+            List.of(
+                new ServiceExtras.Publish(null, 47812, 47812, "udp"),
+                new ServiceExtras.Publish(null, 8081, 8080, null)),
+            DeploymentDriver.PublishMode.HOST);
+    assertEquals(
+        List.of(
+            "docker", "service", "update", "--detach",
+            "--publish-add", "published=47812,target=47812,protocol=udp,mode=host",
+            "--publish-add", "published=8081,target=8080,protocol=tcp,mode=host",
+            "--image", "x", "svc"),
+        added);
+    List<String> ingress =
+        SwarmDeploymentDriver.withPublishAdditions(
+            base,
+            List.of(new ServiceExtras.Publish(null, 53, 53, "udp")),
+            DeploymentDriver.PublishMode.INGRESS);
+    assertEquals("published=53,target=53,protocol=udp,mode=ingress", ingress.get(5));
+  }
+
+  @Test
+  void aYieldThatLeavesThePortRefusesAtOnceAndRollsTheYielderBack() {
+    // The 2026-12-07 cutover: the yield answered 0, the port stayed, the edge's start-first task
+    // sat Pending and the gateway was created after a 300 s wait. Now the spec is read back.
+    SwarmDeploymentDriver driver = driver();
+    cli.script("--format {{.ID}} dev-qits-gateway", result(1, "no such service"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    cli.script("--format {{.ID}} dev-qits-edge-private", result(0, "edge123"));
+    cli.script(
+        SwarmDeploymentDriver.SPEC_PORTS_FORMAT + " dev-qits-edge-private",
+        result(0, "47812:47812/udp host\n"),
+        result(0, "47812:47812/udp host\n"));
+    cli.script("service.name=dev-qits-edge-private", result(0, "c1\n"));
+
+    DeploymentDriver.ApplyResult applied = driver.apply(taker());
+
+    assertEquals(DeploymentDriver.ApplyOutcome.REFUSED, applied.outcome());
+    assertTrue(applied.detail().contains("still publishes [47812:47812/udp host]"), applied.detail());
+    assertTrue(applied.detail().contains("dev-qits-edge-private rolled back"), applied.detail());
+    assertEquals(0, cli.count("service create"), "the taker is not created");
+    assertEquals(1, cli.count("service rollback --detach dev-qits-edge-private"));
+    assertEquals(1, cli.count("service.name=dev-qits-edge-private"), "no wait for the old task");
+    assertEquals(java.util.Optional.empty(), driver.undoTakeOver(taker()), "nothing on record");
+  }
+
+  @Test
+  void aYieldTheRuntimeRefusesLeavesTheYielderAlone() {
+    SwarmDeploymentDriver driver = driver();
+    cli.script("--format {{.ID}} dev-qits-gateway", result(1, "no such service"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    cli.script("--format {{.ID}} dev-qits-edge-private", result(0, "edge123"));
+    cli.script(
+        SwarmDeploymentDriver.SPEC_PORTS_FORMAT + " dev-qits-edge-private",
+        result(0, "47812:47812/udp host\n"));
+    cli.script("service.name=dev-qits-edge-private", result(0, "c1\n"));
+    cli.script("--publish-rm", result(1, "update out of sequence"));
+
+    DeploymentDriver.ApplyResult applied = driver.apply(taker());
+
+    assertEquals(DeploymentDriver.ApplyOutcome.REFUSED, applied.outcome());
+    assertTrue(applied.detail().contains("could not give up"), applied.detail());
+    assertEquals(0, cli.count("service create"));
+    assertEquals(0, cli.count("service rollback"), "its spec never changed");
+  }
+
+  @Test
+  void anOldTaskThatOutlivesTheDeadlineRefusesAndRollsTheYielderBack() {
+    SwarmDeploymentDriver driver = driver();
+    cli.script("--format {{.ID}} dev-qits-gateway", result(1, "no such service"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    cli.script("--format {{.ID}} dev-qits-edge-private", result(0, "edge123"));
+    cli.script(
+        SwarmDeploymentDriver.SPEC_PORTS_FORMAT + " dev-qits-edge-private",
+        result(0, "47812:47812/udp host\n"),
+        result(0, ""));
+    cli.script("service.name=dev-qits-edge-private", result(0, "c1\n"));
+    virtualTime(driver);
+
+    DeploymentDriver.ApplyResult applied = driver.apply(taker());
+
+    assertEquals(DeploymentDriver.ApplyOutcome.REFUSED, applied.outcome());
+    assertTrue(applied.detail().contains("old task still runs after 300s"), applied.detail());
+    assertEquals(0, cli.count("service create"));
+    assertEquals(1, cli.count("service rollback --detach dev-qits-edge-private"));
+  }
+
+  @Test
+  void undoingACreatedTakerRemovesItBeforeTheYielderRollsBack() {
+    SwarmDeploymentDriver driver = driver();
+    cli.script("--format {{.ID}} dev-qits-gateway", result(1, "no such service"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    cli.script("--format {{.ID}} dev-qits-edge-private", result(0, "edge123"));
+    cli.script(
+        SwarmDeploymentDriver.SPEC_PORTS_FORMAT + " dev-qits-edge-private",
+        result(0, "47812:47812/udp host\n"),
+        result(0, ""));
+    cli.script("service.name=dev-qits-edge-private", result(0, "c1\n"), result(0, ""));
+    assertEquals(DeploymentDriver.ApplyOutcome.APPLIED, driver.apply(taker()).outcome());
+
+    DeploymentDriver.TakeOverUndo undo = driver.undoTakeOver(taker()).orElseThrow();
+
+    List<String> joined = cli.calls.stream().map(argv -> String.join(" ", argv)).toList();
+    int removed = indexOf(joined, "service rm dev-qits-gateway");
+    int rolled = indexOf(joined, "service rollback --detach dev-qits-edge-private");
+    assertTrue(removed >= 0 && rolled > removed, joined.toString());
+    assertEquals(Set.of("47812/udp"), undo.ports());
+    assertTrue(undo.sentence().contains("dev-qits-gateway removed"), undo.sentence());
+    assertEquals(java.util.Optional.empty(), driver.undoTakeOver(taker()), "undone once");
+  }
+
+  @Test
+  void undoingAnUpdatedTakerRemovesTheTakenPortInTheLongForm() {
+    SwarmDeploymentDriver driver = driver();
+    cli.script("--format {{.ID}} dev-qits-gateway", result(0, "gw123"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    cli.script("--format {{.ID}} dev-qits-edge-private", result(0, "edge123"));
+    cli.script(
+        SwarmDeploymentDriver.SPEC_PORTS_FORMAT + " dev-qits-edge-private",
+        result(0, "47812:47812/udp host\n"),
+        result(0, ""));
+    cli.script(
+        SwarmDeploymentDriver.SPEC_PORTS_FORMAT + " dev-qits-gateway",
+        result(0, ""),
+        result(0, "47812:47812/udp host\n8081:8080/tcp ingress\n"));
+    cli.script("service.name=dev-qits-edge-private", result(0, "c1\n"), result(0, ""));
+    assertEquals(DeploymentDriver.ApplyOutcome.APPLIED, driver.apply(taker()).outcome());
+
+    driver.undoTakeOver(taker()).orElseThrow();
+
+    List<String> released =
+        cli.calls.stream()
+            .filter(argv -> argv.contains("--publish-rm") && argv.getLast().equals("dev-qits-gateway"))
+            .findFirst()
+            .orElse(List.of());
+    assertEquals(
+        List.of(
+            "docker", "service", "update", "--detach",
+            "--publish-rm", "mode=host,published=47812,target=47812,protocol=udp",
+            "dev-qits-gateway"),
+        released,
+        "only the taken port, never 8081");
+    assertEquals(1, cli.count("service rollback --detach dev-qits-edge-private"));
+    assertEquals(0, cli.count("service rm"));
+  }
+
+  @Test
+  void aTakeOverThatWentLiveIsNeverUndone() {
+    SwarmDeploymentDriver driver = driver();
+    cli.script("--format {{.ID}} dev-qits-gateway", result(1, "no such service"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    cli.script("--format {{.ID}} dev-qits-edge-private", result(0, "edge123"));
+    cli.script(
+        SwarmDeploymentDriver.SPEC_PORTS_FORMAT + " dev-qits-edge-private",
+        result(0, "47812:47812/udp host\n"),
+        result(0, ""));
+    cli.script("service.name=dev-qits-edge-private", result(0, "c1\n"), result(0, ""));
+    driver.apply(taker());
+
+    driver.tookOverSettled(taker());
+
+    assertEquals(java.util.Optional.empty(), driver.undoTakeOver(taker()));
+    assertEquals(0, cli.count("service rollback"));
+  }
+  @Test
+  void anUndeclaredPortGoesAndADeclaredOneLackingComes() {
     ServiceExtras.Publish declared = new ServiceExtras.Publish(null, 47812, 47812, "udp");
-    SwarmDeploymentDriver.HeldPortDelta standby =
-        SwarmDeploymentDriver.heldPortDelta(
-            List.of("47812:47812/udp", "8080:8080/tcp"), List.of(), Set.of("47812/udp"), true);
-    assertEquals(List.of("47812:47812/udp"), standby.removals());
+    DeploymentDriver.PublishMode host = DeploymentDriver.PublishMode.HOST;
+    SwarmDeploymentDriver.PublishDelta standby =
+        SwarmDeploymentDriver.publishDelta(
+            List.of("47812:47812/udp host", "8080:8080/tcp ingress"), List.of(), host);
+    assertEquals(List.of("47812:47812/udp host", "8080:8080/tcp ingress"), standby.removals());
     assertEquals(List.of(), standby.additions());
 
-    SwarmDeploymentDriver.HeldPortDelta owner =
-        SwarmDeploymentDriver.heldPortDelta(List.of(), List.of(declared), Set.of("47812/udp"), true);
+    SwarmDeploymentDriver.PublishDelta owner =
+        SwarmDeploymentDriver.publishDelta(List.of(), List.of(declared), host);
     assertEquals(List.of(), owner.removals());
     assertEquals(List.of(declared), owner.additions());
 
-    SwarmDeploymentDriver.HeldPortDelta live =
-        SwarmDeploymentDriver.heldPortDelta(
-            List.of("47812:47812/udp"), List.of(declared), Set.of("47812/udp"), true);
-    assertEquals(new SwarmDeploymentDriver.HeldPortDelta(List.of(), List.of()), live);
+    SwarmDeploymentDriver.PublishDelta live =
+        SwarmDeploymentDriver.publishDelta(List.of("47812:47812/udp host"), List.of(declared), host);
+    assertEquals(new SwarmDeploymentDriver.PublishDelta(List.of(), List.of()), live);
+
+    // A changed mode or target is a removal and an addition.
+    SwarmDeploymentDriver.PublishDelta moved =
+        SwarmDeploymentDriver.publishDelta(
+            List.of("47812:47812/udp ingress", "8081:8080/tcp host"),
+            List.of(declared, new ServiceExtras.Publish(null, 8081, 9090, null)),
+            host);
+    assertEquals(List.of("47812:47812/udp ingress", "8081:8080/tcp host"), moved.removals());
+    assertEquals(2, moved.additions().size());
+  }
+
+  @Test
+  void anUpdateRemovesAnUndeclaredHostPortAndMountWithoutHeldPorts() {
+    // 2026-12-07: the gateway's standby version kept 47812/udp (host) and the edge's wireguard
+    // mount, because no ownership row said it held them, and its task sat Pending on the port.
+    SwarmDeploymentDriver driver = driver();
+    cli.script("--format {{.ID}} dev-qits-gateway", result(0, "svc123"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    cli.script(SwarmDeploymentDriver.SPEC_PORTS_FORMAT, result(0, "47812:47812/udp host\n"));
+    cli.script(
+        SwarmDeploymentDriver.SPEC_MOUNTS_FORMAT,
+        result(0, "qits-edge-private-wireguard|/import/edge-wireguard\n"));
+
+    DeploymentDriver.ApplyResult applied = driver.apply(spec());
+
+    assertEquals(DeploymentDriver.ApplyOutcome.APPLIED, applied.outcome());
+    assertEquals(0, cli.count("service rm"), "a rolling update, never a recreate");
+    List<String> update = cli.matching("service update");
+    assertEquals(
+        List.of("mode=host,published=47812,target=47812,protocol=udp"),
+        after(update, "--publish-rm"),
+        update.toString());
+    assertEquals(List.of("/import/edge-wireguard"), after(update, "--mount-rm"), update.toString());
+  }
+
+  @Test
+  void anUpdateKeepsEveryDeclaredPortAndMount() {
+    SwarmDeploymentDriver driver = driver();
+    cli.script("--format {{.ID}} dev-qits-gateway", result(0, "svc123"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    cli.script(SwarmDeploymentDriver.SPEC_PORTS_FORMAT, result(0, "47812:47812/udp host\n"));
+    cli.script(
+        SwarmDeploymentDriver.SPEC_MOUNTS_FORMAT,
+        result(0, "qits-edge-private-wireguard|/import/edge-wireguard\n"));
+    DeploymentDriver.ServiceSpec declares =
+        spec(
+                List.of(
+                    new DeploymentDriver.VolumeMount(
+                        "qits-edge-private-wireguard", "/import/edge-wireguard", false)))
+            .withShape(
+                new DeclaredShape(
+                    List.of(), List.of("47812:47812/udp"), List.of(), List.of(), List.of(), 1, null));
+
+    driver.apply(declares);
+
+    List<String> update = cli.matching("service update");
+    assertFalse(update.contains("--publish-rm"), update.toString());
+    assertFalse(update.contains("--publish-add"), update.toString());
+    assertFalse(update.contains("--mount-rm"), update.toString());
+  }
+
+  @Test
+  void onlySharedVolumesTheApplicationDoesNotOwnAreRemovedWhenUndeclared() {
+    List<String> live =
+        List.of(
+            "qits-edge-private-wireguard|/import/edge-wireguard",
+            "qits-gateway-data|/data",
+            "/var/run/docker.sock|/var/run/docker.sock",
+            "qits_shared_m2|/m2",
+            "qits-edge-letsencrypt|/import/le");
+    assertEquals(
+        List.of("/import/edge-wireguard", "/import/le"),
+        SwarmDeploymentDriver.undeclaredSharedMounts(live, Set.of("/m2"), "qits-gateway"),
+        "own data, a bind and a declared target stay");
+    assertEquals(
+        List.of(),
+        SwarmDeploymentDriver.undeclaredSharedMounts(live, Set.of("/m2"), "qits-edge-private"),
+        "the owner's own volumes are never touched");
+  }
+
+  @Test
+  void aPortThatCannotBeReadIsLeftAlone() {
+    SwarmDeploymentDriver driver = driver();
+    cli.script("--format {{.ID}} dev-qits-gateway", result(0, "svc123"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    cli.script(SwarmDeploymentDriver.SPEC_PORTS_FORMAT, result(0, "svc123\n"), result(1, "busy"));
+
+    driver.apply(
+        spec()
+            .withShape(
+                new DeclaredShape(
+                    List.of(), List.of("47812:47812/udp"), List.of(), List.of(), List.of(), 1, null)));
+
+    List<String> update = cli.matching("service update");
+    assertFalse(update.contains("--publish-rm") || update.contains("--publish-add"), update.toString());
+
+    cli.calls.clear();
+    driver.apply(
+        spec()
+            .withShape(
+                new DeclaredShape(
+                    List.of(), List.of("47812:47812/udp"), List.of(), List.of(), List.of(), 1, null)));
+    List<String> failed = cli.matching("service update");
+    assertFalse(failed.contains("--publish-rm") || failed.contains("--publish-add"), failed.toString());
   }
 
   @Test
@@ -7048,25 +7354,30 @@ class SwarmDeploymentDriverTest {
     SwarmDeploymentDriver driver = driver();
     cli.script("--format {{.ID}} dev-qits-gateway", result(0, "svc123"));
     cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
-    cli.script(SwarmDeploymentDriver.SPEC_PORTS_FORMAT, result(0, "47812:47812/udp\n"));
+    cli.script(SwarmDeploymentDriver.SPEC_PORTS_FORMAT, result(0, "47812:47812/udp host\n"));
 
     DeploymentDriver.ApplyResult applied =
         driver.apply(spec().withAccess(AccessShape.NONE.withHeldPorts(Set.of("47812/udp"))));
 
     assertEquals(DeploymentDriver.ApplyOutcome.APPLIED, applied.outcome());
     List<String> update = cli.matching("service update");
-    assertEquals(List.of("47812:47812/udp"), after(update, "--publish-rm"), update.toString());
+    // The long form with the port's own mode: docker 29 answers 0 to the short `47812:47812/udp`
+    // and removes nothing from a host-mode port (proved by hand, 2026-12-07).
+    assertEquals(
+        List.of("mode=host,published=47812,target=47812,protocol=udp"),
+        after(update, "--publish-rm"),
+        update.toString());
   }
 
   @Test
-  void anUpdateWithoutHeldPortsNeverReadsOrTouchesPorts() {
+  void anUpdateWithNoPortsLiveOrDeclaredTouchesNoPorts() {
     SwarmDeploymentDriver driver = driver();
     cli.script("--format {{.ID}} dev-qits-gateway", result(0, "svc123"));
     cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
 
     driver.apply(spec());
 
-    assertEquals(0, cli.count(SwarmDeploymentDriver.SPEC_PORTS_FORMAT));
+    assertEquals(1, cli.count(SwarmDeploymentDriver.SPEC_PORTS_FORMAT), "one read per update");
     assertTrue(cli.matching("service update").stream().noneMatch(t -> t.startsWith("--publish")));
   }
 
@@ -7112,14 +7423,19 @@ class SwarmDeploymentDriverTest {
     cli.script("--format {{.ID}} dev-qits-edge-private", result(0, "edge123"));
     cli.script(
         SwarmDeploymentDriver.SPEC_PORTS_FORMAT + " dev-qits-edge-private",
-        result(0, "47812:47812/udp\n"));
+        result(0, "47812:47812/udp host\n"),
+        result(0, ""));
     cli.script("service.name=dev-qits-edge-private", result(0, "c1\n"), result(0, ""));
 
     DeploymentDriver.ApplyResult applied = driver.apply(taker());
 
     assertEquals(DeploymentDriver.ApplyOutcome.APPLIED, applied.outcome());
     List<String> joined = cli.calls.stream().map(argv -> String.join(" ", argv)).toList();
-    int yielded = indexOf(joined, "service update --detach --publish-rm 47812:47812/udp");
+    int yielded =
+        indexOf(
+            joined,
+            "service update --detach --publish-rm mode=host,published=47812,target=47812,protocol=udp"
+                + " --update-order");
     int created = indexOf(joined, "service create");
     assertTrue(yielded >= 0, joined.toString());
     assertTrue(
@@ -7196,7 +7512,8 @@ class SwarmDeploymentDriverTest {
     cli.script("--format {{.ID}} dev-qits-edge-private", result(0, "edge123"));
     cli.script(
         SwarmDeploymentDriver.SPEC_PORTS_FORMAT + " dev-qits-edge-private",
-        result(0, "47812:47812/udp\n8443:8443/tcp\n"));
+        result(0, "47812:47812/udp host\n8443:8443/tcp host\n"),
+        result(0, "8443:8443/tcp host\n"));
     cli.script(
         SwarmDeploymentDriver.SPEC_PORT_MODES_FORMAT + " dev-qits-edge-private",
         result(0, "47812/udp host\n8443/tcp host\n"));

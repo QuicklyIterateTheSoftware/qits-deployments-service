@@ -4327,6 +4327,29 @@ public class DeployService implements ReleaseAnnouncements {
     DeploymentDriver.Convergence converged =
         driver.awaitConverged(name, convergenceTimeout(plan));
     if (!converged.converged()) {
+      // A take-over that did not go live is undone first, whatever else follows: the taker lets
+      // go of the ports and the yielding application is rolled back to its own spec, so it serves
+      // them again (2026-12-07: the gateway cutover left both services on their new specs).
+      Optional<DeploymentDriver.TakeOverUndo> undone = undoTakeOver(spec);
+      if (undone.isPresent()
+          && rollback == null
+          && !stopOld
+          && converged.outcome() == DeploymentDriver.ConvergenceOutcome.FAILED) {
+        finish(
+            deploymentId,
+            target,
+            PdDeploymentStatus.FAILED,
+            restoreTaker(
+                plan, spec, undone.get(), resolvedRegistryHost, name, safe(converged.detail())));
+        return;
+      }
+      if (undone.isPresent()) {
+        converged =
+            new DeploymentDriver.Convergence(
+                converged.outcome(),
+                "[" + undone.get().sentence() + "]\n" + safe(converged.detail()),
+                converged.retired());
+      }
       // Nothing runs that did not run before: the orchestrator reverted the spec itself, and the
       // predecessor is serving again by the time this returns.
       //
@@ -4374,6 +4397,7 @@ public class DeployService implements ReleaseAnnouncements {
 
     // Live on the moved database: nothing is rolled back from here on (qits-2249).
     pendingRollbacks.remove(deploymentId);
+    driver.tookOverSettled(spec);
 
     // Cutover: the new deployment is the application's ACTIVE one, whatever was ACTIVE before is
     // decommissioned — rows first, then whatever is left to reap (the rows' own names and the
@@ -5822,6 +5846,90 @@ public class DeployService implements ReleaseAnnouncements {
     }
     return new Restored(
         previous, true, converged.converged(), converged.converged() ? null : converged.detail());
+  }
+
+  /** {@link DeploymentDriver#undoTakeOver}, which never throws — and if it does, nothing. */
+  private Optional<DeploymentDriver.TakeOverUndo> undoTakeOver(DeploymentDriver.ServiceSpec spec) {
+    try {
+      return driver.undoTakeOver(spec);
+    } catch (RuntimeException e) {
+      LOG.errorf(e, "Undoing the take-over of %s threw", spec.applicationName());
+      return Optional.of(
+          new DeploymentDriver.TakeOverUndo("the take-over could NOT be undone: " + e, Set.of()));
+    }
+  }
+
+  /**
+   * A taker whose deployment failed after it took ports over (qits-3259), once the take-over is
+   * undone: its last {@code ACTIVE} deployment is put back, without the ports it gave back and
+   * without taking them again, so the record's {@code ACTIVE} row is what serves. With no {@code
+   * ACTIVE} deployment it stays as the undo left it — removed when this deployment created it.
+   * Returns the sentence the row is failed with.
+   */
+  private String restoreTaker(
+      Plan plan,
+      DeploymentDriver.ServiceSpec failed,
+      DeploymentDriver.TakeOverUndo undone,
+      String registryHost,
+      String service,
+      String cause) {
+    Set<String> given = undone.ports();
+    DeclaredShape shape = failed.shape();
+    if (shape != null && !shape.publishes().isEmpty()) {
+      List<String> kept = new ArrayList<>();
+      for (String publish : shape.publishes()) {
+        if (!given.contains(PublishOwners.portKey(publish))) {
+          kept.add(publish);
+        }
+      }
+      shape =
+          new DeclaredShape(
+              shape.binds(),
+              List.copyOf(kept),
+              shape.aliases(),
+              shape.capAdd(),
+              shape.sysctls(),
+              shape.replicas(),
+              shape.memory());
+    }
+    Set<String> yielded = new HashSet<>(failed.access().yieldedPorts());
+    yielded.addAll(given);
+    DeploymentDriver.ServiceSpec without =
+        failed
+            .withShape(shape)
+            .withAccess(failed.access().withTakesOverPublishesFrom(null).withYieldedPorts(yielded));
+    Restored restored =
+        restoreLastActive(plan, without, registryHost, service, java.util.OptionalInt.empty());
+    String head = "[take-over undone: " + undone.sentence();
+    if (restored.previous() == null) {
+      LOG.errorf(
+          "%s %s failed after its take-over and has no ACTIVE version to restore",
+          plan.applicationName(), plan.version());
+      return head + "; no ACTIVE version of " + plan.applicationName() + " to restore]\n" + cause;
+    }
+    if (!restored.applied()) {
+      LOG.errorf(
+          "%s %s failed after its take-over, and restoring %s was refused: %s",
+          plan.applicationName(), plan.version(), restored.row(), safe(restored.detail()));
+      return head
+          + "; restoring its last ACTIVE deployment "
+          + restored.row()
+          + " was refused: "
+          + safe(restored.detail())
+          + "]\n"
+          + cause;
+    }
+    LOG.errorf(
+        "%s %s failed after its take-over; %s restored",
+        plan.applicationName(), plan.version(), restored.row());
+    edgeRoutes.afterDeploy(plan.applicationName());
+    return head
+        + "; its last ACTIVE deployment "
+        + restored.row()
+        + " was restored"
+        + (restored.converged() ? "" : ", though it has not converged yet: " + safe(restored.detail()))
+        + "]\n"
+        + cause;
   }
 
   /**

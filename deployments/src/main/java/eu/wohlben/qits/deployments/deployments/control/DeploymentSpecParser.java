@@ -677,6 +677,19 @@ public final class DeploymentSpecParser {
       Map.of("qits-edge-letsencrypt", "qits-edge", "qits-edge-private-wireguard", "qits-edge");
 
   /**
+   * Whether {@code source} is one of the platform's shared volumes and {@code application} does not
+   * own it — so a mount of it is never that application's own data, and one nothing declares any
+   * more can go by an update without the application losing anything (2026-12-07).
+   */
+  public static boolean isSharedVolumeNotOwnedBy(String source, String application) {
+    if (source == null || !SHARED_VOLUMES.contains(source.strip())) {
+      return false;
+    }
+    String owner = OWNED_SHARED_VOLUMES.get(source.strip());
+    return owner == null || application == null || !application.startsWith(owner);
+  }
+
+  /**
    * Owned shared volumes that only NAMED applications may read (qits-3259). {@code
    * qits-edge-private-wireguard} holds the tunnel's private key: qits-gateway may mount it
    * read-only, a variant of its owner as {@link #OWNED_SHARED_VOLUMES} says, and every other

@@ -148,17 +148,35 @@ then nothing changes.
   ACTIVE deployment records them in `pd_publish_owner`, and another application's publish of such a
   port is left out of its deployments with a WARN.
 
+  **A take-over that fails changes nothing** (2026-12-07). After the yield the deployer reads the
+  yielding service's ports back. If it still publishes a port, or its old task outlives the 5
+  minutes, the deployment is refused at once: the taker is not touched and the yielding service is
+  put back on its own spec by `docker service rollback` (its ports, update order and stop grace
+  with it; a stuck start-first task is ended, the running task stays). If the taker then fails its
+  health gate, the take-over is undone the same way — a taker this deployment created is removed
+  first, an updated one loses the taken ports — and the taker's last ACTIVE deployment is put back
+  without them. So the ACTIVE row is what runs. Where a failed deployment still left its spec on a
+  service, the rollback API's "serving now" refusal names the redeploy API, which puts the ACTIVE
+  version's spec back.
+
   **The way back** (qits-3259). Every ACTIVE deployment of the taker makes its rows exactly the
   ports it takes over now. A port it no longer takes over — the key is gone, or the port is — is
   given back: the row names the original owner, and the deployer queues a redeploy of that owner at
-  its live version. A given-back or taken port is a *held* port, and only for a held port does an
-  update touch publishes: the taker's update `--publish-rm`s a held port it no longer declares, and
-  the owner's update `--publish-add`s a held port it declares and lacks. The owner's ACTIVE
-  deployment then deletes the row. So the gateway's standby deploy frees 47812 and the edge gets it
-  back with no step by hand. An owner not deployed in that tier gets the port at its next
-  deployment. A decommission of the taker gives its ports back too, but queues no redeploy: the
-  owner gets them at its next deployment. A failed or rolled back taker deployment gives nothing
-  back.
+  its live version. The owner's ACTIVE deployment then deletes the row. So the gateway's standby
+  deploy frees 47812 and the edge gets it back with no step by hand. An owner not deployed in that
+  tier gets the port at its next deployment. A decommission of the taker gives its ports back too,
+  but queues no redeploy: the owner gets them at its next deployment.
+
+- **Published ports follow the spec on every update** (2026-12-07). An update reads the live ports
+  and makes them exactly what a create would publish: a live port nothing declares goes, a declared
+  one the service lacks comes, a changed target or mode is both. Removals are spelled in docker's
+  long form with the port's own mode (`mode=host,published=47812,target=47812,protocol=udp`):
+  docker 29 answers 0 to the short `47812:47812/udp` and removes nothing from a host-mode port.
+  Ports that cannot be read are left as they are.
+- **An undeclared mount of a shared volume goes** (2026-12-07): an update `--mount-rm`s a live
+  mount of a shared volume (`qits-edge-private-wireguard`, `qits-edge-letsencrypt`, the `qits_shared_*`
+  caches) that the application does not own and nothing states any more. Any other undeclared mount
+  stays: it may be the application's own data.
 
 **A stop-first update deploys by digest** (qits-3259). After the warm-up pull, the image's local
 registry digest is read and the service is deployed as `<repo>:<tag>@sha256:…`, so swarm starts the
