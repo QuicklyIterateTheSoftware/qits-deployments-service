@@ -6273,6 +6273,15 @@ class SwarmDeploymentDriverTest {
     /** What a successful {@code docker cp} writes to its destination, the argv's last element. */
     String cpWrites;
 
+    /** Every stdin text a call was handed, in order. */
+    final List<String> inputs = Collections.synchronizedList(new ArrayList<>());
+
+    @Override
+    public ContainerProcess.Result runWithInput(List<String> argv, String input, Duration timeout) {
+      inputs.add(input);
+      return run(argv, timeout);
+    }
+
     void script(String argvContains, ContainerProcess.Result... answers) {
       scripted.put(argvContains, new ArrayDeque<>(List.of(answers)));
     }
@@ -6816,10 +6825,17 @@ class SwarmDeploymentDriverTest {
         after(argv, "--env")
             .containsAll(
                 List.of(
-                    "QITS_RESOURCE_CERTIFICATE_PEM=CHAIN",
-                    "QITS_RESOURCE_CERTIFICATE_KEY=KEY",
                     "QITS_RESOURCE_CERTIFICATE_SERIAL=4a1f",
+                    "QITS_TLS_CERT_FILE=/run/secrets/qits-tls.crt",
+                    "QITS_TLS_KEY_FILE=/run/secrets/qits-tls.key",
                     "QITS_SERVED_HOSTS=gateway.qits.wohlben.eu")),
+        argv.toString());
+    assertNoKeyMaterialInTheEnv(argv);
+    assertEquals(
+        List.of(
+            "source=qits-tls-4a1f-crt,target=qits-tls.crt,uid=0,gid=0,mode=0440",
+            "source=qits-tls-4a1f-key,target=qits-tls.key,uid=0,gid=0,mode=0440"),
+        afterEach(argv, "--secret"),
         argv.toString());
     assertTrue(
         after(argv, "--label")
@@ -6829,6 +6845,168 @@ class SwarmDeploymentDriverTest {
                     "qits.platform.deployments.certificate-serial=4a1f",
                     "qits.platform.deployments.served-hosts=gateway.qits.wohlben.eu")),
         argv.toString());
+  }
+
+  /** No env entry of the argv holds key material, by name or by content. */
+  private static void assertNoKeyMaterialInTheEnv(List<String> argv) {
+    for (String flag : List.of("--env", "--env-add")) {
+      for (String entry : afterEach(argv, flag)) {
+        assertFalse(entry.contains("PRIVATE KEY"), entry);
+        assertFalse(entry.contains("CERTIFICATE_KEY"), entry);
+        assertFalse(entry.contains("CERTIFICATE_PEM"), entry);
+        assertFalse(entry.contains(PRIVATE_KEY_PEM), entry);
+        assertFalse(entry.contains("=KEY"), entry);
+      }
+    }
+    assertTrue(argv.stream().noneMatch(token -> token.contains(PRIVATE_KEY_PEM)), argv.toString());
+  }
+
+  /** Every value that follows {@code flag} in {@code argv}. */
+  private static List<String> afterEach(List<String> argv, String flag) {
+    List<String> values = new ArrayList<>();
+    for (int i = 0; i + 1 < argv.size(); i++) {
+      if (flag.equals(argv.get(i))) {
+        values.add(argv.get(i + 1));
+      }
+    }
+    return values;
+  }
+
+  private static final String PRIVATE_KEY_PEM =
+      "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----\n";
+
+  private DeploymentDriver.ServiceSpec tlsWithCertificate(String serial) {
+    return spec(
+            DeploymentDriver.UpdateOrder.START_FIRST,
+            List.of(
+                DeploymentDriver.ResourceBinding.certificate(
+                    "-----BEGIN CERTIFICATE-----\nchain\n-----END CERTIFICATE-----\n",
+                    PRIVATE_KEY_PEM,
+                    serial)))
+        .withAccess(new AccessShape(AccessShape.Ingress.EDGE, true, false, false, null));
+  }
+
+  @Test
+  void aTlsServiceSpecHoldsNoKeyMaterialInItsEnv() {
+    // The coordinator's review: an env entry is part of the swarm service spec, which every swarm
+    // read API and `docker service inspect` show.
+    SwarmDeploymentDriver driver = driver();
+    DeploymentDriver.ServiceSpec spec = tlsWithCertificate("4a1f");
+
+    List<String> argv = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+
+    assertNoKeyMaterialInTheEnv(argv);
+    assertEquals(2, afterEach(argv, "--secret").size(), argv.toString());
+  }
+
+  @Test
+  void applyCreatesTheSecretsFromStdinAndPrunesOlderSerials() {
+    SwarmDeploymentDriver driver = driver();
+    cli.script("--format {{.ID}} dev-qits-gateway", result(1, "no such service"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    cli.script("secret inspect --format {{.ID}} qits-tls-4a1f", result(1, "no such secret"));
+    cli.script("secret create", result(0, "secretid\n"));
+    cli.script(
+        "secret ls --filter",
+        result(0, "qits-tls-4a1f-crt\nqits-tls-4a1f-key\nqits-tls-3b-crt\nqits-tls-3b-key\nother\n"));
+    cli.script("secret rm qits-tls-3b-key", result(1, "in use"));
+
+    DeploymentDriver.ApplyResult applied = driver.apply(tlsWithCertificate("4A:1F"));
+
+    assertEquals(DeploymentDriver.ApplyOutcome.APPLIED, applied.outcome());
+    List<String> create = cli.matching("secret create");
+    assertEquals(
+        List.of(
+            "docker", "secret", "create", "--label",
+            "qits.platform.deployments.certificate-serial=4A:1F", "qits-tls-4a1f-crt", "-"),
+        create);
+    assertTrue(cli.inputs.contains(PRIVATE_KEY_PEM), "the key travels on stdin");
+    for (List<String> call : cli.calls) {
+      assertFalse(String.join(" ", call).contains("PRIVATE KEY"), call.toString());
+    }
+    List<String> serviceCreate = cli.matching("service create");
+    assertFalse(serviceCreate.isEmpty(), cli.calls.toString());
+    assertNoKeyMaterialInTheEnv(serviceCreate);
+    assertEquals(2, afterEach(serviceCreate, "--secret").size(), serviceCreate.toString());
+    assertEquals(1, cli.count("secret rm qits-tls-3b-crt"));
+    assertEquals(0, cli.count("secret rm qits-tls-4a1f"), "the current serial stays");
+    assertEquals(0, cli.count("secret rm other"), "a secret of another kind is never touched");
+  }
+
+  @Test
+  void aSecretThatCannotBeMadeFallsBackToTheVolumeMount() {
+    SwarmDeploymentDriver driver = driver();
+    cli.script("--format {{.ID}} dev-qits-gateway", result(1, "no such service"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    cli.script("secret inspect", result(1, "no such secret"));
+    cli.script("secret create", result(1, "permission denied"));
+
+    driver.apply(tlsWithCertificate("4a1f"));
+
+    List<String> create = cli.matching("service create");
+    assertFalse(create.isEmpty(), cli.calls.toString());
+    assertTrue(afterEach(create, "--secret").isEmpty(), create.toString());
+    assertTrue(
+        after(create, "--env").contains("QITS_TLS_KEY_FILE=/run/qits/tls/lets-encrypt.key"),
+        create.toString());
+    assertNoKeyMaterialInTheEnv(create);
+  }
+
+  @Test
+  void anUpdateSwapsTheSecretsOfAnOlderSerial() {
+    SwarmDeploymentDriver driver = driver();
+    cli.script("--format {{.ID}} dev-qits-gateway", result(0, "svc123"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    cli.script("secret inspect --format {{.ID}} qits-tls-", result(0, "id\n"));
+    cli.script(
+        SwarmDeploymentDriver.SPEC_SECRETS_FORMAT,
+        result(0, "qits-tls-3b-crt|qits-tls.crt\nqits-tls-3b-key|qits-tls.key\napp-own|own\n"));
+    cli.script(
+        "ContainerSpec.Env",
+        result(0, "QITS_RESOURCE_CERTIFICATE_KEY=old\nQITS_RESOURCE_CERTIFICATE_PEM=old\n"));
+
+    driver.apply(tlsWithCertificate("4a1f"));
+
+    List<String> update = cli.matching("service update");
+    assertFalse(update.isEmpty(), cli.calls.toString());
+    assertEquals(
+        List.of("qits-tls-3b-crt", "qits-tls-3b-key"), afterEach(update, "--secret-rm"), update.toString());
+    assertEquals(
+        List.of(
+            "source=qits-tls-4a1f-crt,target=qits-tls.crt,uid=0,gid=0,mode=0440",
+            "source=qits-tls-4a1f-key,target=qits-tls.key,uid=0,gid=0,mode=0440"),
+        afterEach(update, "--secret-add"),
+        update.toString());
+    assertTrue(
+        after(update, "--env-rm")
+            .containsAll(List.of("QITS_RESOURCE_CERTIFICATE_KEY", "QITS_RESOURCE_CERTIFICATE_PEM")),
+        update.toString());
+    assertNoKeyMaterialInTheEnv(update);
+  }
+
+  @Test
+  void droppingTlsRemovesTheCertificateSecrets() {
+    assertEquals(
+        new SwarmDeploymentDriver.SecretDelta(List.of("qits-tls-3b-crt", "qits-tls-3b-key"), List.of()),
+        SwarmDeploymentDriver.secretDelta(
+            List.of("qits-tls-3b-crt|qits-tls.crt", "qits-tls-3b-key|qits-tls.key", "app-own|own"),
+            List.of()));
+  }
+
+  @Test
+  void aBindingNeverPrintsItsSecretValues() {
+    String printed = tlsWithCertificate("4a1f").resources().toString();
+    assertFalse(printed.contains("PRIVATE KEY"), printed);
+    assertTrue(printed.contains("4a1f"), printed);
+    assertFalse(
+        DeploymentDriver.ResourceBinding.postgres("db", "jdbc:x", "u", "hunter2").toString().contains("hunter2"));
+  }
+
+  @Test
+  void aBadSecretOptionIsRefused() {
+    SwarmDeploymentDriver driver = driver();
+    driver.tlsSecretOptions = "uid=0,target=/etc/passwd";
+    assertThrows(IllegalArgumentException.class, driver::secretOptions);
   }
 
   @Test

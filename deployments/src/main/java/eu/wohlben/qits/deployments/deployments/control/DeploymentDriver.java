@@ -1294,6 +1294,39 @@ public interface DeploymentDriver {
           declared);
     }
 
+    /** This spec with other resource bindings — a certificate that could not be handed out dropped. */
+    public ServiceSpec withResources(List<ResourceBinding> replaced) {
+      return new ServiceSpec(
+          environmentId,
+          environmentName,
+          applicationId,
+          applicationName,
+          deploymentId,
+          commitSha,
+          version,
+          deploymentName,
+          wireAlias,
+          networks,
+          imageRef,
+          healthPath,
+          healthCmd,
+          availableOnEnv,
+          updateOrder,
+          publishMode,
+          List.copyOf(replaced),
+          volumes,
+          stopGracePeriod,
+          shape,
+          renamedFrom,
+          takesOverPredecessor,
+          exposure,
+          variant,
+          imageDefaults,
+          routing,
+          inherited,
+          access);
+    }
+
     /** This spec with another shape — publishes another application owns dropped (qits-3259). */
     public ServiceSpec withShape(DeclaredShape replaced) {
       return new ServiceSpec(
@@ -1813,7 +1846,18 @@ public interface DeploymentDriver {
   record ResourceBinding(String name, List<Value> values) {
 
     /** One {@code QITS_RESOURCE_<NAME>_<suffix>} entry — {@code suffix} is upper-cased already. */
-    public record Value(String suffix, String value) {}
+    public record Value(String suffix, String value) {
+
+      /** Never the value of a password, a secret or a key: a spec printed in a log stays clean. */
+      @Override
+      public String toString() {
+        boolean secret =
+            suffix != null
+                && (suffix.endsWith("PASSWORD") || suffix.endsWith("SECRET") || suffix.endsWith("KEY")
+                    || suffix.equals("PEM"));
+        return "Value[suffix=" + suffix + ", value=" + (secret ? "***" : value) + "]";
+      }
+    }
 
     /** The postgres shape: {@code URL}, {@code USERNAME}, {@code PASSWORD}, in that order. */
     public static ResourceBinding postgres(String name, String url, String username, String password) {
@@ -1824,7 +1868,9 @@ public interface DeploymentDriver {
 
     /**
      * The public certificate (qits-3258): {@code PEM} (leaf and intermediates), {@code KEY}
-     * (PKCS#8) and {@code SERIAL}, in that order, under {@link #CERTIFICATE_RESOURCE}.
+     * (PKCS#8) and {@code SERIAL}, in that order, under {@link #CERTIFICATE_RESOURCE}. Only {@code
+     * SERIAL} becomes an environment variable: the chain and the key reach the service as swarm
+     * secrets, files under {@code /run/secrets}, never in the service spec's env.
      */
     public static ResourceBinding certificate(String chainPem, String keyPem, String serial) {
       return new ResourceBinding(

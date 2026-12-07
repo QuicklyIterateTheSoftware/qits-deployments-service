@@ -844,6 +844,12 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
   @FunctionalInterface
   interface Cli {
     ContainerProcess.Result run(List<String> argv, Duration timeout);
+
+    /** The same call with {@code input} on stdin — how a secret's content travels, never argv. */
+    default ContainerProcess.Result runWithInput(
+        List<String> argv, String input, Duration timeout) {
+      return run(argv, timeout);
+    }
   }
 
   private volatile Cli cli;
@@ -868,6 +874,303 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
             outputMaxChars);
   }
 
+  /** {@link #run} with {@code input} fed to stdin; the input is never logged. */
+  private ContainerProcess.Result runWithInput(List<String> argv, String input, Duration timeout) {
+    Cli scripted = cli;
+    if (scripted != null) {
+      return scripted.runWithInput(argv, input, timeout);
+    }
+    ContainerProcess.Separated separated =
+        ContainerProcess.runSeparate(
+            argv,
+            DockerCredentialFile.dockerEnvironment(dockerConfigDir),
+            input,
+            timeout,
+            outputMaxChars);
+    return new ContainerProcess.Result(
+        separated.exitCode(),
+        safe(separated.stdout()) + safe(separated.stderrTail()),
+        separated.timedOut(),
+        separated.stdoutTruncated());
+  }
+
+  // --- the public certificate as swarm secrets (qits-3258) ---------------------------------------
+
+  /**
+   * The certificate as variables, which an earlier build of this branch wrote: removed from every
+   * service an update touches, though {@code QITS_RESOURCE_*} is otherwise kept when unstated.
+   */
+  static final Set<String> RETIRED_CERTIFICATE_VARIABLES =
+      Set.of(RESOURCE_PREFIX + "CERTIFICATE_PEM", RESOURCE_PREFIX + "CERTIFICATE_KEY");
+
+  /** The secret file names, under {@code /run/secrets} in the task. */
+  static final String SECRET_CERT_FILE = "qits-tls.crt";
+
+  static final String SECRET_KEY_FILE = "qits-tls.key";
+
+  static final String SECRETS_DIRECTORY = "/run/secrets";
+
+  /** Prefix of every certificate secret this component creates; one pair per serial. */
+  static final String CERTIFICATE_SECRET_PREFIX = "qits-tls-";
+
+  /** The live secrets of a service, {@code <secret name>|<file name>} per line. */
+  static final String SPEC_SECRETS_FORMAT =
+      "{{range .Spec.TaskTemplate.ContainerSpec.Secrets}}{{.SecretName}}|{{.File.Name}}{{println}}"
+          + "{{end}}";
+
+  /**
+   * The owner and mode of the two secret files in the task, docker's {@code --secret} options —
+   * {@code uid=0,gid=0,mode=0440} shipped: readable by root and by the root group, which the
+   * platform's {@code USER 1001} images run in, as the edge volume's key file is today.
+   */
+  @ConfigProperty(name = "qits.deployments.tls.secret-options", defaultValue = "uid=0,gid=0,mode=0440")
+  String tlsSecretOptions = "uid=0,gid=0,mode=0440";
+
+  private static final java.util.regex.Pattern SECRET_OPTIONS =
+      java.util.regex.Pattern.compile("(uid=[0-9]+|gid=[0-9]+|mode=0[0-7]{3})(,(uid=[0-9]+|gid=[0-9]+|mode=0[0-7]{3}))*");
+
+  /** {@link #tlsSecretOptions}, checked. Throws on a value docker could read as something else. */
+  String secretOptions() {
+    String value = tlsSecretOptions == null ? "" : tlsSecretOptions.strip();
+    if (!SECRET_OPTIONS.matcher(value).matches()) {
+      throw new IllegalArgumentException(
+          "qits.deployments.tls.secret-options must be uid=, gid= and mode= options, not " + value);
+    }
+    return value;
+  }
+
+  /** The secret of one serial: {@code part} is {@code crt} or {@code key}. Null without a serial. */
+  static String certificateSecretName(String serial, String part) {
+    if (serial == null) {
+      return null;
+    }
+    String canonical =
+        serial.toLowerCase(Locale.ROOT).replaceAll("[^0-9a-f]", "").replaceFirst("^0+(?=.)", "");
+    if (canonical.isEmpty()) {
+      return null;
+    }
+    if (canonical.length() > 40) {
+      canonical = canonical.substring(0, 40);
+    }
+    return CERTIFICATE_SECRET_PREFIX + canonical + "-" + part;
+  }
+
+  /** The certificate binding of {@code spec}, or null. */
+  static ResourceBinding certificateBinding(ServiceSpec spec) {
+    for (ResourceBinding binding : spec.resources()) {
+      if (CERTIFICATE_RESOURCE.equals(binding.name())) {
+        return binding;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Makes sure the two secrets of the handed-out certificate exist — created from stdin, labelled
+   * with the serial — and answers {@code spec}. When they cannot be made, the certificate binding is
+   * dropped with a WARN: the service then reads the narrow volume mount, as without qits-certificates.
+   */
+  ServiceSpec withCertificateSecrets(ServiceSpec spec) {
+    ResourceBinding binding = certificateBinding(spec);
+    if (binding == null) {
+      return spec;
+    }
+    String serial = certificateSerial(spec);
+    String chain = binding.value("PEM");
+    String key = binding.value("KEY");
+    if (!spec.access().tlsWildcard()
+        || serial == null
+        || chain == null
+        || chain.isBlank()
+        || key == null
+        || key.isBlank()
+        || certificateSecretName(serial, "crt") == null) {
+      return withoutCertificate(spec);
+    }
+    String failure = ensureSecret(certificateSecretName(serial, "crt"), serial, chain);
+    if (failure == null) {
+      failure = ensureSecret(certificateSecretName(serial, "key"), serial, key);
+    }
+    if (failure != null) {
+      LOG.warnf(
+          "%s gets the certificate from the volume mount, not as secrets: %s",
+          spec.wireAlias(), failure);
+      return withoutCertificate(spec);
+    }
+    return spec;
+  }
+
+  private static ServiceSpec withoutCertificate(ServiceSpec spec) {
+    return spec.withResources(
+        spec.resources().stream().filter(b -> !CERTIFICATE_RESOURCE.equals(b.name())).toList());
+  }
+
+  /** Null when the secret exists or was created; otherwise why not. Never logs the content. */
+  private String ensureSecret(String name, String serial, String content) {
+    ContainerProcess.Result inspected =
+        run(SwarmArgv.secretInspect(runtime, List.of(name), "{{.ID}}"), INSPECT_TIMEOUT);
+    if (inspected.exitCode() == 0 && !inspected.timedOut()) {
+      return null;
+    }
+    ContainerProcess.Result created =
+        runWithInput(
+            List.of(
+                runtime,
+                "secret",
+                "create",
+                "--label",
+                CERTIFICATE_SERIAL_LABEL + "=" + serial,
+                name,
+                "-"),
+            content,
+            INSPECT_TIMEOUT);
+    if (created.exitCode() != 0 || created.timedOut()) {
+      return "docker secret create " + name + " answered " + safe(created.output()).strip();
+    }
+    LOG.infof("Created the certificate secret %s", name);
+    return null;
+  }
+
+  /** The {@code --secret}/{@code --secret-add} spellings of the two secrets of {@code spec}. */
+  List<String> certificateSecretSpellings(ServiceSpec spec) {
+    String serial = certificateSerial(spec);
+    if (!spec.access().tlsWildcard() || certificateBinding(spec) == null || serial == null) {
+      return List.of();
+    }
+    String options = secretOptions();
+    return List.of(
+        "source=" + certificateSecretName(serial, "crt") + ",target=" + SECRET_CERT_FILE + "," + options,
+        "source=" + certificateSecretName(serial, "key") + ",target=" + SECRET_KEY_FILE + "," + options);
+  }
+
+  /** {@code argv} with {@code flag value} per value, right after {@code --detach}. */
+  static List<String> withFlagsAfterDetach(List<String> argv, String flag, List<String> values) {
+    if (values.isEmpty()) {
+      return argv;
+    }
+    List<String> flags = new ArrayList<>();
+    for (String value : values) {
+      flags.add(flag);
+      flags.add(value);
+    }
+    int at = argv.indexOf("--detach");
+    int insert = at < 0 ? Math.min(3, argv.size()) : at + 1;
+    List<String> spliced = new ArrayList<>(argv.subList(0, insert));
+    spliced.addAll(flags);
+    spliced.addAll(argv.subList(insert, argv.size()));
+    return List.copyOf(spliced);
+  }
+
+  /** What one update does to a live service's certificate secrets. */
+  record SecretDelta(List<String> removals, List<String> additions) {}
+
+  /**
+   * The live certificate secrets that are not wanted go ({@code --secret-rm}, by secret name);
+   * the wanted ones not live come ({@code --secret-add}). Only secrets this component made, by
+   * prefix or by file name, are ever removed. Package-private for the argv test.
+   */
+  static SecretDelta secretDelta(List<String> liveLines, List<String> wantedSpellings) {
+    Set<String> wantedNames = new java.util.LinkedHashSet<>();
+    for (String spelling : wantedSpellings) {
+      String source = spelling.substring("source=".length(), spelling.indexOf(','));
+      wantedNames.add(source);
+    }
+    Set<String> liveNames = new java.util.LinkedHashSet<>();
+    List<String> removals = new ArrayList<>();
+    for (String line : liveLines) {
+      int bar = line.indexOf('|');
+      String secret = (bar < 0 ? line : line.substring(0, bar)).strip();
+      String file = bar < 0 ? "" : line.substring(bar + 1).strip();
+      if (secret.isEmpty()) {
+        continue;
+      }
+      liveNames.add(secret);
+      boolean ours =
+          secret.startsWith(CERTIFICATE_SECRET_PREFIX)
+              || file.equals(SECRET_CERT_FILE)
+              || file.equals(SECRET_KEY_FILE);
+      if (ours && !wantedNames.contains(secret)) {
+        removals.add(secret);
+      }
+    }
+    List<String> additions = new ArrayList<>();
+    for (String spelling : wantedSpellings) {
+      String source = spelling.substring("source=".length(), spelling.indexOf(','));
+      if (!liveNames.contains(source)) {
+        additions.add(spelling);
+      }
+    }
+    return new SecretDelta(List.copyOf(removals), List.copyOf(additions));
+  }
+
+  /** {@code argv} of an update with the certificate secrets moved to what {@code spec} wants. */
+  private List<String> withSecretDelta(List<String> argv, ServiceSpec spec, String name) {
+    List<String> wanted = certificateSecretSpellings(spec);
+    List<String> live;
+    if (!spec.access().tlsWildcard() && wanted.isEmpty()) {
+      // Asked only of a service that may still hold them: one that had the key before.
+      live = liveSecrets(name).orElse(List.of());
+    } else {
+      Optional<List<String>> read = liveSecrets(name);
+      if (read.isEmpty()) {
+        LOG.warnf("Could not read the secrets of %s; its certificate secrets are added as wanted", name);
+      }
+      live = read.orElse(List.of());
+    }
+    SecretDelta delta = secretDelta(live, wanted);
+    return withFlagsAfterDetach(
+        withFlagsAfterDetach(argv, "--secret-add", delta.additions()),
+        "--secret-rm",
+        delta.removals());
+  }
+
+  private Optional<List<String>> liveSecrets(String name) {
+    ContainerProcess.Result inspected =
+        run(SwarmArgv.serviceInspect(runtime, name, SPEC_SECRETS_FORMAT), INSPECT_TIMEOUT);
+    if (inspected.exitCode() != 0 || inspected.timedOut()) {
+      return Optional.empty();
+    }
+    return Optional.of(lines(inspected.output()));
+  }
+
+  /**
+   * Removes the certificate secrets of every serial but {@code keep}. A secret a service still
+   * uses is refused by docker and stays until a later pass; nothing else is ever removed.
+   */
+  void pruneCertificateSecrets(String keep) {
+    ContainerProcess.Result listed =
+        run(
+            List.of(
+                runtime,
+                "secret",
+                "ls",
+                "--filter",
+                "label=" + CERTIFICATE_SERIAL_LABEL,
+                "--format",
+                "{{.Name}}"),
+            INSPECT_TIMEOUT);
+    if (listed.exitCode() != 0 || listed.timedOut()) {
+      LOG.debugf("Could not list the certificate secrets: %s", listed.output());
+      return;
+    }
+    Set<String> kept =
+        Set.of(
+            String.valueOf(certificateSecretName(keep, "crt")),
+            String.valueOf(certificateSecretName(keep, "key")));
+    for (String secret : lines(listed.output())) {
+      String name = secret.strip();
+      if (!name.startsWith(CERTIFICATE_SECRET_PREFIX) || kept.contains(name)) {
+        continue;
+      }
+      ContainerProcess.Result removed = run(List.of(runtime, "secret", "rm", name), INSPECT_TIMEOUT);
+      if (removed.exitCode() == 0) {
+        LOG.infof("Removed the certificate secret %s of an older serial", name);
+      } else {
+        LOG.debugf("The certificate secret %s stays: %s", name, removed.output());
+      }
+    }
+  }
+
   /** A swarm service's name IS its address, so the wire alias is the name. */
   @Override
   public String nameOf(ServiceSpec spec) {
@@ -875,7 +1178,10 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
   }
 
   @Override
-  public ApplyResult apply(ServiceSpec spec) {
+  public ApplyResult apply(ServiceSpec requested) {
+    // The certificate's chain and key as swarm secrets (qits-3258), made before any argv: the
+    // argv names them, and a spec whose secrets could not be made reads the volume mount instead.
+    ServiceSpec spec = withCertificateSecrets(requested);
     String name = spec.wireAlias();
     List<String> networks = collapse(spec);
     for (String network : networks) {
@@ -1101,6 +1407,9 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
       LOG.warnf(
           "Could not %s service %s: %s", updating ? "update" : "create", name, result.output());
       return new ApplyResult(ApplyOutcome.REFUSED, result.output());
+    }
+    if (!self && certificateBinding(spec) != null) {
+      pruneCertificateSecrets(certificateSerial(spec));
     }
     if (!self) {
       // WHICH image the verdict is about — the failure detail picks this image's tasks out of the
@@ -2526,7 +2835,7 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     }
     extras(service, extras, spec.publishMode(), declaredTargets);
     // The placement and routing labels, on the SERVICE alone (qits-2174) — see `serviceLabels`.
-    return withTlsSubpath(
+    return withFlagsAfterDetach(withTlsSubpath(
         withServiceLabels(
             withUpdateParallelism(SwarmArgv.serviceCreate(runtime, service.build()), spec),
             serviceLabels(spec, networks),
@@ -2536,7 +2845,10 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
         spec.access().tlsWildcard() && !volumesDeclare(spec, TLS_MOUNT_TARGET)
             ? tlsVolume.strip()
             : null,
-        tlsSubpath());
+        tlsSubpath()),
+        // The certificate's chain and key as swarm secrets, files under /run/secrets (qits-3258).
+        "--secret",
+        certificateSecretSpellings(spec));
   }
 
   /**
@@ -3786,16 +4098,19 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
           name, resolvers.live(), resolvers.removals(), resolvers.additions());
     }
     MountDelta mounts = mountDelta(spec, name);
-    return withMountAdditions(
-        withMountRemovals(
-            withServiceLabels(
-                withUpdateParallelism(
-                    SwarmArgv.serviceUpdate(runtime, service, delta.build()), spec),
-                serviceLabels(spec, collapse(spec)),
-                "--label-add",
-                absentLabels(spec)),
-            mounts.removals()),
-        mounts.additions());
+    return withSecretDelta(
+        withMountAdditions(
+            withMountRemovals(
+                withServiceLabels(
+                    withUpdateParallelism(
+                        SwarmArgv.serviceUpdate(runtime, service, delta.build()), spec),
+                    serviceLabels(spec, collapse(spec)),
+                    "--label-add",
+                    absentLabels(spec)),
+                mounts.removals()),
+            mounts.additions()),
+        spec,
+        name);
   }
 
   /**
@@ -4732,9 +5047,15 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
           .ifPresent(password -> variables.add(SERVER_PASSWORD_VARIABLE + "=" + password));
     }
     // Where `tls: wildcard`'s certificate is (qits-3260): two files under the read-only mount.
-    if (spec.access().tlsWildcard()) {
+    if (spec.access().tlsWildcard() && certificateBinding(spec) != null) {
+      // Handed out as swarm secrets (qits-3258): the files, never the key, in the env.
+      variables.add(TLS_CERT_VARIABLE + "=" + SECRETS_DIRECTORY + "/" + SECRET_CERT_FILE);
+      variables.add(TLS_KEY_VARIABLE + "=" + SECRETS_DIRECTORY + "/" + SECRET_KEY_FILE);
+    } else if (spec.access().tlsWildcard()) {
       variables.add(TLS_CERT_VARIABLE + "=" + TLS_MOUNT_TARGET + "/" + tlsCertFile.strip());
       variables.add(TLS_KEY_VARIABLE + "=" + TLS_MOUNT_TARGET + "/" + tlsKeyFile.strip());
+    }
+    if (spec.access().tlsWildcard()) {
       // The names it serves (qits-3258), for the certificate library's rule.
       if (!spec.access().servedHosts().isEmpty()) {
         variables.add(SERVED_HOSTS_VARIABLE + "=" + String.join(",", spec.access().servedHosts()));
@@ -4746,6 +5067,10 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
               .toUpperCase(Locale.ROOT)
               .replace('-', '_');
       for (ResourceBinding.Value value : binding.values()) {
+        // The certificate's chain and key are secrets' content, never variables (qits-3258).
+        if (CERTIFICATE_RESOURCE.equals(binding.name()) && !"SERIAL".equals(value.suffix())) {
+          continue;
+        }
         variables.add(RESOURCE_PREFIX + key + "_" + value.suffix() + "=" + safe(value.value()));
       }
     }
@@ -5001,6 +5326,11 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     // readable. A HashSet's order is not a contract and a reader would read it as one.
     List<String> removals = new ArrayList<>();
     for (String key : new TreeSet<>(currentSpecEnvKeys(name))) {
+      // Never stated any more: a value of this kind is key material in the service spec.
+      if (RETIRED_CERTIFICATE_VARIABLES.contains(key)) {
+        removals.add(key);
+        continue;
+      }
       if (stated.contains(key) || keptWhenUnstated(key)) {
         continue;
       }

@@ -120,11 +120,16 @@ then nothing changes.
   mounts the whole volume again (the files then need their `current/`) and ends those redeploys.
 - **The public certificate** (qits-3258). A `tls: wildcard` service is also handed the wildcard
   certificate from qits-certificates (`qits.deployments.certificates.url`, A1, with the deployer's
-  `qits:system` bearer) as `QITS_RESOURCE_CERTIFICATE_PEM` (the chain), `_KEY` and `_SERIAL`, and
-  its served names as `QITS_SERVED_HOSTS`. Only a service that declares `tls: wildcard` gets it.
-  When qits-certificates answers nothing, the deployment goes on without it, with one WARN, and the
-  values the service holds stay (the deployer keeps unstated `QITS_RESOURCE_*`). The settings
-  preview masks every name ending `_KEY`.
+  `qits:system` bearer) **as two swarm secrets**, never as variables: `qits-tls-<serial>-crt|key`,
+  created from stdin and labelled with the serial, mounted as `/run/secrets/qits-tls.crt|key` with
+  `qits.deployments.tls.secret-options` (`uid=0,gid=0,mode=0440`). `QITS_TLS_CERT_FILE` and
+  `QITS_TLS_KEY_FILE` then name those files. The service spec carries only the secret names,
+  `QITS_RESOURCE_CERTIFICATE_SERIAL` and `QITS_SERVED_HOSTS`. An update swaps the secrets of an
+  older serial (`--secret-rm`, `--secret-add`), and after each such deployment the secrets of other
+  serials are removed; docker refuses one a service still uses, and it goes on a later pass. When
+  qits-certificates answers nothing or a secret cannot be made, the deployment goes on with the
+  narrow volume mount, with one WARN. An update removes any `QITS_RESOURCE_CERTIFICATE_PEM|KEY`
+  variable a service still carries.
 - `certificate_reload: restart` (needs `tls: wildcard`) is for a service that cannot reload the
   certificate itself. It is labelled `qits.platform.deployments.certificate-reload=restart`, with
   `certificate-serial` and `served-hosts`. On `CertificateIssued` (not staging) such a service is
