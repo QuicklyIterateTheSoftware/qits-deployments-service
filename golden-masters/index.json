@@ -1372,6 +1372,29 @@
       ]
     },
     {
+      "name": "two edges holding their route tables",
+      "slug": "two-edges-holding-their-route-tables",
+      "params": {},
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getEdgeRouteStatus",
+          "method": "GET",
+          "path": "/deployments/api/edge-routes",
+          "status": 200,
+          "file": "two-edges-holding-their-route-tables/getEdgeRouteStatus.json",
+          "frozen": {
+            "ids": [],
+            "instants": [
+              "$.targets[*].checkedAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
       "name": "two edges with routes",
       "slug": "two-edges-with-routes",
       "params": {

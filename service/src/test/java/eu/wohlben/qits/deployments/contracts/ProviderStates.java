@@ -7,11 +7,13 @@ import eu.wohlben.qits.deployments.deployments.control.ArtifactPurge;
 import eu.wohlben.qits.deployments.deployments.control.DeployService;
 import eu.wohlben.qits.deployments.deployments.control.DeploymentDriver;
 import eu.wohlben.qits.deployments.deployments.control.DeploymentSpecParser;
+import eu.wohlben.qits.deployments.deployments.control.EdgeRoutePusher;
 import eu.wohlben.qits.deployments.deployments.control.EdgeRouteTables;
 import eu.wohlben.qits.deployments.deployments.control.EgressDeclarations;
 import eu.wohlben.qits.deployments.deployments.control.EgressGrantTables;
 import eu.wohlben.qits.deployments.deployments.control.FakeArtifactPurge;
 import eu.wohlben.qits.deployments.deployments.control.FakeDeploymentDriver;
+import eu.wohlben.qits.deployments.deployments.control.FakeEdgeRouteClient;
 import eu.wohlben.qits.deployments.deployments.control.FakeProjectDirectory;
 import eu.wohlben.qits.deployments.deployments.control.FakeSpecSource;
 import eu.wohlben.qits.deployments.deployments.control.ProjectEgressGrants;
@@ -180,6 +182,15 @@ public class ProviderStates {
   public static final String TWO_EDGES_WITH_ROUTES = "two edges with routes";
 
   /**
+   * {@link #TWO_EDGES_WITH_ROUTES}'s tables, then pushed to both push targets (qits-3186), the
+   * private and the overlay edge, each of which stores the private table it was sent: every target
+   * is {@code HEALTHY} at that table's version. What {@code getEdgeRouteStatus} answers once the
+   * edges hold what qits-deployments sent them.
+   */
+  public static final String TWO_EDGES_HOLDING_THEIR_ROUTE_TABLES =
+      "two edges holding their route tables";
+
+  /**
    * The egress grant table (epic qits-2523) holding one route: {@code qits-edge}, deployed ACTIVE at
    * {@link #EGRESS_VERSION} in a tier of its own, whose {@code egress.yml} grants {@code hetzner} →
    * {@code https://api.hetzner.cloud} with the secret {@code HETZNER_DNS} injected as a bearer, for
@@ -339,6 +350,8 @@ public class ProviderStates {
   @Inject FakeArtifactPurge artifacts;
   @Inject DeployService deployService;
   @Inject EdgeRouteTables edgeRouteTables;
+  @Inject EdgeRoutePusher edgeRoutePusher;
+  @Inject FakeEdgeRouteClient edgeRouteClient;
   @Inject EgressDeclarations egressDeclarations;
   @Inject EgressGrantTables egressGrants;
   @Inject eu.wohlben.qits.deployments.deployments.control.PublicDeclarations publicDeclarations;
@@ -389,6 +402,7 @@ public class ProviderStates {
     states.put(A_FINISHED_DATABASE_MOVE, this::aFinishedDatabaseMove);
     states.put(A_RUNNING_DATABASE_MOVE, this::aRunningDatabaseMove);
     states.put(TWO_EDGES_WITH_ROUTES, this::twoEdgesWithRoutes);
+    states.put(TWO_EDGES_HOLDING_THEIR_ROUTE_TABLES, this::twoEdgesHoldingTheirRouteTables);
     states.put(AN_EGRESS_GRANT_TABLE_WITH_A_PROJECT_ROUTE, this::anEgressGrantTableWithAProjectRoute);
     states.put(AN_EGRESS_GRANT_TABLE_WITH_ONE_ROUTE, this::anEgressGrantTableWithOneRoute);
     states.put(AN_EMPTY_EGRESS_GRANT_TABLE, this::anEmptyEgressGrantTable);
@@ -486,6 +500,19 @@ public class ProviderStates {
     Map<String, String> params = new TreeMap<>();
     params.put("edge", EdgeRouteTables.PRIVATE);
     return new Setup(params, List.of());
+  }
+
+  /**
+   * See {@link #TWO_EDGES_HOLDING_THEIR_ROUTE_TABLES}: {@link #twoEdgesWithRoutes}, then each push
+   * target's own edge reaching healthy pushes it the stored table. The fake edge starts empty, so
+   * each push is stored and replaces whatever the pusher last observed of that target.
+   */
+  private Setup twoEdgesHoldingTheirRouteTables() {
+    Setup setup = twoEdgesWithRoutes();
+    edgeRouteClient.reset();
+    edgeRoutePusher.afterDeploy(EdgeRouteTables.PRIVATE_EDGE_APPLICATION);
+    edgeRoutePusher.afterDeploy(EdgeRouteTables.OVERLAY_EDGE_APPLICATION);
+    return new Setup(new TreeMap<>(), setup.uniqueTokens());
   }
 
   /**

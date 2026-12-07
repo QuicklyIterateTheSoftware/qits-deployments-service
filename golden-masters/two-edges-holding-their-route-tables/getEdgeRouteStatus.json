@@ -1,0 +1,25 @@
+{
+  "healthy": true,
+  "targets": [
+    {
+      "target": "private",
+      "table": "private",
+      "version": 1763025600000,
+      "held": 1763025600000,
+      "state": "HEALTHY",
+      "healthy": true,
+      "reason": null,
+      "checkedAt": "2026-01-01T00:00:00Z"
+    },
+    {
+      "target": "overlay",
+      "table": "private",
+      "version": 1763025600000,
+      "held": 1763025600000,
+      "state": "HEALTHY",
+      "healthy": true,
+      "reason": null,
+      "checkedAt": "2026-01-01T00:00:00Z"
+    }
+  ]
+}
