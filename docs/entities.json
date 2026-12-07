@@ -285,6 +285,12 @@
           "site" : "DatabaseMoves.coordinates(String, PdDeployment)"
         },
         {
+          "type" : "eu.wohlben.qits.deployments.deployments.control.EdgeRouteTables$Deploying",
+          "kind" : "assembler",
+          "via" : null,
+          "site" : "DeployService.execute(String, Target, String, String)"
+        },
+        {
           "type" : "eu.wohlben.qits.deployments.deployments.control.RepositoryRef",
           "kind" : "mapper",
           "via" : null,
@@ -295,6 +301,12 @@
           "kind" : "assembler",
           "via" : null,
           "site" : "RollbackPins.pins()"
+        },
+        {
+          "type" : "eu.wohlben.qits.deployments.deployments.dto.EdgeRouteTableDto",
+          "kind" : "via",
+          "via" : "eu.wohlben.qits.deployments.deployments.control.EdgeRouteTables$Deploying",
+          "site" : "EdgeRouteTables.prospective(Deploying, Instant)"
         },
         {
           "type" : "eu.wohlben.qits.deployments.deployments.dto.EgressGrantTableDto",
@@ -399,6 +411,14 @@
           "method" : "GET",
           "path" : "/deployment-requests/{id}",
           "dto" : "eu.wohlben.qits.deployments.api.PdDeploymentRequestController$DeploymentRequestResponse",
+          "kind" : "returns",
+          "cardinality" : "single"
+        },
+        {
+          "operationId" : "getEdgeRoutes",
+          "method" : "GET",
+          "path" : "/edge-routes/{edge}",
+          "dto" : "eu.wohlben.qits.deployments.deployments.dto.EdgeRouteTableDto",
           "kind" : "returns",
           "cardinality" : "single"
         },
@@ -677,6 +697,18 @@
       "knownGap" : null,
       "dtos" : [
         {
+          "type" : "eu.wohlben.qits.deployments.deployments.dto.EdgeRouteStatusDto",
+          "kind" : "assembler",
+          "via" : null,
+          "site" : "EdgeRoutePusher.status()"
+        },
+        {
+          "type" : "eu.wohlben.qits.deployments.deployments.dto.EdgeRouteStatusDto$EdgeTarget",
+          "kind" : "assembler",
+          "via" : null,
+          "site" : "EdgeRoutePusher.status()"
+        },
+        {
           "type" : "eu.wohlben.qits.deployments.deployments.dto.EdgeRouteTableDto",
           "kind" : "factory",
           "via" : null,
@@ -696,6 +728,14 @@
         }
       ],
       "operations" : [
+        {
+          "operationId" : "getEdgeRouteStatus",
+          "method" : "GET",
+          "path" : "/edge-routes",
+          "dto" : "eu.wohlben.qits.deployments.deployments.dto.EdgeRouteStatusDto",
+          "kind" : "returns",
+          "cardinality" : "collection"
+        },
         {
           "operationId" : "getEdgeRoutes",
           "method" : "GET",
