@@ -2405,7 +2405,8 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     Set<String> declaredTargets = volumeFlags(service, spec);
     // The platform certificate for `tls: wildcard` (qits-3260), read-only, at a target nothing
     // else may claim: deployment config's mounts at it are dropped like a declared volume's.
-    if (spec.access().tlsWildcard()) {
+    // A `volumes:` entry at the same target wins: a second --mount there is refused by docker.
+    if (spec.access().tlsWildcard() && !declaredTargets.contains(TLS_MOUNT_TARGET)) {
       service.mount(
           Mount.volume(
               DeploymentIdentifiers.requireVolumeSource(tlsVolume.strip()), TLS_MOUNT_TARGET, true));
@@ -3613,21 +3614,78 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     }
     List<String> live = lines(inspected.output());
     List<String> removals = new ArrayList<>(retiredMountRemovals(spec, name, live));
-    List<String> additions = new ArrayList<>();
-    String tlsSource = liveSourceAt(live, TLS_MOUNT_TARGET);
-    if (spec.access().tlsWildcard()) {
-      String wanted = DeploymentIdentifiers.requireVolumeSource(tlsVolume.strip());
-      if (!wanted.equals(tlsSource)) {
-        // `--mount-add` of a target the service already mounts replaces that mount, so one flag
-        // covers a first certificate and a moved one. A rolling update, never a recreate.
-        additions.add(tlsMountSpelling(wanted));
-        LOG.infof("%s mounts the platform certificate %s at %s", name, wanted, TLS_MOUNT_TARGET);
-      }
-    } else if (tlsSource != null) {
-      removals.add(TLS_MOUNT_TARGET);
+    TlsDelta tls =
+        tlsDelta(
+            spec.access().tlsWildcard(),
+            volumesDeclare(spec, TLS_MOUNT_TARGET),
+            // Asked only when the answer decides a removal: it reads the extras snapshot.
+            () -> bindsOrConfigDeclare(spec, TLS_MOUNT_TARGET),
+            DeploymentIdentifiers.requireVolumeSource(tlsVolume.strip()),
+            live);
+    if (!tls.additions().isEmpty()) {
+      LOG.infof("%s mounts the platform certificate at %s", name, TLS_MOUNT_TARGET);
+    }
+    if (!tls.removals().isEmpty()) {
       LOG.infof("%s no longer declares `tls: wildcard`; its certificate mount goes", name);
     }
-    return new MountDelta(List.copyOf(removals), List.copyOf(additions));
+    removals.addAll(tls.removals());
+    return new MountDelta(List.copyOf(removals), tls.additions());
+  }
+
+  /** Whether the repository's own {@code volumes:} put a mount at {@code target}. */
+  private static boolean volumesDeclare(ServiceSpec spec, String target) {
+    return spec.volumes().stream().anyMatch(volume -> target.equals(volume.target()));
+  }
+
+  /** Whether a declared bind or a deployment config mount sits at {@code target}. */
+  private boolean bindsOrConfigDeclare(ServiceSpec spec, String target) {
+    return spec.shape().binds().stream().anyMatch(bind -> target.equals(bind.target()))
+        || extrasOf(spec).mounts().stream().anyMatch(mount -> target.equals(mount.target()));
+  }
+
+  /** The certificate mount's share of one update's mount delta. */
+  record TlsDelta(List<String> removals, List<String> additions) {}
+
+  /**
+   * What an update does to the certificate mount at {@link DeploymentDriver#TLS_MOUNT_TARGET}
+   * (qits-3260), by the create path's own precedence. A delta removes only what the deployer itself
+   * added for a key that is now gone:
+   *
+   * <ul>
+   *   <li>A mount the repository's own {@code volumes:} declare at the target is never touched, with
+   *       or without {@code tls: wildcard}: the create path renders it and skips the certificate
+   *       mount. Removing it left qits-public's new task without its certificate, and every update
+   *       rolled back (2026-12-07).
+   *   <li>{@code tls: wildcard} adds the configured volume when the live mount there is not it;
+   *       {@code --mount-add} of a held target replaces that mount, a rolling update. (The create
+   *       path drops a bind or a config mount at the target in its favour.)
+   *   <li>Without the key, a bind or a config mount at the target is the create path's own and
+   *       stays. Otherwise only a live mount of the configured volume goes: that is the one the
+   *       deployer added. Any other source there is not the deployer's and stays.
+   * </ul>
+   *
+   * Package-private for the argv test.
+   */
+  static TlsDelta tlsDelta(
+      boolean tlsWildcard,
+      boolean volumesDeclare,
+      java.util.function.BooleanSupplier bindsOrConfigDeclare,
+      String tlsVolume,
+      List<String> liveMounts) {
+    TlsDelta none = new TlsDelta(List.of(), List.of());
+    if (volumesDeclare) {
+      return none;
+    }
+    String liveSource = liveSourceAt(liveMounts, TLS_MOUNT_TARGET);
+    if (tlsWildcard) {
+      return tlsVolume.equals(liveSource)
+          ? none
+          : new TlsDelta(List.of(), List.of(tlsMountSpelling(tlsVolume)));
+    }
+    if (!tlsVolume.equals(liveSource) || bindsOrConfigDeclare.getAsBoolean()) {
+      return none;
+    }
+    return new TlsDelta(List.of(TLS_MOUNT_TARGET), List.of());
   }
 
   /** What one update adds to and removes from a live service's mounts, by target. */

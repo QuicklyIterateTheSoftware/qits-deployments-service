@@ -6442,6 +6442,80 @@ class SwarmDeploymentDriverTest {
     assertFalse(after(update, "--env-rm").contains("QITS_TLS_CERT_FILE"), update.toString());
   }
 
+  /** qits-public's own spelling: the certificate volume under `volumes:`, no `tls:` key. */
+  private static final DeploymentDriver.VolumeMount DECLARED_CERTIFICATE =
+      new DeploymentDriver.VolumeMount("qits-edge-letsencrypt", "/run/qits/tls", true, true);
+
+  @Test
+  void anUpdateKeepsACertificateMountTheVolumesDeclare() {
+    // 2026-12-07: every update of qits-public rolled back. It declares the volume itself and has no
+    // `tls:` key, and the delta took the live mount for the deployer's own and removed it, so the
+    // new task had no certificate and never got ready.
+    SwarmDeploymentDriver driver = driver();
+    cli.script("--format {{.ID}} dev-qits-gateway", result(0, "svc123"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    cli.script("ContainerSpec.Mounts", result(0, "qits-edge-letsencrypt|/run/qits/tls\n"));
+
+    driver.apply(spec(List.of(DECLARED_CERTIFICATE)));
+
+    assertTrue(cli.matching("service rm").isEmpty(), "a rolling update, never a recreate");
+    List<String> update = cli.matching("service update");
+    assertFalse(update.isEmpty(), "updated");
+    assertFalse(update.contains("--mount-rm"), update.toString());
+    assertFalse(update.contains("--mount-add"), update.toString());
+  }
+
+  @Test
+  void tlsWildcardBesideTheSameDeclaredVolumeAddsNoSecondMount() {
+    SwarmDeploymentDriver driver = driver();
+    DeploymentDriver.ServiceSpec spec = spec(List.of(DECLARED_CERTIFICATE)).withAccess(DIRECT);
+
+    List<String> created = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+    assertEquals(
+        1,
+        created.stream().filter(token -> token.contains("target=/run/qits/tls")).count(),
+        "one mount at the target, or docker refuses the create: " + created);
+
+    cli.script("--format {{.ID}} dev-qits-gateway", result(0, "svc123"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    cli.script("ContainerSpec.Mounts", result(0, "qits-edge-letsencrypt|/run/qits/tls\n"));
+    driver.apply(spec);
+    List<String> update = cli.matching("service update");
+    assertFalse(update.contains("--mount-rm"), update.toString());
+    assertFalse(update.contains("--mount-add"), update.toString());
+  }
+
+  @Test
+  void theCertificateDeltaRemovesOnlyWhatTheDeployerAdded() {
+    String volume = "qits-edge-letsencrypt";
+    List<String> held = List.of(volume + "|/run/qits/tls");
+    List<String> other = List.of("someone-elses-volume|/run/qits/tls");
+    // Declared under volumes: never touched, either way.
+    assertEquals(
+        new SwarmDeploymentDriver.TlsDelta(List.of(), List.of()),
+        SwarmDeploymentDriver.tlsDelta(false, true, () -> false, volume, held));
+    assertEquals(
+        new SwarmDeploymentDriver.TlsDelta(List.of(), List.of()),
+        SwarmDeploymentDriver.tlsDelta(true, true, () -> false, volume, List.of()));
+    // A bind or a config mount at the target, without the key: the create path's own, it stays.
+    assertEquals(
+        new SwarmDeploymentDriver.TlsDelta(List.of(), List.of()),
+        SwarmDeploymentDriver.tlsDelta(false, false, () -> true, volume, held));
+    // Another source at the target was never the deployer's.
+    assertEquals(
+        new SwarmDeploymentDriver.TlsDelta(List.of(), List.of()),
+        SwarmDeploymentDriver.tlsDelta(false, false, () -> false, volume, other));
+    // The deployer's own mount, for a key now gone: removed.
+    assertEquals(
+        new SwarmDeploymentDriver.TlsDelta(List.of("/run/qits/tls"), List.of()),
+        SwarmDeploymentDriver.tlsDelta(false, false, () -> false, volume, held));
+    // The key, with another source live there: replaced by --mount-add.
+    assertEquals(
+        new SwarmDeploymentDriver.TlsDelta(
+            List.of(), List.of("type=volume,source=qits-edge-letsencrypt,target=/run/qits/tls,readonly")),
+        SwarmDeploymentDriver.tlsDelta(true, false, () -> false, volume, other));
+  }
+
   @Test
   void theLiveAccessLabelsReadBack() {
     assertEquals(

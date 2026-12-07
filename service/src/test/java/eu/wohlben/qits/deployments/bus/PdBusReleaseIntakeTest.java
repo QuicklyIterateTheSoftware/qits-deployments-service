@@ -375,6 +375,32 @@ public class PdBusReleaseIntakeTest {
   }
 
   @Test
+  public void theFirstReleaseOfAnApplicationWhoseFileIsRefusedIsRecorded() {
+    // qits-3256: qits-dns 2026.1207.2924 was released and never deployed. Its file named
+    // `inherit_settings`, which only a variant file may, so the parse refused it — and an
+    // application registered nowhere had no place for a FAILED row. The refusal was one WARN line,
+    // and observability evicted it before anybody looked. Now it is a request row with the reason.
+    String environmentId = createEntryTier("bus-refused");
+    String reason =
+        ".config/qits/deployments.yml line 33: `inherit_settings` belongs in a variant file";
+    specs.scriptFailure(STORAGE_UUID, reason);
+
+    subscriber.onFrame(dockerFrame(STORAGE_UUID, "qits", "qits/bus-refused-app", NEWER));
+    awaitWorkerIdle();
+
+    assertEquals(List.of(), driver.applied(), "nothing was launched");
+    PdDeploymentRequest request = newestRequest("bus-refused-app");
+    assertNotNull(request, "the refused release was recorded");
+    assertEquals(NEWER, request.version);
+    assertEquals(environmentId, request.environmentId);
+    assertEquals(PdQualityGate.UNMET, request.qualityGate);
+    assertNull(request.deploymentId, "a refused request hands off to nothing");
+    assertTrue(
+        request.gateDetail != null && request.gateDetail.contains("inherit_settings"),
+        "the row says why: " + request.gateDetail);
+  }
+
+  @Test
   public void theManualDoorStillDeploysARepositoryThatDeclaresNoSpec() {
     // The other arm of the same rule, and the reason it is a door split rather than a global
     // refusal: this door is an operator or a bootstrap naming a version on purpose — including a
