@@ -1019,7 +1019,7 @@ paths:
           type: string
       responses:
         "202":
-          description: Queued on the deploy worker; the ACTIVE deployment and the
+          description: Queued on the deploy worker; the new deployment and the
             version it deploys again are named
         "400":
           description: Not an application id
