@@ -23,6 +23,10 @@ import java.util.UUID;
  * and one that only cares "not live" is untouched. An enum on the wire would have been a shared
  * type, and cross-context references here are plain values.
  *
+ * <p>{@code DECLARATION_REFUSED} is the one failure with no deployment behind it (qits-3256): a
+ * release refused before it had a deployment row, because its file was refused. {@code
+ * deploymentId} is null on it, so absent from the payload; correlate by version.
+ *
  * <p>Two of the deployer's words never arrive on this event, deliberately: {@code SUPERSEDED} is
  * written by the startup sweep and {@code GONE} by the periodic observation, and neither announces
  * anything — both restate an outcome minutes or hours after the fact, which a consumer would first

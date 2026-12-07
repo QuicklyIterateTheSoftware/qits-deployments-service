@@ -214,6 +214,13 @@ public class PdDeploymentRequest extends PanacheEntityBase implements CausedRow 
   public Instant gateSettledAt;
 
   /**
+   * When the {@code DeploymentFailed} of a release refused before it had a deployment was announced
+   * (qits-3256). Null on every other row, and while that announcement has not gone out.
+   */
+  @Column(name = "refusal_announced_at")
+  public Instant refusalAnnouncedAt;
+
+  /**
    * The listing tiebreak, assigned by the database (V6's identity column) and never written here —
    * so it reads null on a freshly persisted instance. {@link PdDeployment#seq}'s reasoning, for the
    * same reason: the requests of one release are recorded in one tick.

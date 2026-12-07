@@ -944,6 +944,42 @@ paths:
         - qits:desk-admin
         - qits:desk
         - qits:agent
+  /deployments/api/applications/{applicationId}/redeploy:
+    post:
+      summary: "Deploy one application in one tier again at its serving version, with\
+        \ its current settings — no build, no new release"
+      operationId: redeployApplication
+      parameters:
+      - name: applicationId
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        "202":
+          description: Queued on the deploy worker; the ACTIVE deployment and the
+            version it deploys again are named
+        "400":
+          description: Not an application id
+        "404":
+          description: "Nothing has ever been deployed for this application, or its\
+            \ tier is gone"
+        "409":
+          description: "A deployment or a database move of it is in flight, nothing\
+            \ of it is ACTIVE, no request is on record for its version, or it is this\
+            \ deployer itself"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Application Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
   /deployments/api/applications/{applicationId}/restart:
     post:
       summary: "Restart an application in place — its tasks are replaced, its deployment\
