@@ -183,6 +183,103 @@ public class EdgeRouteTables {
   }
 
   /**
+   * One table as a deployment's apply would leave it (qits-3186): {@code body} the JSON it would be
+   * pushed as, with the version it would get; {@code storedBody} the table stored now, or null.
+   */
+  public record Prospect(String table, String body, String storedBody) {}
+
+  /**
+   * What a deployment is about to put on the runtime, as far as the tables care (qits-3186): the
+   * service it applies to (its wire alias, which is the swarm service's name), its place, its
+   * exposure and routing labels, and the predecessor a rename retires, or null.
+   */
+  public record Deploying(
+      String service,
+      String environmentId,
+      String applicationName,
+      DeploymentDriver.Exposure exposure,
+      DeploymentDriver.RouteLabels routing,
+      String renamedFrom) {
+
+    public Deploying {
+      exposure = exposure == null ? DeploymentDriver.Exposure.PUBLIC : exposure;
+      routing = routing == null ? DeploymentDriver.RouteLabels.NONE : routing;
+    }
+  }
+
+  /**
+   * The tables whose content applying {@code deploying} would change, each as it
+   * would then be (qits-3186) — what {@link EdgeRouteCheck} asks the edges about before the apply.
+   * The input is a fresh label read with {@code service} carrying the spec's labels instead of its
+   * own, and a renamed predecessor ({@code renamedFrom}, in the same environment) left
+   * out, because the cutover retires it before the tables are rebuilt. Stores nothing. Empty when the
+   * runtime could not be read: nothing can be said then.
+   */
+  public Optional<List<Prospect>> prospective(Deploying deploying, Instant now) {
+    Optional<List<DeploymentDriver.LabelledService>> read = driver.labelledServices();
+    if (read.isEmpty()) {
+      return Optional.empty();
+    }
+    List<DeploymentDriver.LabelledService> services = new ArrayList<>();
+    for (DeploymentDriver.LabelledService other : read.get()) {
+      if (other.service().equals(deploying.service()) || isRetiredBy(other, deploying)) {
+        continue;
+      }
+      services.add(other);
+    }
+    services.add(labelled(deploying));
+    Instant builtAt = now.truncatedTo(ChronoUnit.MILLIS);
+    return Optional.of(
+        QuarkusTransaction.requiringNew()
+            .call(
+                () -> {
+                  Map<String, Content> tables = contentsOf(services, environmentNames());
+                  List<Prospect> changed = new ArrayList<>();
+                  for (String edge : TABLES) {
+                    Content content = tables.get(edge);
+                    PdEdgeRouteTable row = PdEdgeRouteTable.findById(edge);
+                    if (row != null && hash(content).equals(row.contentHash)) {
+                      continue;
+                    }
+                    EdgeRouteTableDto table =
+                        new EdgeRouteTableDto(
+                            edge,
+                            nextVersion(row == null ? null : row.version, builtAt),
+                            builtAt.toString(),
+                            content.applications(),
+                            content.withdrawn());
+                    changed.add(new Prospect(edge, json(table), row == null ? null : row.body));
+                  }
+                  return List.copyOf(changed);
+                }));
+  }
+
+  /** Whether {@code other} is the predecessor the cutover retires: renamed from, same place. */
+  private static boolean isRetiredBy(DeploymentDriver.LabelledService other, Deploying deploying) {
+    String predecessor = deploying.renamedFrom();
+    return predecessor != null
+        && !predecessor.isBlank()
+        && predecessor.equals(other.label(DeploymentDriver.APP_NAME_LABEL))
+        && java.util.Objects.equals(
+            deploying.environmentId(), other.label(DeploymentDriver.ENVIRONMENT_LABEL));
+  }
+
+  /** The labels the apply writes on the service, as {@link #contentsOf} reads them. */
+  static DeploymentDriver.LabelledService labelled(Deploying deploying) {
+    Map<String, String> labels = new HashMap<>();
+    if (deploying.environmentId() != null) {
+      labels.put(DeploymentDriver.ENVIRONMENT_LABEL, deploying.environmentId());
+    }
+    labels.put(DeploymentDriver.APP_NAME_LABEL, deploying.applicationName());
+    labels.put(DeploymentDriver.EXPOSURE_LABEL, deploying.exposure().wire());
+    for (String label : deploying.routing().labels()) {
+      int equals = label.indexOf('=');
+      labels.put(label.substring(0, equals), label.substring(equals + 1));
+    }
+    return new DeploymentDriver.LabelledService(deploying.service(), labels);
+  }
+
+  /**
    * The services and labels the last {@link #rebuild} read, or empty before the first and after a
    * read that failed — the split check's input (qits-2215), so a check costs no second listing.
    */

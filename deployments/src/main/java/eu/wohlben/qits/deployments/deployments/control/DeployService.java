@@ -231,6 +231,8 @@ public class DeployService implements ReleaseAnnouncements {
    */
   @Inject SplitCheck splitCheck;
 
+  @Inject EdgeRouteCheck edgeRouteCheck;
+
   /** The private edge's application: the one the recreate rollback covers (qits-2215). */
   @ConfigProperty(name = "qits.deployments.swarm.private-edge.application")
   String privateEdgeApplication;
@@ -3927,6 +3929,23 @@ public class DeployService implements ReleaseAnnouncements {
       case OK -> {
         /* fall through */
       }
+    }
+
+    // The route tables (qits-3186): a deployment that would make an edge refuse the table it
+    // changes fails here, with the edge's reason, while nothing has been stopped or applied. Asked
+    // after the pull, so a missing image is still IMAGE_MISSING, and before any move stops anything.
+    String routeRefusal =
+        edgeRouteCheck.refusal(
+            new EdgeRouteTables.Deploying(
+                plan.wireAlias(),
+                plan.environmentId(),
+                plan.applicationName(),
+                plan.exposure(),
+                plan.routeLabels(),
+                plan.renamedFrom()));
+    if (routeRefusal != null) {
+      finish(deploymentId, target, PdDeploymentStatus.FAILED, routeRefusal);
+      return;
     }
 
     // THE STOP, the move and the switch — the only part of a deploy that may take a service down

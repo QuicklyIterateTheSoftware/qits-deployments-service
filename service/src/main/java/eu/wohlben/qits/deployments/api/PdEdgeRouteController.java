@@ -1,6 +1,8 @@
 package eu.wohlben.qits.deployments.api;
 
+import eu.wohlben.qits.deployments.deployments.control.EdgeRoutePusher;
 import eu.wohlben.qits.deployments.deployments.control.EdgeRouteTables;
+import eu.wohlben.qits.deployments.deployments.dto.EdgeRouteStatusDto;
 import eu.wohlben.qits.deployments.deployments.dto.EdgeRouteTableDto;
 import eu.wohlben.qits.deployments.environments.error.NotFoundException;
 import eu.wohlben.qits.deployments.environments.error.PdException;
@@ -29,7 +31,22 @@ public class PdEdgeRouteController {
 
   @Inject EdgeRouteTables tables;
 
+  @Inject EdgeRoutePusher pusher;
+
   @Inject PdReadPatience patience;
+
+  @GET
+  @Operation(
+      operationId = "getEdgeRouteStatus",
+      summary =
+          "Whether each edge holds the route table this component sent it; an edge that holds an"
+              + " older table, or refused it, is unhealthy")
+  @APIResponse(
+      responseCode = "200",
+      description = "Every push target, from the last push and read of each; no edge is asked")
+  public EdgeRouteStatusDto status() {
+    return patience.call("the edges' route table status", pusher::status);
+  }
 
   @GET
   @Path("/{edge}")

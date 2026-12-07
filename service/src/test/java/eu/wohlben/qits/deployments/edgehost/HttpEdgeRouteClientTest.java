@@ -90,6 +90,19 @@ class HttpEdgeRouteClientTest {
   }
 
   @Test
+  void anEdgeWithoutTheCheckDoorIsAnExceptionNotAnAnswer() throws IOException {
+    // qits-3186: an edge from before the door proxies the path on and answers whatever that is.
+    String url = serve(404, "");
+    HttpEdgeRouteClient client = EdgeRouteClients.at(url);
+
+    EdgeRouteException check =
+        assertThrows(EdgeRouteException.class, () -> client.check("public", "{}"));
+    assertTrue(check.getMessage().contains("404"), check.getMessage());
+    assertEquals(
+        List.of("POST /edge-route-table/check Bearer " + EdgeRouteClients.BEARER), seen);
+  }
+
+  @Test
   void anEdgeThatHoldsNoTableAnswersNoVersion() throws IOException {
     String url = serve(200, "{\"edge\":\"public\",\"version\":null,\"receivedAt\":null}");
 

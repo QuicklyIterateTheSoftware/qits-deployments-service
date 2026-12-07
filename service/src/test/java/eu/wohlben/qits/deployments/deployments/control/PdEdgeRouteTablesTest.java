@@ -34,12 +34,14 @@ class PdEdgeRouteTablesTest {
   @Inject FakeDeploymentDriver driver;
   @Inject FakeEdgeRouteClient edges;
   @Inject DeployService deployService;
+  @Inject FakeSpecSource specs;
 
   @BeforeEach
   void reset() throws Exception {
     deployService.awaitIdle();
     driver.reset();
     edges.reset();
+    specs.reset();
     deleteTables();
   }
 
@@ -265,6 +267,136 @@ class PdEdgeRouteTablesTest {
     assertEquals("ACTIVE", deployments.get(0).get("status"));
     assertTrue(driver.labelReads() >= 1, "the deployment rebuilt the route tables");
     assertTrue(edges.pushesTo("public").size() >= 1, "and tried to push the new version");
+  }
+
+  // --- qits-3186: the edge is asked before the apply, and what each edge holds is reported -----
+
+  /** Release {@code application}, served at {@code /<application>} and on host {@code host}. */
+  private void releaseRouted(String application, String host) throws Exception {
+    specs.script(
+        application,
+        DeploymentSpecParser.parse(
+            "routes: /" + application + "\nhost: " + host + "\n",
+            "deployments.yml of " + application));
+    given()
+        .header("Authorization", SuiteBearers.platform())
+        .contentType(ContentType.JSON)
+        .body(Map.of("runId", "run-" + application, "repoId", application, "version", "2026.1207.1"))
+        .when()
+        .post("/deployments/api/events/software-released")
+        .then()
+        .statusCode(202);
+    deployService.awaitIdle();
+  }
+
+  private static Map<String, Object> onlyDeployment(String environmentId) {
+    List<Map<String, Object>> deployments =
+        given()
+            .header("Authorization", SuiteBearers.operator())
+            .when()
+            .get("/deployments/api/deployments?environmentId=" + environmentId)
+            .then()
+            .statusCode(200)
+            .extract()
+            .jsonPath()
+            .getList("deployments");
+    assertEquals(1, deployments.size(), deployments.toString());
+    return deployments.get(0);
+  }
+
+  @Test
+  void aDeploymentTheEdgeWouldRefuseTheTableForFailsBeforeItsApply() throws Exception {
+    String environmentId = createEnvironment("edge-rt-refused");
+    driver.scriptLabelledServices(List.of(routed("qits-rt-i", "public", "rti")));
+    tables.rebuild(T1);
+    String reason = "The edge-rt-refused host `rtj` is published by both qits-rt-i and qits-rt-j.";
+    edges.refuseTablesContaining("public", "qits-rt-j", reason);
+
+    releaseRouted("qits-rt-j", "rtj");
+
+    Map<String, Object> deployment = onlyDeployment(environmentId);
+    assertEquals("FAILED", deployment.get("status"));
+    assertTrue(
+        String.valueOf(deployment.get("detail")).contains(reason),
+        "the edge's reason is the deployment's: " + deployment);
+    assertEquals(List.of(), driver.applied(), "nothing was applied");
+    assertTrue(
+        edges.checks().stream().anyMatch(check -> check.edge().equals("public")),
+        "the public edge was asked");
+    assertEquals(
+        List.of(),
+        edges.checks().stream().filter(check -> check.edge().equals("private")).toList(),
+        "the private table did not change, so no private-kind edge was asked");
+  }
+
+  @Test
+  void aTableTheEdgeAlreadyRefusesWithoutTheDeploymentDoesNotFailIt() throws Exception {
+    String environmentId = createEnvironment("edge-rt-already");
+    driver.scriptLabelledServices(List.of(routed("qits-rt-k", "public", "rtk")));
+    tables.rebuild(T1);
+    // Some other application's clash: every table naming qits-rt-k is refused, the stored one too.
+    edges.refuseTablesContaining("public", "qits-rt-k", "someone else's clash");
+
+    releaseRouted("qits-rt-l", "rtl");
+
+    assertEquals("ACTIVE", onlyDeployment(environmentId).get("status"));
+  }
+
+  @Test
+  void anEdgeThatCannotBeAskedDoesNotFailTheDeployment() throws Exception {
+    String environmentId = createEnvironment("edge-rt-unasked");
+    edges.failWith("public", "404 from an edge without the door");
+    edges.failWith("private", "connection refused");
+    edges.failWith("overlay", "connection refused");
+
+    releaseRouted("qits-rt-m", "rtm");
+
+    assertEquals("ACTIVE", onlyDeployment(environmentId).get("status"));
+  }
+
+  @Test
+  void anEdgeBehindOrRefusingTheStoredTableIsUnhealthy() {
+    driver.scriptLabelledServices(List.of(routed("qits-rt-n", "public", "rtn")));
+    pusher.refresh();
+    Map<String, Object> level = status();
+    assertEquals(true, level.get("healthy"), level.toString());
+
+    // The public edge reports an older table than the stored one: BEHIND, until a push lands.
+    edges.reportHeld("public", version("public") - 1);
+    edges.failWith("public", "connection refused");
+    pusher.observe();
+    assertEquals("UNREACHABLE", target(status(), "public").get("state"));
+    edges.clearFailure("public");
+    edges.refuseTablesContaining("public", "qits-rt-n", "a rule of the edge's");
+    pusher.observe();
+    Map<String, Object> refused = status();
+    assertEquals(false, refused.get("healthy"), refused.toString());
+    Map<String, Object> publicEdge = target(refused, "public");
+    assertEquals("REFUSED", publicEdge.get("state"));
+    assertEquals("a rule of the edge's", publicEdge.get("reason"));
+    assertEquals(false, publicEdge.get("healthy"));
+    assertEquals("HEALTHY", target(refused, "private").get("state"));
+  }
+
+  private static Map<String, Object> status() {
+    return given()
+        .header("Authorization", SuiteBearers.operator())
+        .when()
+        .get("/deployments/api/edge-routes")
+        .then()
+        .statusCode(200)
+        .extract()
+        .jsonPath()
+        .getMap("$");
+  }
+
+  @SuppressWarnings("unchecked")
+  private static Map<String, Object> target(Map<String, Object> status, String target) {
+    return ((List<Map<String, Object>>) status.get("targets"))
+        .stream()
+            .filter(entry -> target.equals(entry.get("target")))
+            .findFirst()
+            .orElseThrow();
   }
 
   private static String createEnvironment(String name) {

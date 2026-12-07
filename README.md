@@ -543,6 +543,17 @@ push to overlay failed: …` per outage and costs the other two nothing. The ove
 `GET /deployments/api/edge-routes/private` at start like the tunnel edge. None of the three is ever
 in a table.
 
+**A deployment the edges would refuse a table for fails before its apply** (qits-3186). After the
+pull and before any move stops anything, `EdgeRouteCheck` builds every table the deployment would
+change (`EdgeRouteTables.prospective`: a fresh label read with this service's labels substituted and a
+renamed predecessor left out) and asks each target carrying it `POST /edge-route-table/check`, the
+edge's dry run of a push, by the edge's own rules and config. A refusal fails the deployment with
+`[the <target> edge would refuse the <table> route table this deployment makes: <reason>]`. It goes
+ahead when the edge cannot be asked (unreachable, or an edge without the door), when the stored table
+is refused for the same reason (the clash is not this deployment's), and always for an edge's own
+deployment. `GET /deployments/api/edge-routes` reports per target what it holds against the stored
+version: `BEHIND` (older or none) and `REFUSED` are unhealthy, and a refused push is an ERROR.
+
 **Whose VIP a private service asks first is a preference list** (qits-2117, qits-2304). A
 `private` service is created with `--dns <vip> --dns <upstream>...`: the VIP on `qits-private` of the
 first application in `qits.deployments.swarm.private-edge.resolver-applications`

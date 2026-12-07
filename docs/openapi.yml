@@ -88,6 +88,15 @@ components:
           $ref: "#/components/schemas/PdDeploymentRequestDto"
         deployment:
           $ref: "#/components/schemas/PdDeploymentDto"
+    EdgeRouteStatusDto:
+      type: object
+      properties:
+        healthy:
+          type: boolean
+        targets:
+          type: array
+          items:
+            $ref: "#/components/schemas/EdgeTarget"
     EdgeRouteTableDto:
       type: object
       properties:
@@ -106,6 +115,27 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Withdrawn"
+    EdgeTarget:
+      type: object
+      properties:
+        target:
+          type: string
+        table:
+          type: string
+        version:
+          type: integer
+          format: int64
+        held:
+          type: integer
+          format: int64
+        state:
+          type: string
+        healthy:
+          type: boolean
+        reason:
+          type: string
+        checkedAt:
+          type: string
     EgressGrantTableDto:
       type: object
       properties:
@@ -1457,6 +1487,30 @@ paths:
         - qits:admin-agent
         - qits:desk-admin
         - qits:desk
+        - qits:agent
+  /deployments/api/edge-routes:
+    get:
+      summary: "Whether each edge holds the route table this component sent it; an\
+        \ edge that holds an older table, or refused it, is unhealthy"
+      operationId: getEdgeRouteStatus
+      responses:
+        "200":
+          description: "Every push target, from the last push and read of each; no\
+            \ edge is asked"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EdgeRouteStatusDto"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Edge Route Controller
+      security:
+      - SecurityScheme:
+        - qits:system
+        - qits:admin
         - qits:agent
   /deployments/api/edge-routes/{edge}:
     get:

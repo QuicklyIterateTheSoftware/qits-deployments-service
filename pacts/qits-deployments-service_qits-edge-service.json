@@ -8,6 +8,223 @@
         "references": {
           "qits-call": {
             "app": "qits-edge-service",
+            "operationId": "checkEdgeRouteTable"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-service",
+            "event": "SoftwareRelease",
+            "kind": "event"
+          }
+        }
+      },
+      "description": "SoftwareRelease: checkEdgeRouteTable",
+      "key": "4a6caed",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a route table held",
+          "params": {
+            "host": "qits.example.com"
+          }
+        }
+      ],
+      "request": {
+        "body": {
+          "content": {
+            "applications": [
+              {
+                "apiDocsPath": "/ci/q/openapi",
+                "application": "qits-ci",
+                "browserHost": "ci",
+                "endpoints": [
+                  {
+                    "path": "/ci",
+                    "upstreamHost": "prod-qits-ci",
+                    "upstreamPort": 8080
+                  }
+                ],
+                "environment": "prod",
+                "exposure": "public",
+                "navigation": [
+                  {
+                    "label": "CI",
+                    "position": 30,
+                    "slot": "platform",
+                    "subpath": null
+                  }
+                ]
+              }
+            ],
+            "builtAt": "2026-11-13T09:20:00Z",
+            "edge": "public",
+            "version": 1763025600000,
+            "withdrawn": [
+              {
+                "application": "qits-stt",
+                "environment": "prod",
+                "exposure": "private",
+                "host": "stt"
+              }
+            ]
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "method": "POST",
+        "path": "/edge-route-table/check"
+      },
+      "response": {
+        "status": 200
+      },
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "qits-edge-service",
+            "operationId": "checkEdgeRouteTable"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-service",
+            "event": "SoftwareRelease",
+            "kind": "event"
+          }
+        }
+      },
+      "description": "SoftwareRelease: checkEdgeRouteTable",
+      "key": "1e7a2220",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "no route table held and an invalid push",
+          "params": {
+            "host": "qits.example.com"
+          }
+        }
+      ],
+      "request": {
+        "body": {
+          "content": {
+            "applications": [
+              {
+                "apiDocsPath": "/ci/q/openapi",
+                "application": "qits-ci",
+                "browserHost": "ci",
+                "endpoints": [
+                  {
+                    "path": "/ci",
+                    "upstreamHost": "prod-qits-ci",
+                    "upstreamPort": 8080
+                  }
+                ],
+                "environment": "prod",
+                "exposure": "public",
+                "navigation": [
+                  {
+                    "label": "CI",
+                    "position": 30,
+                    "slot": "platform",
+                    "subpath": null
+                  }
+                ]
+              },
+              {
+                "apiDocsPath": "/ci-copy/q/openapi",
+                "application": "qits-ci-copy",
+                "browserHost": "ci",
+                "endpoints": [
+                  {
+                    "path": "/ci-copy",
+                    "upstreamHost": "prod-qits-ci-copy",
+                    "upstreamPort": 8080
+                  }
+                ],
+                "environment": "prod",
+                "exposure": "public",
+                "navigation": [
+                  {
+                    "label": "CI",
+                    "position": 30,
+                    "slot": "platform",
+                    "subpath": null
+                  }
+                ]
+              }
+            ],
+            "builtAt": "2026-11-13T09:20:00Z",
+            "edge": "public",
+            "version": 1763025600001,
+            "withdrawn": [
+              {
+                "application": "qits-stt",
+                "environment": "prod",
+                "exposure": "private",
+                "host": "stt"
+              }
+            ]
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "method": "POST",
+        "path": "/edge-route-table/check"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "error": "The prod host `ci` is published by both qits-ci and qits-ci-copy."
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.error": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 422
+      },
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "qits-edge-service",
             "operationId": "putEdgeRouteTable"
           },
           "qits-trigger": {

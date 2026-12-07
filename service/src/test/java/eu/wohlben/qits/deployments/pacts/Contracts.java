@@ -58,8 +58,9 @@ import java.util.Map;
  *       no fallback between them (qits-883), each presenting this service's own bearer;
  *   <li>{@link #ARTIFACTS} — {@code HttpArtifactPurge}'s purge of a decommissioned application's
  *       published artifacts (qits-1941);
- *   <li>{@link #EDGE} — {@code HttpEdgeRouteClient}'s push of a route table to an edge and its read
- *       of the version the edge holds (epic qits-2174);
+ *   <li>{@link #EDGE} — {@code HttpEdgeRouteClient}'s push of a route table to an edge, its read
+ *       of the version the edge holds (epic qits-2174) and its check of a table before a
+ *       deployment's apply (qits-3186);
  *   <li>{@link #EGRESS} — {@code HttpEgressGrantClient}'s push of the egress grant table to
  *       qits-egress and its read of the version qits-egress holds (epic qits-2523);
  *   <li>{@link #PROJECTS} — {@code HttpProjectDirectory}'s reads of the projects, each project's
@@ -439,6 +440,11 @@ public final class Contracts {
     return GoldenInteraction.of(Trigger.event("SoftwareRelease"), state, "putEdgeRouteTable");
   }
 
+  /** The check runs before a deployment's apply, which a release triggers (qits-3186). */
+  private static GoldenInteraction checkRow(String state) {
+    return GoldenInteraction.of(Trigger.event("SoftwareRelease"), state, "checkEdgeRouteTable");
+  }
+
   /** The table the recording PUT, sent verbatim: the client never reshapes what it is handed. */
   private static String recordedTable(GoldenMasters.Operation recorded) {
     return recorded.body().toString();
@@ -476,6 +482,28 @@ public final class Contracts {
                       new EdgeRouteClient.Refused(
                           EDGE_MASTERS.json(AN_INVALID_PUSH, "putEdgeRouteTable").path("error").asText()),
                       EdgeRouteClients.at(url).push("public", recordedTable(recorded)))),
+          // A deployment that would change a table asks first (qits-3186): accepted...
+          Check.of(
+              HttpEdgeRouteClient.class,
+              "check",
+              checkRow(A_ROUTE_TABLE_HELD),
+              (url, recorded) ->
+                  assertEquals(
+                      new EdgeRouteClient.Accepted(),
+                      EdgeRouteClients.at(url).check("public", recordedTable(recorded)))),
+          // ...or refused, with the edge's reason, which the deployment is failed with.
+          Check.of(
+              HttpEdgeRouteClient.class,
+              "check",
+              checkRow(AN_INVALID_PUSH).consumes("error"),
+              (url, recorded) ->
+                  assertEquals(
+                      new EdgeRouteClient.Refused(
+                          EDGE_MASTERS
+                              .json(AN_INVALID_PUSH, "checkEdgeRouteTable")
+                              .path("error")
+                              .asText()),
+                      EdgeRouteClients.at(url).check("public", recordedTable(recorded)))),
           // Each observation pass reads the version the edge holds, and pushes when it is older.
           Check.of(
               HttpEdgeRouteClient.class,

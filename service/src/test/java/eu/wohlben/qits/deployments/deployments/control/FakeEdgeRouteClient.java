@@ -35,12 +35,62 @@ public class FakeEdgeRouteClient implements EdgeRouteClient {
   private final Map<String, Long> reported = Collections.synchronizedMap(new HashMap<>());
   private final Map<String, String> failures = Collections.synchronizedMap(new HashMap<>());
 
+  /** One check (qits-3186), as the deploy asked it. */
+  public record Check(String edge, String table) {}
+
+  private final List<Check> checks = Collections.synchronizedList(new ArrayList<>());
+
+  /** Per edge: a check whose table contains the key is refused with the value. */
+  private final Map<String, Map<String, String>> refusals =
+      Collections.synchronizedMap(new HashMap<>());
+
   public void reset() {
     pushes.clear();
     reads.clear();
     stored.clear();
     reported.clear();
     failures.clear();
+    checks.clear();
+    refusals.clear();
+  }
+
+  /**
+   * A check, or a push, to this edge of a table whose JSON contains {@code marker} is refused with
+   * {@code reason} — the real edge's rules are its own suite's, so the fake only says when.
+   */
+  public void refuseTablesContaining(String edge, String marker, String reason) {
+    refusals.computeIfAbsent(edge, ignored -> new java.util.LinkedHashMap<>()).put(marker, reason);
+  }
+
+  /** Every check, oldest first. */
+  public List<Check> checks() {
+    synchronized (checks) {
+      return List.copyOf(checks);
+    }
+  }
+
+  private String refusalOf(String edge, String table) {
+    Map<String, String> scripted = refusals.get(edge);
+    if (scripted == null) {
+      return null;
+    }
+    for (Map.Entry<String, String> refusal : scripted.entrySet()) {
+      if (table.contains(refusal.getKey())) {
+        return refusal.getValue();
+      }
+    }
+    return null;
+  }
+
+  @Override
+  public Checked check(String edge, String table) {
+    checks.add(new Check(edge, table));
+    String failure = failures.get(edge);
+    if (failure != null) {
+      throw new EdgeRouteException(failure);
+    }
+    String reason = refusalOf(edge, table);
+    return reason == null ? new Accepted() : new Refused(reason);
   }
 
   /** Every call to this edge throws with this message, until reset or cleared. */
@@ -84,6 +134,10 @@ public class FakeEdgeRouteClient implements EdgeRouteClient {
     String failure = failures.get(edge);
     if (failure != null) {
       throw new EdgeRouteException(failure);
+    }
+    String reason = refusalOf(edge, table);
+    if (reason != null) {
+      return new Refused(reason);
     }
     long version;
     try {

@@ -19,8 +19,9 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 /**
  * qits-edge's route-table door (epic qits-2174), over the JDK {@link HttpClient}: {@code PUT
- * <url>/edge-route-table} with the table and {@code GET <url>/edge-route-table} for the version the
- * edge holds, both with this component's own {@code qits} client bearer ({@link GitHostBearer}, a
+ * <url>/edge-route-table} with the table, {@code GET <url>/edge-route-table} for the version the
+ * edge holds and {@code POST <url>/edge-route-table/check} to ask whether it would accept one
+ * (qits-3186), both with this component's own {@code qits} client bearer ({@link GitHostBearer}, a
  * {@code qits:system} JWT whose {@code azp} is {@code <env>-qits-deployments} — the publisher the
  * edge admits). The pact rows are {@code Contracts.EDGE}.
  *
@@ -34,6 +35,9 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 public class HttpEdgeRouteClient implements EdgeRouteClient {
 
   static final String PATH = "/edge-route-table";
+
+  /** The push's dry run (qits-3186), under {@link #PATH}. */
+  static final String CHECK_SUFFIX = "/check";
 
   static final int DETAIL_MAX_CHARS = 300;
 
@@ -104,6 +108,29 @@ public class HttpEdgeRouteClient implements EdgeRouteClient {
     }
     throw new EdgeRouteException(
         "the " + edge + " edge answered " + status + " to PUT " + url + detailOf(response.body()));
+  }
+
+  @Override
+  public Checked check(String edge, String table) {
+    String url = url(edge) + CHECK_SUFFIX;
+    HttpResponse<String> response =
+        send(
+            "POST",
+            url,
+            HttpRequest.newBuilder(URI.create(url))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(table)));
+    int status = response.statusCode();
+    if (status == 200) {
+      return new Accepted();
+    }
+    if (status == 422) {
+      JsonNode error = read(url, response.body()).path("error");
+      return new Refused(error.isTextual() ? error.asText() : detailOf(response.body()));
+    }
+    // An edge from before qits-3186 has no such door: whatever it answers, nothing was checked.
+    throw new EdgeRouteException(
+        "the " + edge + " edge answered " + status + " to POST " + url + detailOf(response.body()));
   }
 
   @Override
