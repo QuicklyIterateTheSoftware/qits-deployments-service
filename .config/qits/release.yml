@@ -24,7 +24,7 @@ contracts:
     # service/src/test/.../pacts/EventstreamPactTest.
     qits-events-service: { packages: [maven] }
     # GitHostSpecSource's blob reads of deployments.yml (qits-1149).
-    qits-githost-service: { packages: [maven] }
+    qits-githost-goservice: { packages: [maven] }
     qits-idp-service: { packages: [maven] }
     # HttpArtifactPurge's purge of a decommissioned application's published artifacts (qits-1941).
     qits-artifacts-service: { packages: [maven] }

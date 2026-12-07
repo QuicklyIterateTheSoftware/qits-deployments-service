@@ -260,7 +260,7 @@ public final class Contracts {
 
   // --- qits-githost ----------------------------------------------------------------------------
 
-  static final GoldenMasters GITHOST_MASTERS = GoldenMasters.of("qits-githost-service", "qits-githost");
+  static final GoldenMasters GITHOST_MASTERS = GoldenMasters.of("qits-githost-goservice", "qits-githost");
 
   static final String DECLARING_DEPLOYMENTS = "a repository declaring its deployments";
   static final String DECLARING_NO_DEPLOYMENTS = "a repository declaring no deployments";
