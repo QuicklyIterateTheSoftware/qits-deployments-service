@@ -44,6 +44,7 @@ public class PdImageDefaultsRetirementTest {
   @Inject FakeIdpClientProvisioner idpProvisioner;
   @Inject PdDeploymentRepository deployments;
   @Inject Settings settings;
+  @Inject SettingsExtrasSource extrasSource;
 
   @BeforeEach
   void reset() {
@@ -220,6 +221,91 @@ public class PdImageDefaultsRetirementTest {
         "the main file declares nothing");
   }
 
+  /**
+   * qits-3437, the 2026-12-07 incident: qits-edge retired {@code QITS_EDGE_ACME_ENABLED=true} as
+   * equal to its image default, and qits-edge-private, which inherits the key, was refused seconds
+   * later for the missing row. A key a variant inherits is never retired from its main application,
+   * on the release and on a redeploy of the main application alone; every other default still is.
+   */
+  @Test
+  public void aKeyAVariantInheritsIsNeverRetiredFromItsMainApplication() {
+    String env = "imgdef-inherit";
+    String environmentId = createEnvironment(env);
+    String app = "imgdef-inh-edge";
+    String variantApp = app + "-private";
+    put(app, env, "QITS_EDGE_ACME_ENABLED", "true", false);
+    put(app, env, "QUARKUS_TLS_RELOAD_PERIOD", "1m", false);
+    specs.script(
+        app,
+        DeploymentSpecParser.parse(
+            "variants: private\n"
+                + "image_defaults: QITS_EDGE_ACME_ENABLED=true, QUARKUS_TLS_RELOAD_PERIOD=1m\n",
+            "deployments.yml of " + app));
+    specs.scriptAt(
+        app,
+        SpecSource.variantPath("private"),
+        DeploymentSpecParser.parseVariant(
+            "application: " + variantApp + "\ninherit_settings: QITS_EDGE_ACME_ENABLED\n",
+            "deployments.private.yml of " + app));
+
+    postRelease("run-imgdef-inherit", app);
+    awaitSettled(environmentId, 2);
+
+    assertEquals(PdDeploymentStatus.ACTIVE, newestStatus(app, environmentId));
+    assertEquals(PdDeploymentStatus.ACTIVE, newestStatus(variantApp, environmentId));
+    assertEquals(
+        Map.of("QITS_EDGE_ACME_ENABLED", "true"),
+        valuesOf(app, env),
+        "the inherited row stays, the other default retires");
+    assertEquals("QUARKUS_TLS_RELOAD_PERIOD", newestRetiredColumn(app, environmentId));
+    // The main application states the kept row (its image's own value) rather than dropping it.
+    assertEquals(
+        List.of("QUARKUS_TLS_RELOAD_PERIOD"),
+        List.copyOf(appliedSpecOf(app).imageDefaults().keySet()));
+    // And the variant's argv build, the one that refused it live, now finds the row.
+    assertVariantReadsItsRow(app, variantApp, env);
+
+    // A redeploy of the main application alone reads its variants' files and keeps the row too.
+    put(app, env, "QUARKUS_TLS_RELOAD_PERIOD", "1m", false);
+    given()
+        .header("Authorization", SuiteBearers.operator())
+        .when()
+        .post("/deployments/api/applications/" + environmentId + ":" + app + "/redeploy")
+        .then()
+        .statusCode(202);
+    awaitSettled(environmentId, 3);
+    assertEquals(PdDeploymentStatus.ACTIVE, newestStatus(app, environmentId));
+    assertEquals(Map.of("QITS_EDGE_ACME_ENABLED", "true"), valuesOf(app, env));
+    assertEquals("QUARKUS_TLS_RELOAD_PERIOD", newestRetiredColumn(app, environmentId));
+    assertVariantReadsItsRow(app, variantApp, env);
+  }
+
+  /** A variant whose file cannot be read inherits keys nobody can name: nothing is retired. */
+  @Test
+  public void aVariantThatCannotBeReadRetiresNothingFromItsMainApplication() {
+    String env = "imgdef-inherit-unread";
+    String environmentId = createEnvironment(env);
+    String app = "imgdef-inh-unread";
+    put(app, env, "QITS_EDGE_ACME_ENABLED", "true", false);
+    put(app, env, "QUARKUS_TLS_RELOAD_PERIOD", "1m", false);
+    specs.script(
+        app,
+        DeploymentSpecParser.parse(
+            "variants: private\n"
+                + "image_defaults: QITS_EDGE_ACME_ENABLED=true, QUARKUS_TLS_RELOAD_PERIOD=1m\n",
+            "deployments.yml of " + app));
+    specs.scriptFailureAt(app, SpecSource.variantPath("private"), "does not parse");
+
+    postRelease("run-imgdef-inherit-unread", app);
+    awaitSettled(environmentId, 2);
+
+    assertEquals(PdDeploymentStatus.ACTIVE, newestStatus(app, environmentId));
+    assertEquals(
+        Map.of("QITS_EDGE_ACME_ENABLED", "true", "QUARKUS_TLS_RELOAD_PERIOD", "1m"),
+        valuesOf(app, env));
+    assertEquals(null, newestRetiredColumn(app, environmentId));
+  }
+
   @Test
   public void retireImageDefaultsComparesExactlyAndIsIdempotent() {
     String env = "imgdef-direct";
@@ -241,6 +327,23 @@ public class PdImageDefaultsRetirementTest {
   }
 
   // --- helpers -----------------------------------------------------------------------------------
+
+  /**
+   * The variant's inherited env as the swarm driver builds it ({@code SwarmDeploymentDriver
+   * #extrasOf}), off the main application's rows — what threw "holds no setting for" live.
+   */
+  private void assertVariantReadsItsRow(String app, String variantApp, String env) {
+    DeploymentDriver.InheritedSettings inherited = appliedSpecOf(variantApp).inherited();
+    assertEquals(
+        new DeploymentDriver.InheritedSettings(app, List.of("QITS_EDGE_ACME_ENABLED")), inherited);
+    ServiceExtras variantExtras =
+        ServiceExtras.of(extrasSource.forDeployment(variantApp, env), variantApp)
+            .withInheritedEnv(
+                ServiceExtras.of(extrasSource.forDeployment(app, env), app), inherited, env);
+    assertTrue(
+        variantExtras.env().contains("QITS_EDGE_ACME_ENABLED=true"),
+        variantExtras.env().toString());
+  }
 
   private void put(String app, String env, String key, String value, boolean secret) {
     settings.put(app, env, key, value, secret, "an operator");
