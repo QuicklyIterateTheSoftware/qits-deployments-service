@@ -235,7 +235,7 @@ public class EdgeRoutePusher {
   public EdgeRouteStatusDto status() {
     List<EdgeRouteStatusDto.EdgeTarget> targets = new ArrayList<>();
     boolean healthy = true;
-    for (String target : EdgeRouteTables.TARGETS) {
+    for (String target : EdgeRouteTables.PUSH_TARGETS) {
       String table = EdgeRouteTables.tableOf(target);
       Long version = stored(target).map(row -> row.version).orElse(null);
       Observed last = observed.get(target);

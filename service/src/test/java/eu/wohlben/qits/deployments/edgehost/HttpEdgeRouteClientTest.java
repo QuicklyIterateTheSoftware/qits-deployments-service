@@ -98,7 +98,7 @@ class HttpEdgeRouteClientTest {
     HttpEdgeRouteClient client = EdgeRouteClients.at(url);
 
     EdgeRouteException check =
-        assertThrows(EdgeRouteException.class, () -> client.check("public", "{}"));
+        assertThrows(EdgeRouteException.class, () -> client.check("private", "{}"));
     assertTrue(check.getMessage().contains("404"), check.getMessage());
     assertEquals(
         List.of("POST /edge-route-table/check Bearer " + EdgeRouteClients.BEARER), seen);

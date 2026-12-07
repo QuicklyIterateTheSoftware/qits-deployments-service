@@ -61,6 +61,9 @@ public class EdgeRouteCheck {
       }
       for (EdgeRouteTables.Prospect prospect : prospects.get()) {
         for (String target : EdgeRouteTables.targetsOf(prospect.table())) {
+          if (!EdgeRouteTables.PUSH_TARGETS.contains(target)) {
+            continue; // the public edge is sent no table any more (qits-3262), so it is not asked
+          }
           String reason = refusedBy(target, prospect.body());
           if (reason == null) {
             continue;

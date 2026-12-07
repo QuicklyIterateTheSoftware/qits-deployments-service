@@ -8,8 +8,8 @@ import java.util.List;
  * and every read of what an edge holds.
  *
  * @param healthy true when no target is {@code BEHIND} or {@code REFUSED}
- * @param targets one entry per push target, in push order: {@code public}, {@code private}, {@code
- *     overlay}
+ * @param targets one entry per push target, in push order: {@code private}, {@code overlay}; the
+ *     public edge is sent no table (qits-3262)
  */
 public record EdgeRouteStatusDto(boolean healthy, List<EdgeTarget> targets) {
 
@@ -32,7 +32,7 @@ public record EdgeRouteStatusDto(boolean healthy, List<EdgeTarget> targets) {
    * </ul>
    *
    * @param target the push target
-   * @param table the table it carries, {@code public} or {@code private}
+   * @param table the table it carries: {@code private} for both
    * @param version the stored version of that table, or null when none has been built
    * @param held the version the edge last said it holds, or null when unknown or none
    * @param state the verdict, as listed above

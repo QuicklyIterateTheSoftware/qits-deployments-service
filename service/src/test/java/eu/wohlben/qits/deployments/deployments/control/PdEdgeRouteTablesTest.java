@@ -279,12 +279,15 @@ class PdEdgeRouteTablesTest {
 
   // --- qits-3186: the edge is asked before the apply, and what each edge holds is reported -----
 
-  /** Release {@code application}, served at {@code /<application>} and on host {@code host}. */
+  /**
+   * Release {@code application}, served privately at {@code /<application>} and on host {@code
+   * host}: the private table is the one the edges are sent (qits-3262).
+   */
   private void releaseRouted(String application, String host) throws Exception {
     specs.script(
         application,
         DeploymentSpecParser.parse(
-            "routes: /" + application + "\nhost: " + host + "\n",
+            "routes: /" + application + "\nhost: " + host + "\nexposure: private\n",
             "deployments.yml of " + application));
     given()
         .header("Authorization", SuiteBearers.platform())
@@ -315,10 +318,10 @@ class PdEdgeRouteTablesTest {
   @Test
   void aDeploymentTheEdgeWouldRefuseTheTableForFailsBeforeItsApply() throws Exception {
     String environmentId = createEnvironment("edge-rt-refused");
-    driver.scriptLabelledServices(List.of(routed("qits-rt-i", "public", "rti")));
+    driver.scriptLabelledServices(List.of(routed("qits-rt-i", "private", "rti")));
     tables.rebuild(T1);
     String reason = "The edge-rt-refused host `rtj` is published by both qits-rt-i and qits-rt-j.";
-    edges.refuseTablesContaining("public", "qits-rt-j", reason);
+    edges.refuseTablesContaining("private", "qits-rt-j", reason);
 
     releaseRouted("qits-rt-j", "rtj");
 
@@ -329,21 +332,21 @@ class PdEdgeRouteTablesTest {
         "the edge's reason is the deployment's: " + deployment);
     assertEquals(List.of(), driver.applied(), "nothing was applied");
     assertTrue(
-        edges.checks().stream().anyMatch(check -> check.edge().equals("public")),
-        "the public edge was asked");
+        edges.checks().stream().anyMatch(check -> check.edge().equals("private")),
+        "the private edge was asked");
     assertEquals(
         List.of(),
-        edges.checks().stream().filter(check -> check.edge().equals("private")).toList(),
-        "the private table did not change, so no private-kind edge was asked");
+        edges.checks().stream().filter(check -> check.edge().equals("public")).toList(),
+        "the public edge is sent no table, so it is not asked (qits-3262)");
   }
 
   @Test
   void aTableTheEdgeAlreadyRefusesWithoutTheDeploymentDoesNotFailIt() throws Exception {
     String environmentId = createEnvironment("edge-rt-already");
-    driver.scriptLabelledServices(List.of(routed("qits-rt-k", "public", "rtk")));
+    driver.scriptLabelledServices(List.of(routed("qits-rt-k", "private", "rtk")));
     tables.rebuild(T1);
     // Some other application's clash: every table naming qits-rt-k is refused, the stored one too.
-    edges.refuseTablesContaining("public", "qits-rt-k", "someone else's clash");
+    edges.refuseTablesContaining("private", "qits-rt-k", "someone else's clash");
 
     releaseRouted("qits-rt-l", "rtl");
 
@@ -353,8 +356,7 @@ class PdEdgeRouteTablesTest {
   @Test
   void anEdgeThatCannotBeAskedDoesNotFailTheDeployment() throws Exception {
     String environmentId = createEnvironment("edge-rt-unasked");
-    edges.failWith("public", "404 from an edge without the door");
-    edges.failWith("private", "connection refused");
+    edges.failWith("private", "404 from an edge without the door");
     edges.failWith("overlay", "connection refused");
 
     releaseRouted("qits-rt-m", "rtm");
@@ -363,27 +365,32 @@ class PdEdgeRouteTablesTest {
   }
 
   @Test
+  @SuppressWarnings("unchecked")
   void anEdgeBehindOrRefusingTheStoredTableIsUnhealthy() {
-    driver.scriptLabelledServices(List.of(routed("qits-rt-n", "public", "rtn")));
+    driver.scriptLabelledServices(List.of(routed("qits-rt-n", "private", "rtn")));
     pusher.refresh();
     Map<String, Object> level = status();
     assertEquals(true, level.get("healthy"), level.toString());
 
-    // The public edge reports an older table than the stored one: BEHIND, until a push lands.
-    edges.reportHeld("public", version("public") - 1);
-    edges.failWith("public", "connection refused");
+    // The private edge reports an older table than the stored one: BEHIND, until a push lands.
+    edges.reportHeld("private", version("private") - 1);
+    edges.failWith("private", "connection refused");
     pusher.observe();
-    assertEquals("UNREACHABLE", target(status(), "public").get("state"));
-    edges.clearFailure("public");
-    edges.refuseTablesContaining("public", "qits-rt-n", "a rule of the edge's");
+    assertEquals("UNREACHABLE", target(status(), "private").get("state"));
+    edges.clearFailure("private");
+    edges.refuseTablesContaining("private", "qits-rt-n", "a rule of the edge's");
     pusher.observe();
     Map<String, Object> refused = status();
     assertEquals(false, refused.get("healthy"), refused.toString());
-    Map<String, Object> publicEdge = target(refused, "public");
-    assertEquals("REFUSED", publicEdge.get("state"));
-    assertEquals("a rule of the edge's", publicEdge.get("reason"));
-    assertEquals(false, publicEdge.get("healthy"));
-    assertEquals("HEALTHY", target(refused, "private").get("state"));
+    Map<String, Object> privateEdge = target(refused, "private");
+    assertEquals("REFUSED", privateEdge.get("state"));
+    assertEquals("a rule of the edge's", privateEdge.get("reason"));
+    assertEquals(false, privateEdge.get("healthy"));
+    assertEquals(
+        List.of("private", "overlay"),
+        ((List<Map<String, Object>>) refused.get("targets"))
+            .stream().map(entry -> entry.get("target")).toList(),
+        "the public edge is sent no table, so it is not reported (qits-3262)");
   }
 
   private static Map<String, Object> status() {
