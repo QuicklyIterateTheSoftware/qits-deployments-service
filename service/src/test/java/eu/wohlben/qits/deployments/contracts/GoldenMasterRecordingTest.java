@@ -388,6 +388,15 @@ class GoldenMasterRecordingTest {
               202,
               null,
               null),
+          // qits-3185: the serving version deployed again with its current settings.
+          new Interaction(
+              ProviderStates.AN_APPLICATION_RUNNING,
+              "redeployApplication",
+              "POST",
+              "/deployments/api/applications/{applicationId}/redeploy",
+              202,
+              null,
+              null),
           new Interaction(
               ProviderStates.AN_APPLICATION_RUNNING,
               "retireApplication",

@@ -849,6 +849,25 @@
           }
         },
         {
+          "operationId": "redeployApplication",
+          "method": "POST",
+          "path": "/deployments/api/applications/{applicationId}/redeploy",
+          "status": 202,
+          "file": "an-application-running-in-an-environment/redeployApplication.json",
+          "frozen": {
+            "ids": [
+              "$.environmentId",
+              "$.deploymentId"
+            ],
+            "instants": [],
+            "strings": [
+              "$.applicationId",
+              "$.applicationName"
+            ],
+            "listFilteredTo": null
+          }
+        },
+        {
           "operationId": "restartApplication",
           "method": "POST",
           "path": "/deployments/api/applications/{applicationId}/restart",

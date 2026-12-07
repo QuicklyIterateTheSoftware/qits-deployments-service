@@ -30,7 +30,7 @@ import org.eclipse.microprofile.openapi.annotations.responses.APIResponse;
 
 /**
  * Every application this component deploys, in one flat list — the environments' and the platform's
- * together — and the levers an operator has over one of them (the fifth, {@code start}, qits-2249).
+ * together — and the levers an operator has over one of them (the fifth, {@code start}, qits-2249; {@code redeploy}, qits-3185, which applies changed settings).
  *
  * <p>It is flat because a platform service carries no LINK into an environment: reading through the
  * environments would leave qits-platform-idp and this component out of it, which are the two a
@@ -132,6 +132,18 @@ public class PdApplicationController {
    * deployment row is read from the listing.
    */
   public record StartResponse(
+      String applicationId,
+      String applicationName,
+      String environmentId,
+      String deploymentId,
+      String version) {}
+
+  /**
+   * What the redeploy door queued (qits-3185) — never an outcome: {@code deploymentId} is the {@code
+   * ACTIVE} deployment whose {@code version} it deploys again with the current settings, and the new
+   * deployment row is read from the listing.
+   */
+  public record RedeployResponse(
       String applicationId,
       String applicationName,
       String environmentId,
@@ -275,6 +287,41 @@ public class PdApplicationController {
     return Response.accepted()
         .entity(
             new StartResponse(
+                queued.applicationId(),
+                queued.applicationName(),
+                queued.environmentId(),
+                queued.deploymentId(),
+                queued.version()))
+        .build();
+  }
+
+  /**
+   * Deploy one application in one tier again at the version it is serving — how a changed setting
+   * reaches it without a new release (qits-3185).
+   *
+   * <p>An ordinary deployment of that application alone, never the rest of its release: a new
+   * deployment request and row, the settings rendered again, the health-gated cutover, and no
+   * database move planned. Where {@code restart} replaces the tasks with the environment they
+   * already carry, this renders the environment again; where {@code start} replays the whole
+   * release as break-glass, this moves exactly the one application named.
+   *
+   * <p>202 like the other levers. Refused with a 409 while a deployment or a database move of it is
+   * in flight, when nothing of it is {@code ACTIVE}, for a version no request is on record for, and
+   * for this deployer itself.
+   */
+  @POST
+  @Path("/{applicationId}/redeploy")
+  @Operation(operationId = "redeployApplication", summary = "Deploy one application in one tier again at its serving version, with its current settings — no build, no new release")
+  @APIResponse(responseCode = "202", description = "Queued on the deploy worker; the ACTIVE deployment and the version it deploys again are named")
+  @APIResponse(responseCode = "400", description = "Not an application id")
+  @APIResponse(responseCode = "404", description = "Nothing has ever been deployed for this application, or its tier is gone")
+  @APIResponse(responseCode = "409", description = "A deployment or a database move of it is in flight, nothing of it is ACTIVE, no request is on record for its version, or it is this deployer itself")
+  public Response redeploy(
+      @PathParam("applicationId") String applicationId, @Context SecurityContext security) {
+    ApplicationScaling.RedeployAccepted queued = scaling.redeploy(applicationId, actor(security));
+    return Response.accepted()
+        .entity(
+            new RedeployResponse(
                 queued.applicationId(),
                 queued.applicationName(),
                 queued.environmentId(),
