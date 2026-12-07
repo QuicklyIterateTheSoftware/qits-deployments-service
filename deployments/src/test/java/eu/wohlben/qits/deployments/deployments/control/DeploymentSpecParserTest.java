@@ -1799,6 +1799,27 @@ class DeploymentSpecParserTest {
   }
 
   @Test
+  void certificateReloadIsReadBesideTlsWildcard() {
+    AccessShape restart = parse("tls: wildcard\ncertificate_reload: restart\n").access();
+    assertEquals(AccessShape.CertificateReload.RESTART, restart.certificateReload());
+    assertTrue(restart.restartsForCertificate());
+    AccessShape memory = parse("tls: wildcard\ncertificate_reload: memory\n").access();
+    assertFalse(memory.restartsForCertificate());
+    AccessShape absent = parse("tls: wildcard\n").access();
+    assertEquals(AccessShape.CertificateReload.MEMORY, absent.certificateReload());
+    assertEquals(AccessShape.CertificateReload.MEMORY, parse("").access().certificateReload());
+  }
+
+  @Test
+  void certificateReloadWithoutTlsOrWithAnotherWordIsRefused() {
+    String without = messageOf("certificate_reload: restart\n");
+    assertTrue(without.contains("`certificate_reload` needs `tls: wildcard`"), without);
+    assertTrue(without.contains("line 1"), without);
+    String word = messageOf("tls: wildcard\ncertificate_reload: reboot\n");
+    assertTrue(word.contains("`certificate_reload` must be `memory` or `restart`"), word);
+  }
+
+  @Test
   void theAccessKeysTakeOnlyTheirWords() {
     assertTrue(messageOf("ingress: tunnel\n").contains("`ingress` must be `edge` or `direct`"));
     assertTrue(messageOf("ingress:\n").contains("`ingress` must be `edge` or `direct`"));

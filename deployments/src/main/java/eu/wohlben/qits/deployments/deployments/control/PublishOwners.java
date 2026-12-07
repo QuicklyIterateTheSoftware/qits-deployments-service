@@ -8,6 +8,9 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import org.jboss.logging.Logger;
 
 /**
@@ -17,6 +20,15 @@ import org.jboss.logging.Logger;
  * application's declared publish of that port is dropped from its deployments with a WARN: the
  * yielding application's next release may still declare the port, and it must neither take it back
  * nor fail on a port somebody else binds. Release order then cannot cause a conflict.
+ *
+ * <p><b>The way back</b> ({@link #settle}). Every ACTIVE deployment sets the application's rows to
+ * what it publishes now. A port the taker no longer takes over — its file drops the key or the
+ * port, or it is decommissioned — is GIVEN BACK: the row then names the application it was taken
+ * from as holder and as {@code yielded_by} (a row whose two names are equal is a given-back port).
+ * The driver removes such a port from the taker's live service on that same update ({@link
+ * AccessShape#heldPorts}), and adds it to the original owner's live service on its next update,
+ * which the deployer queues at once. The original owner's own ACTIVE deployment then deletes the
+ * row: nothing is taken any more.
  */
 @ApplicationScoped
 public class PublishOwners {
@@ -58,6 +70,100 @@ public class PublishOwners {
   }
 
   /**
+   * After an ACTIVE deployment of {@code application} in {@code environmentId}: its rows become
+   * exactly what it takes over now.
+   *
+   * <ul>
+   *   <li>A port given back to it is deleted: this deployment published it again.
+   *   <li>A port it took over and still takes over ({@code takesOverFrom} set and the port in
+   *       {@code publishes}) stays its own; new ones are recorded.
+   *   <li>Any other port it took over is given back to the application it was taken from.
+   * </ul>
+   *
+   * @return the applications something was given back to, each with its ports; empty for nearly
+   *     every deployment. Never throws: a failure is a WARN and the next deployment tries again.
+   */
+  public Map<String, List<String>> settle(
+      String environmentId, String application, String takesOverFrom, List<String> publishes) {
+    if (environmentId == null || application == null) {
+      return Map.of();
+    }
+    try {
+      Set<String> keys = new TreeSet<>();
+      if (takesOverFrom != null && publishes != null) {
+        for (String publish : publishes) {
+          String key = portKey(publish);
+          if (key != null) {
+            keys.add(key);
+          }
+        }
+      }
+      Map<String, List<String>> givenBack =
+          QuarkusTransaction.requiringNew()
+              .call(
+                  () -> {
+                    Map<String, List<String>> back = new TreeMap<>();
+                    List<PdPublishOwner> held =
+                        PdPublishOwner.list(
+                            "environmentId = ?1 and applicationName = ?2",
+                            environmentId,
+                            application);
+                    for (PdPublishOwner row : held) {
+                      if (returned(row)) {
+                        row.delete();
+                        LOG.infof("%s publishes %s again itself", application, row.portKey);
+                      } else if (!keys.contains(row.portKey)) {
+                        LOG.infof(
+                            "%s no longer takes %s over: it goes back to %s",
+                            application, row.portKey, row.yieldedBy);
+                        back.computeIfAbsent(row.yieldedBy, ignored -> new ArrayList<>())
+                            .add(row.portKey);
+                        row.applicationName = row.yieldedBy;
+                        row.recordedAt = Instant.now();
+                      }
+                    }
+                    return back;
+                  });
+      if (takesOverFrom != null && publishes != null) {
+        record(environmentId, application, takesOverFrom, publishes);
+      }
+      return givenBack;
+    } catch (RuntimeException e) {
+      LOG.warnf(e, "Could not settle the ports %s holds", application);
+      return Map.of();
+    }
+  }
+
+  /** Whether {@code row} is a port given back to its original owner. */
+  static boolean returned(PdPublishOwner row) {
+    return row.applicationName != null && row.applicationName.equals(row.yieldedBy);
+  }
+
+  /**
+   * The ports {@code application} holds in {@code environmentId}, taken over or given back
+   * ({@link AccessShape#heldPorts}). Never throws: a read that fails yields nothing.
+   */
+  public Set<String> heldBy(String environmentId, String application) {
+    if (environmentId == null || application == null) {
+      return Set.of();
+    }
+    try {
+      Set<String> held = new TreeSet<>();
+      ownersIn(environmentId)
+          .forEach(
+              (port, owner) -> {
+                if (owner.equals(application)) {
+                  held.add(port);
+                }
+              });
+      return held;
+    } catch (RuntimeException e) {
+      LOG.warnf("Could not read the ports %s holds: %s", application, e.getMessage());
+      return Set.of();
+    }
+  }
+
+  /**
    * The ports of {@code environmentId} another application than {@code application} holds. Never
    * throws: a read that fails yields nothing.
    */
@@ -79,27 +185,21 @@ public class PublishOwners {
   }
 
   /**
-   * Forgets the ports {@code application} holds in {@code environmentId}: it was decommissioned,
-   * so another application may publish them again. Never throws.
+   * {@code application} was decommissioned in {@code environmentId}: every port it took over goes
+   * back to the application it was taken from ({@link #settle} with nothing taken over), and a
+   * port given back to it is forgotten. The original owner gets the port on its next update.
+   * Never throws.
    */
   public void release(String environmentId, String application) {
     if (environmentId == null || application == null) {
       return;
     }
-    try {
-      long removed =
-          QuarkusTransaction.requiringNew()
-              .call(
-                  () ->
-                      PdPublishOwner.delete(
-                          "environmentId = ?1 and applicationName = ?2",
-                          environmentId,
-                          application));
-      if (removed > 0) {
-        LOG.infof("%s no longer holds its %d taken-over port(s)", application, removed);
-      }
-    } catch (RuntimeException e) {
-      LOG.warnf("Could not forget the ports %s held: %s", application, e.getMessage());
+    Map<String, List<String>> back = settle(environmentId, application, null, List.of());
+    if (!back.isEmpty()) {
+      LOG.infof(
+          "%s was decommissioned: its taken-over ports go back %s; each gets them on its next"
+              + " deployment",
+          application, back);
     }
   }
 

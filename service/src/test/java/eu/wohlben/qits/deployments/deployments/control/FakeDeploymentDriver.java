@@ -193,6 +193,13 @@ public class FakeDeploymentDriver implements DeploymentDriver {
   }
 
   @Override
+  public Optional<eu.wohlben.qits.deployments.deployments.dto.ResolverDriftDto> resolverDrift() {
+    return Optional.of(
+        new eu.wohlben.qits.deployments.deployments.dto.ResolverDriftDto(
+            "2026-12-07T00:00:00Z", List.of("qits-edge-private"), List.of(), null, List.of()));
+  }
+
+  @Override
   public Optional<List<LabelledService>> labelledServices() {
     labelReads.incrementAndGet();
     return Optional.ofNullable(labelledServices);

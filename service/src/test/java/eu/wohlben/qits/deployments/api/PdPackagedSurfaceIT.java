@@ -269,6 +269,20 @@ public class PdPackagedSurfaceIT {
   }
 
   @Test
+  public void theResolverDriftReportIsServed() {
+    // A new response record (qits-3256): it is serialized by the build-time Jackson analysis only
+    // when ApiWireReflection names it. No docker here, so the report lists no service and says why.
+    person()
+        .when()
+        .get(SEGMENT + "/api/resolver-drift")
+        .then()
+        .statusCode(200)
+        .body("services", org.hamcrest.Matchers.empty())
+        .body("why", org.hamcrest.Matchers.containsString("could not list"))
+        .body("resolverApplications", org.hamcrest.Matchers.notNullValue());
+  }
+
+  @Test
   public void theReleaseIntakeIsAtTheAddressAReplayPostsTo() {
     // The manual door is fire-and-forget: a wrong path raises no error on either side and
     // deployments simply never happen, so the address is asserted from the artifact. An empty body

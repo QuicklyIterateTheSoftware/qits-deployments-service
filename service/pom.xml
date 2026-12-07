@@ -283,6 +283,12 @@
             <scope>test</scope>
         </dependency>
         <dependency>
+            <!-- qits-certificates' golden masters, for the public certificate read (qits-3258). -->
+            <groupId>${project.groupId}</groupId>
+            <artifactId>qits-certificates-golden-masters</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
             <!-- qits-projects' golden masters, for the project and wrapper reads (qits-2659). -->
             <groupId>${project.groupId}</groupId>
             <artifactId>qits-projects-golden-masters</artifactId>

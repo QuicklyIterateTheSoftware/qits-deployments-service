@@ -152,6 +152,12 @@ public class StoryProfile extends PdPackagedSurfaceIT.PackagedUnderTarget {
     // push runs on the deploy worker at boot and after every ACTIVE, and the shipped address is
     // https://egress.qits.${QITS_DOMAIN}. Refused at once, one WARN, and nothing recorded.
     overrides.put("qits.deployments.egress.url", EDGE_NOBODY_LISTENS + "/egress/api");
+
+    // qits-certificates' A1 (qits-3258), the same closed port: a `tls: wildcard` deployment asks
+    // for the certificate once and goes on without it when nobody answers.
+    overrides.put(
+        "qits.deployments.certificates.url",
+        EDGE_NOBODY_LISTENS + "/certificates/api/public-certificate");
     return overrides;
   }
 }

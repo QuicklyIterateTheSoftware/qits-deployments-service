@@ -1,5 +1,6 @@
 package eu.wohlben.qits.deployments.pacts;
 
+import eu.wohlben.qits.deployments.bus.PdCertificateSubscriber;
 import eu.wohlben.qits.deployments.bus.PdRepositoryRenamedSubscriber;
 import eu.wohlben.qits.deployments.bus.PdSoftwareReleaseSubscriber;
 import eu.wohlben.qits.eventstream.contracts.EventstreamPact;
@@ -22,7 +23,10 @@ class EventstreamPactTest {
 
   static final EventstreamPact PACT =
       EventstreamPact.forConsumer("qits-deployments-service")
-          .listeners(new PdRepositoryRenamedSubscriber(), new PdSoftwareReleaseSubscriber())
+          .listeners(
+              new PdRepositoryRenamedSubscriber(),
+              new PdSoftwareReleaseSubscriber(),
+              new PdCertificateSubscriber())
           .publishes(true)
           .guard(
               Path.of("target/classes"),

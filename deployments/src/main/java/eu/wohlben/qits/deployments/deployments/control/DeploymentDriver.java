@@ -268,6 +268,31 @@ public interface DeploymentDriver {
   /** The certificate key file, under {@link #TLS_MOUNT_TARGET}. */
   String TLS_KEY_VARIABLE = "QITS_TLS_KEY_FILE";
 
+  /**
+   * The full host names a {@code tls: wildcard} service serves, comma-separated (qits-3258): the
+   * certificate library takes a new certificate only when it covers one of them that the held one
+   * does not. Stated only when there is at least one.
+   */
+  String SERVED_HOSTS_VARIABLE = "QITS_SERVED_HOSTS";
+
+  /**
+   * The resource name of the public certificate a {@code tls: wildcard} service is handed
+   * (qits-3258): {@code QITS_RESOURCE_CERTIFICATE_PEM}, {@code _KEY} and {@code _SERIAL}.
+   */
+  String CERTIFICATE_RESOURCE = "certificate";
+
+  /** {@code certificate_reload: restart} (qits-3258). Written only for such a service. */
+  String CERTIFICATE_RELOAD_LABEL = "qits.platform.deployments.certificate-reload";
+
+  /**
+   * The serial of the certificate the service was last handed (qits-3258). Written when a
+   * deployment fetched one; kept when a deployment could not; removed with {@code tls: wildcard}.
+   */
+  String CERTIFICATE_SERIAL_LABEL = "qits.platform.deployments.certificate-serial";
+
+  /** {@link #SERVED_HOSTS_VARIABLE}'s value, on the service (qits-3258). */
+  String SERVED_HOSTS_LABEL = "qits.platform.deployments.served-hosts";
+
   /** The upstream port a spec that states none is served on — the parser's own default. */
   int DEFAULT_UPSTREAM_PORT = 8080;
 
@@ -407,6 +432,14 @@ public interface DeploymentDriver {
    */
   default boolean labelService(String service, RouteLabels routing) {
     return false;
+  }
+
+  /**
+   * The resolver drift report (qits-3256): each private service's live {@code --dns} list against
+   * the one a deployment would hand it now. Read-only. Empty for a driver that sets no resolvers.
+   */
+  default Optional<eu.wohlben.qits.deployments.deployments.dto.ResolverDriftDto> resolverDrift() {
+    return Optional.empty();
   }
 
   /**
@@ -1787,6 +1820,16 @@ public interface DeploymentDriver {
       return new ResourceBinding(
           name,
           List.of(new Value("URL", url), new Value("USERNAME", username), new Value("PASSWORD", password)));
+    }
+
+    /**
+     * The public certificate (qits-3258): {@code PEM} (leaf and intermediates), {@code KEY}
+     * (PKCS#8) and {@code SERIAL}, in that order, under {@link #CERTIFICATE_RESOURCE}.
+     */
+    public static ResourceBinding certificate(String chainPem, String keyPem, String serial) {
+      return new ResourceBinding(
+          CERTIFICATE_RESOURCE,
+          List.of(new Value("PEM", chainPem), new Value("KEY", keyPem), new Value("SERIAL", serial)));
     }
 
     /** The idp-client shape: {@code URL}, {@code CLIENT_ID}, {@code CLIENT_SECRET}, in that order. */

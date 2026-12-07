@@ -18,6 +18,9 @@ import eu.wohlben.qits.deployments.edgehost.EdgeRouteClients;
 import eu.wohlben.qits.deployments.edgehost.HttpEdgeRouteClient;
 import eu.wohlben.qits.deployments.egresshost.EgressGrantClients;
 import eu.wohlben.qits.deployments.egresshost.HttpEgressGrantClient;
+import eu.wohlben.qits.deployments.certificateshost.HttpPublicCertificateSource;
+import eu.wohlben.qits.deployments.certificateshost.PublicCertificateSources;
+import eu.wohlben.qits.deployments.deployments.control.PublicCertificateSource;
 import eu.wohlben.qits.deployments.githost.GitHostSources;
 import eu.wohlben.qits.deployments.githost.GitHostSpecSource;
 import eu.wohlben.qits.deployments.githost.IdpGitHostBearer;
@@ -63,6 +66,8 @@ import java.util.Map;
  *       deployment's apply (qits-3186);
  *   <li>{@link #EGRESS} — {@code HttpEgressGrantClient}'s push of the egress grant table to
  *       qits-egress and its read of the version qits-egress holds (epic qits-2523);
+ *   <li>{@link #CERTIFICATES} — {@code HttpPublicCertificateSource}'s read of the public
+ *       certificate a {@code tls: wildcard} deployment is handed (qits-3258);
  *   <li>{@link #PROJECTS} — {@code HttpProjectDirectory}'s reads of the projects, each project's
  *       wrapper and a repository's name, for the projects' egress grants (qits-2659).
  * </ul>
@@ -588,6 +593,58 @@ public final class Contracts {
                   assertEquals(
                       java.util.OptionalLong.empty(), egress(url, recorded.params()).heldVersion())));
 
+  // --- qits-certificates -----------------------------------------------------------------------
+
+  static final GoldenMasters CERTIFICATES_MASTERS =
+      GoldenMasters.of("qits-certificates-service", "qits-certificates");
+
+  static final String A_PUBLIC_CERTIFICATE_IS_HELD = "a public certificate is held";
+  static final String NO_PUBLIC_CERTIFICATE_YET = "no public certificate yet";
+
+  /**
+   * A {@code tls: wildcard} deployment reads the public certificate with its key (qits-3258, A1),
+   * once per deployment, presenting the deployer's own {@code qits:system} bearer.
+   */
+  private static GoldenInteraction publicCertificateRow(String state) {
+    return GoldenInteraction.of(Trigger.event("SoftwareRelease"), state, "getPublicCertificate")
+        .header("Authorization", "{authorization}");
+  }
+
+  private static PublicCertificateSource certificates(String url, Map<String, String> params) {
+    return PublicCertificateSources.at(
+        url + "/certificates/api/public-certificate",
+        params.get("authorization").substring("Bearer ".length()));
+  }
+
+  public static final Contract CERTIFICATES =
+      Contract.of(
+          CERTIFICATES_MASTERS,
+          // The certificate, its chain and its key: what the service is handed.
+          Check.of(
+              HttpPublicCertificateSource.class,
+              "fetch",
+              publicCertificateRow(A_PUBLIC_CERTIFICATE_IS_HELD)
+                  .consumes("serial", "names", "chain", "key"),
+              (url, recorded) -> {
+                PublicCertificateSource.Held held = certificates(url, recorded.params()).fetch();
+                assertEquals(recorded.params().get("serial"), held.serial());
+                assertFalse(held.names().isEmpty(), "names");
+                assertNotNull(held.chainPem(), "chain");
+                assertNotNull(held.keyPem(), "key");
+              }),
+          // None held yet: 503, and the deployment goes on without one.
+          Check.of(
+              HttpPublicCertificateSource.class,
+              "fetch",
+              publicCertificateRow(NO_PUBLIC_CERTIFICATE_YET),
+              (url, recorded) -> {
+                PublicCertificateSource.PublicCertificateException refused =
+                    org.junit.jupiter.api.Assertions.assertThrows(
+                        PublicCertificateSource.PublicCertificateException.class,
+                        () -> certificates(url, recorded.params()).fetch());
+                assertTrue(refused.getMessage().contains("503"), refused.getMessage());
+              }));
+
   // --- qits-projects ---------------------------------------------------------------------------
 
   static final GoldenMasters PROJECTS_MASTERS =
@@ -726,6 +783,6 @@ public final class Contracts {
 
   /** Every contract this repository holds. */
   public static List<Contract> all() {
-    return List.of(IDP, GITHOST, ARTIFACTS, EDGE, EGRESS, PROJECTS);
+    return List.of(IDP, GITHOST, ARTIFACTS, EDGE, EGRESS, CERTIFICATES, PROJECTS);
   }
 }

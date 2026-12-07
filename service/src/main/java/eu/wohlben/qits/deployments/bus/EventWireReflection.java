@@ -45,6 +45,9 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
  *       address nobody is watching until a release holds sixty minutes at a URL nothing serves.
  * </ul>
  *
+ * <p>{@link PdCertificateSubscriber}'s two payloads, qits-certificates' {@code CertificateIssued} and
+ * {@code CertificateExpiring} (qits-3258), are on it too.
+ *
  * <p><b>The PUBLISHING path joined it when this component got events of its own to announce</b>, and
  * it is the four lifecycle records, their nested endpoint record, and a pair from the library:
  *
@@ -75,6 +78,8 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
       EventFrame.class,
       PdSoftwareReleaseSubscriber.SoftwareReleasePayload.class,
       PdRepositoryRenamedSubscriber.RepositoryRenamedPayload.class,
+      PdCertificateSubscriber.CertificateIssuedPayload.class,
+      PdCertificateSubscriber.CertificateExpiringPayload.class,
       EventEnvelope.class,
       DeploymentQueued.class,
       DeploymentStarted.class,

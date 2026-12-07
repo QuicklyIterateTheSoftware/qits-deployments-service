@@ -8,6 +8,7 @@ import eu.wohlben.qits.deployments.deployments.control.PublicClaimTables;
 import eu.wohlben.qits.deployments.deployments.dto.EdgeRouteStatusDto;
 import eu.wohlben.qits.deployments.deployments.dto.EdgeRouteTableDto;
 import eu.wohlben.qits.deployments.deployments.dto.EgressGrantTableDto;
+import eu.wohlben.qits.deployments.deployments.dto.ResolverDriftDto;
 import eu.wohlben.qits.deployments.deployments.dto.SplitCheckDto;
 import eu.wohlben.qits.deployments.deployments.dto.PdDatabaseMoveDto;
 import eu.wohlben.qits.deployments.deployments.dto.PdDecommissionDto;
@@ -101,6 +102,8 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
       PublicClaimTableDto.Claim.class,
       PublicClaimTableDto.Refused.class,
       PublicClaimTables.Content.class,
+      ResolverDriftDto.class,
+      ResolverDriftDto.DriftedService.class,
       SplitCheckDto.class,
       SplitCheckDto.Bridged.class,
       SplitCheckDto.Misplaced.class,

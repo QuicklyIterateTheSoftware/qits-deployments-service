@@ -239,6 +239,11 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
    * <p>A service with no mounts prints nothing, which is the honest answer and the one that makes a
    * declaration reach an application that never had a volume.
    */
+  /** The subpath of the live mount at the certificate target (qits-3260), empty for none. */
+  static final String SPEC_TLS_SUBPATH_FORMAT =
+      "{{range .Spec.TaskTemplate.ContainerSpec.Mounts}}{{if eq .Target \"/run/qits/tls\"}}"
+          + "{{with .VolumeOptions}}{{.Subpath}}{{end}}{{end}}{{end}}";
+
   static final String SPEC_MOUNTS_FORMAT =
       "{{range .Spec.TaskTemplate.ContainerSpec.Mounts}}{{.Source}}|{{.Target}}{{println}}{{end}}";
 
@@ -677,13 +682,42 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
   @ConfigProperty(name = "qits.deployments.tls.volume", defaultValue = "qits-edge-letsencrypt")
   String tlsVolume = "qits-edge-letsencrypt";
 
+  /**
+   * The directory of {@link #tlsVolume} that is mounted, docker's {@code volume-subpath} — {@code
+   * current} shipped, so a service never sees the ACME account key or older generations. Empty
+   * mounts the whole volume. docker resolves a symlink here when the task starts, so with {@code
+   * current} the mount holds one generation (see {@code CertificateRollout}).
+   */
+  @ConfigProperty(name = "qits.deployments.tls.volume-subpath")
+  Optional<String> tlsVolumeSubpath = Optional.of("current");
+
   /** The certificate chain, relative to the mount — {@code QITS_TLS_CERT_FILE}. */
-  @ConfigProperty(name = "qits.deployments.tls.cert-file", defaultValue = "current/lets-encrypt.crt")
-  String tlsCertFile = "current/lets-encrypt.crt";
+  @ConfigProperty(name = "qits.deployments.tls.cert-file", defaultValue = "lets-encrypt.crt")
+  String tlsCertFile = "lets-encrypt.crt";
 
   /** The key, relative to the mount — {@code QITS_TLS_KEY_FILE}. */
-  @ConfigProperty(name = "qits.deployments.tls.key-file", defaultValue = "current/lets-encrypt.key")
-  String tlsKeyFile = "current/lets-encrypt.key";
+  @ConfigProperty(name = "qits.deployments.tls.key-file", defaultValue = "lets-encrypt.key")
+  String tlsKeyFile = "lets-encrypt.key";
+
+  /** A subpath docker can take: relative, no {@code ..}, nothing a {@code --mount} list splits on. */
+  private static final java.util.regex.Pattern TLS_SUBPATH =
+      java.util.regex.Pattern.compile("[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*");
+
+  /** {@link #tlsVolumeSubpath}, checked; null for the whole volume. Throws on a bad value. */
+  String tlsSubpath() {
+    String value = tlsVolumeSubpath == null ? "" : tlsVolumeSubpath.orElse("").strip();
+    if (value.isEmpty()) {
+      return null;
+    }
+    if (!TLS_SUBPATH.matcher(value).matches()
+        || java.util.Arrays.asList(value.split("/")).contains("..")
+        || java.util.Arrays.asList(value.split("/")).contains(".")) {
+      throw new IllegalArgumentException(
+          "qits.deployments.tls.volume-subpath must be a relative path inside the volume, not "
+              + value);
+    }
+    return value;
+  }
 
   /**
    * How long a {@link #derivedUpstreams} answer is reused (qits-2586): a burst of applies costs the
@@ -1026,11 +1060,36 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     // `takes_over_publishes_from:` (qits-3259 T1.3): the image is already pulled (by digest when
     // stop-first); the yielding application gives the ports up and its old task exits; only then
     // does this service get them — created with them, or updated with --publish-add.
+    boolean tookOver = false;
     if (!self && spec.access().takesOverPublishesFrom() != null) {
       List<ServiceExtras.Publish> wanted = shapeOf(spec, extrasOf(spec)).publishes();
       takeOverPorts(spec, wanted);
       if (updating) {
         argv = withPublishAdditions(argv, missingPublishes(target, wanted), spec.publishMode());
+      }
+      tookOver = true;
+    }
+    // The ports pd_publish_owner records this application as holding (qits-3259): an update
+    // never states published ports, so a held port it no longer declares is removed (a taker
+    // at its standby version), and one it declares and lacks is added (an original owner a port
+    // was given back to). Every other service has none, and its argv is unchanged.
+    if (updating && !self && !spec.access().heldPorts().isEmpty()) {
+      HeldPortDelta held =
+          heldPortDelta(
+              livePorts(target),
+              shapeOf(spec, extrasOf(spec)).publishes(),
+              spec.access().heldPorts(),
+              !tookOver);
+      if (!held.removals().isEmpty()) {
+        LOG.infof("%s gives up %s, which it no longer declares", target, held.removals());
+        argv = withPublishRemovals(argv, held.removals());
+      }
+      if (!held.additions().isEmpty()) {
+        LOG.infof(
+            "%s publishes %s again",
+            target,
+            held.additions().stream().map(ServiceExtras.Publish::portKey).toList());
+        argv = withPublishAdditions(argv, held.additions(), spec.publishMode());
       }
     }
     // Asked before the update, which restores the replica count: a service standing at 0 has no
@@ -1167,6 +1226,59 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
         return;
       }
     }
+  }
+
+  /** What an update does to the held ports: live lines to remove, publishes to add. */
+  record HeldPortDelta(List<String> removals, List<ServiceExtras.Publish> additions) {}
+
+  /**
+   * The held-port delta of one update (qits-3259), package-private for the argv test: each live
+   * port ({@link #SPEC_PORTS_FORMAT} line) that is held and not wanted goes; with {@code
+   * addMissing}, each wanted publish that is held and not live comes.
+   */
+  static HeldPortDelta heldPortDelta(
+      List<String> live,
+      List<ServiceExtras.Publish> wanted,
+      Set<String> held,
+      boolean addMissing) {
+    Set<String> wantedKeys = new HashSet<>();
+    wanted.forEach(publish -> wantedKeys.add(publish.portKey()));
+    Set<String> liveKeys = new HashSet<>();
+    List<String> removals = new ArrayList<>();
+    for (String line : live) {
+      String key = portKeyOfLive(line);
+      liveKeys.add(key);
+      if (held.contains(key) && !wantedKeys.contains(key)) {
+        removals.add(line.strip());
+      }
+    }
+    List<ServiceExtras.Publish> additions = new ArrayList<>();
+    if (addMissing) {
+      for (ServiceExtras.Publish publish : wanted) {
+        if (held.contains(publish.portKey()) && !liveKeys.contains(publish.portKey())) {
+          additions.add(publish);
+        }
+      }
+    }
+    return new HeldPortDelta(List.copyOf(removals), List.copyOf(additions));
+  }
+
+  /** {@code argv} with {@code --publish-rm} per live port line, right after {@code --detach}. */
+  static List<String> withPublishRemovals(List<String> argv, List<String> removals) {
+    if (removals.isEmpty()) {
+      return argv;
+    }
+    List<String> flags = new ArrayList<>();
+    for (String port : removals) {
+      flags.add("--publish-rm");
+      flags.add(port);
+    }
+    int at = argv.indexOf("--detach");
+    int insert = at < 0 ? Math.min(3, argv.size()) : at + 1;
+    List<String> spliced = new ArrayList<>(argv.subList(0, insert));
+    spliced.addAll(flags);
+    spliced.addAll(argv.subList(insert, argv.size()));
+    return List.copyOf(spliced);
   }
 
   /** A live service's published ports with their mode, {@code <published>/<protocol> <mode>}. */
@@ -2414,11 +2526,36 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     }
     extras(service, extras, spec.publishMode(), declaredTargets);
     // The placement and routing labels, on the SERVICE alone (qits-2174) — see `serviceLabels`.
-    return withServiceLabels(
-        withUpdateParallelism(SwarmArgv.serviceCreate(runtime, service.build()), spec),
-        serviceLabels(spec, networks),
-        "--label",
-        List.of());
+    return withTlsSubpath(
+        withServiceLabels(
+            withUpdateParallelism(SwarmArgv.serviceCreate(runtime, service.build()), spec),
+            serviceLabels(spec, networks),
+            "--label",
+            List.of()),
+        // A `volumes:` entry at the target is the repository's own and is never narrowed.
+        spec.access().tlsWildcard() && !volumesDeclare(spec, TLS_MOUNT_TARGET)
+            ? tlsVolume.strip()
+            : null,
+        tlsSubpath());
+  }
+
+  /**
+   * {@code argv} with the certificate mount narrowed to {@code subpath} (docker's {@code
+   * volume-subpath}). The driver library's mount has no subpath, so its spelling is rewritten here.
+   * Package-private for the argv test.
+   */
+  static List<String> withTlsSubpath(List<String> argv, String tlsVolume, String subpath) {
+    if (tlsVolume == null || subpath == null) {
+      return argv;
+    }
+    String whole = Mount.volume(tlsVolume, TLS_MOUNT_TARGET, true).spelling();
+    List<String> out = new ArrayList<>(argv.size());
+    for (int i = 0; i < argv.size(); i++) {
+      String token = argv.get(i);
+      boolean isMount = i > 0 && "--mount".equals(argv.get(i - 1)) && whole.equals(token);
+      out.add(isMount ? tlsMountSpelling(tlsVolume, subpath) : token);
+    }
+    return List.copyOf(out);
   }
 
   /**
@@ -2762,6 +2899,11 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     if (!wantsPrivateEdgeResolvers(spec)) {
       return NOT_ASKED;
     }
+    return wantedResolvers();
+  }
+
+  /** The resolver list a private service gets now — see {@link #privateEdgeResolvers}. */
+  Resolvers wantedResolvers() {
     try {
       EdgeVip edge = resolverVip();
       if (edge.vip() == null) {
@@ -2794,6 +2936,67 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     } catch (RuntimeException e) {
       return new Resolvers(List.of(), String.valueOf(e.getMessage()));
     }
+  }
+
+  /**
+   * The resolver drift report (qits-3256): every private service this component deployed that is
+   * not an edge, with its live {@code --dns} list and what its next deployment does about it
+   * ({@link #resolverMove(List, List)}). Read-only: one {@code service inspect} per service, no
+   * write. When the services cannot be listed, the report lists none and {@code why} says so.
+   */
+  @Override
+  public Optional<eu.wohlben.qits.deployments.deployments.dto.ResolverDriftDto> resolverDrift() {
+    Optional<List<LabelledService>> services = labelledServices();
+    Resolvers wanted = wantedResolvers();
+    if (services.isEmpty()) {
+      return Optional.of(
+          new eu.wohlben.qits.deployments.deployments.dto.ResolverDriftDto(
+              clock.instant().toString(),
+              resolverApplications(),
+              wanted.servers(),
+              "the runtime could not list its services"
+                  + (wanted.found() ? "" : "; " + wanted.why()),
+              List.of()));
+    }
+    Set<String> edges = new HashSet<>(resolverApplications());
+    edges.add(PUBLIC_EDGE_APPLICATION);
+    if (privateEdgeApplication != null && !privateEdgeApplication.isBlank()) {
+      edges.add(privateEdgeApplication.strip());
+    }
+    List<LabelledService> ordered = new ArrayList<>(services.get());
+    ordered.sort(java.util.Comparator.comparing(LabelledService::service));
+    List<eu.wohlben.qits.deployments.deployments.dto.ResolverDriftDto.DriftedService> rows =
+        new ArrayList<>();
+    for (LabelledService service : ordered) {
+      String application = service.label(APP_NAME_LABEL);
+      if (application == null
+          || edges.contains(application)
+          || Exposure.PUBLIC.wire().equals(service.label(EXPOSURE_LABEL))) {
+        continue;
+      }
+      Optional<List<String>> live = liveNameservers(service.service());
+      String verdict;
+      if (live.isEmpty()) {
+        verdict = "unreadable";
+      } else if (live.get().isEmpty()) {
+        verdict = "none";
+      } else if (!wanted.found()) {
+        verdict = "unknown";
+      } else {
+        ResolverMove move = resolverMove(live.get(), wanted.servers());
+        verdict = move.recreate() != null ? "recreate" : move.rolling() ? "rolling" : "match";
+      }
+      rows.add(
+          new eu.wohlben.qits.deployments.deployments.dto.ResolverDriftDto.DriftedService(
+              service.service(), application, live.orElse(List.of()), verdict));
+    }
+    return Optional.of(
+        new eu.wohlben.qits.deployments.deployments.dto.ResolverDriftDto(
+            clock.instant().toString(),
+            resolverApplications(),
+            wanted.servers(),
+            wanted.found() ? null : wanted.why(),
+            rows));
   }
 
   /**
@@ -3614,14 +3817,44 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     }
     List<String> live = lines(inspected.output());
     List<String> removals = new ArrayList<>(retiredMountRemovals(spec, name, live));
+    // The certificate volume mounted whole at another target that nothing states any more: a
+    // repository that moved from a `volumes: shared:qits-edge-letsencrypt:…` line to `tls:
+    // wildcard` would otherwise keep the whole volume, the ACME account key with it, until a
+    // recreate (qits-3260 review). Named by source, never a diff of everything undeclared.
+    for (String target : undeclaredCertificateMounts(spec, tlsVolume.strip(), live)) {
+      LOG.infof("%s no longer declares the certificate volume at %s; that mount goes", name, target);
+      removals.add(target);
+    }
+    String volume = DeploymentIdentifiers.requireVolumeSource(tlsVolume.strip());
+    String subpath = tlsSubpath();
+    // The subpath a live certificate mount has, asked only when it decides something: a live
+    // mount of the whole volume is narrowed by the next deployment (qits-3260 review).
+    String liveSubpath = null;
+    if (spec.access().tlsWildcard()
+        && !volumesDeclare(spec, TLS_MOUNT_TARGET)
+        && volume.equals(liveSourceAt(live, TLS_MOUNT_TARGET))) {
+      ContainerProcess.Result read =
+          run(SwarmArgv.serviceInspect(runtime, name, SPEC_TLS_SUBPATH_FORMAT), INSPECT_TIMEOUT);
+      if (read.exitCode() != 0 || read.timedOut()) {
+        LOG.warnf(
+            "Could not read the certificate mount of %s, so it stays as it is one more deployment:"
+                + " %s",
+            name, read.output());
+        liveSubpath = subpath;
+      } else {
+        liveSubpath = read.output() == null || read.output().isBlank() ? null : read.output().strip();
+      }
+    }
     TlsDelta tls =
         tlsDelta(
             spec.access().tlsWildcard(),
             volumesDeclare(spec, TLS_MOUNT_TARGET),
             // Asked only when the answer decides a removal: it reads the extras snapshot.
             () -> bindsOrConfigDeclare(spec, TLS_MOUNT_TARGET),
-            DeploymentIdentifiers.requireVolumeSource(tlsVolume.strip()),
-            live);
+            volume,
+            live,
+            subpath,
+            liveSubpath);
     if (!tls.additions().isEmpty()) {
       LOG.infof("%s mounts the platform certificate at %s", name, TLS_MOUNT_TARGET);
     }
@@ -3630,6 +3863,39 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     }
     removals.addAll(tls.removals());
     return new MountDelta(List.copyOf(removals), tls.additions());
+  }
+
+  /**
+   * The targets other than {@link DeploymentDriver#TLS_MOUNT_TARGET} where {@code liveMounts} hold
+   * {@code tlsVolume} and nothing the spec states puts a mount (declared volumes, binds, deployment
+   * config). Package-private for the argv test.
+   */
+  List<String> undeclaredCertificateMounts(ServiceSpec spec, String tlsVolume, List<String> live) {
+    List<String> found = new ArrayList<>();
+    // An edge owns the volume: never touched here, whatever a snapshot read says.
+    String application = spec.applicationName();
+    if (application == null
+        || application.startsWith(PUBLIC_EDGE_APPLICATION)
+        || resolverApplications().contains(application)
+        || (privateEdgeApplication != null && application.equals(privateEdgeApplication.strip()))) {
+      return found;
+    }
+    for (String line : live) {
+      int bar = line.lastIndexOf('|');
+      if (bar <= 0) {
+        continue;
+      }
+      String source = line.substring(0, bar).strip();
+      String target = line.substring(bar + 1).strip();
+      if (!source.equals(tlsVolume) || target.equals(TLS_MOUNT_TARGET)) {
+        continue;
+      }
+      if (volumesDeclare(spec, target) || bindsOrConfigDeclare(spec, target)) {
+        continue;
+      }
+      found.add(target);
+    }
+    return found;
   }
 
   /** Whether the repository's own {@code volumes:} put a mount at {@code target}. */
@@ -3672,15 +3938,31 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
       java.util.function.BooleanSupplier bindsOrConfigDeclare,
       String tlsVolume,
       List<String> liveMounts) {
+    return tlsDelta(
+        tlsWildcard, volumesDeclare, bindsOrConfigDeclare, tlsVolume, liveMounts, null, null);
+  }
+
+  /**
+   * The same with the subpath: a live mount of the configured volume whose subpath is not the
+   * wanted one is added again, which replaces it (the same target) by a rolling update.
+   */
+  static TlsDelta tlsDelta(
+      boolean tlsWildcard,
+      boolean volumesDeclare,
+      java.util.function.BooleanSupplier bindsOrConfigDeclare,
+      String tlsVolume,
+      List<String> liveMounts,
+      String subpath,
+      String liveSubpath) {
     TlsDelta none = new TlsDelta(List.of(), List.of());
     if (volumesDeclare) {
       return none;
     }
     String liveSource = liveSourceAt(liveMounts, TLS_MOUNT_TARGET);
     if (tlsWildcard) {
-      return tlsVolume.equals(liveSource)
+      return tlsVolume.equals(liveSource) && java.util.Objects.equals(subpath, liveSubpath)
           ? none
-          : new TlsDelta(List.of(), List.of(tlsMountSpelling(tlsVolume)));
+          : new TlsDelta(List.of(), List.of(tlsMountSpelling(tlsVolume, subpath)));
     }
     if (!tlsVolume.equals(liveSource) || bindsOrConfigDeclare.getAsBoolean()) {
       return none;
@@ -3706,7 +3988,13 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
 
   /** The certificate mount as {@code --mount}/{@code --mount-add} spells it (qits-3260). */
   static String tlsMountSpelling(String volume) {
-    return Mount.volume(volume, TLS_MOUNT_TARGET, true).spelling();
+    return tlsMountSpelling(volume, null);
+  }
+
+  /** The same, narrowed to {@code subpath} when one is given. */
+  static String tlsMountSpelling(String volume, String subpath) {
+    String whole = Mount.volume(volume, TLS_MOUNT_TARGET, true).spelling();
+    return subpath == null ? whole : whole + ",volume-subpath=" + subpath;
   }
 
   /** {@code argv} with {@code --mount-add <spelling>} per addition, right after {@code --detach}. */
@@ -4092,7 +4380,29 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     if (spec.access().publicName()) {
       labels.add(PUBLIC_NAME_LABEL + "=true");
     }
+    // The certificate labels (qits-3258): what the restart rollout reads back.
+    if (spec.access().restartsForCertificate()) {
+      labels.add(CERTIFICATE_RELOAD_LABEL + "=restart");
+    }
+    if (spec.access().tlsWildcard() && !spec.access().servedHosts().isEmpty()) {
+      labels.add(SERVED_HOSTS_LABEL + "=" + String.join(",", spec.access().servedHosts()));
+    }
+    String serial = certificateSerial(spec);
+    if (spec.access().tlsWildcard() && serial != null) {
+      labels.add(CERTIFICATE_SERIAL_LABEL + "=" + serial);
+    }
     return List.copyOf(labels);
+  }
+
+  /** The serial of the certificate this spec hands the service, or null when it hands none. */
+  static String certificateSerial(ServiceSpec spec) {
+    for (ResourceBinding binding : spec.resources()) {
+      if (CERTIFICATE_RESOURCE.equals(binding.name())) {
+        String serial = binding.value("SERIAL");
+        return serial == null || serial.isBlank() ? null : serial;
+      }
+    }
+    return null;
   }
 
   /**
@@ -4109,6 +4419,17 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     }
     if (!spec.access().publicName()) {
       absent.add(PUBLIC_NAME_LABEL);
+    }
+    if (!spec.access().restartsForCertificate()) {
+      absent.add(CERTIFICATE_RELOAD_LABEL);
+    }
+    if (!spec.access().tlsWildcard() || spec.access().servedHosts().isEmpty()) {
+      absent.add(SERVED_HOSTS_LABEL);
+    }
+    // The serial stays when a deployment could not fetch a certificate: the service keeps the
+    // one it carries, and the label says which.
+    if (!spec.access().tlsWildcard()) {
+      absent.add(CERTIFICATE_SERIAL_LABEL);
     }
     return List.copyOf(absent);
   }
@@ -4414,6 +4735,10 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     if (spec.access().tlsWildcard()) {
       variables.add(TLS_CERT_VARIABLE + "=" + TLS_MOUNT_TARGET + "/" + tlsCertFile.strip());
       variables.add(TLS_KEY_VARIABLE + "=" + TLS_MOUNT_TARGET + "/" + tlsKeyFile.strip());
+      // The names it serves (qits-3258), for the certificate library's rule.
+      if (!spec.access().servedHosts().isEmpty()) {
+        variables.add(SERVED_HOSTS_VARIABLE + "=" + String.join(",", spec.access().servedHosts()));
+      }
     }
     for (ResourceBinding binding : spec.resources()) {
       String key =
@@ -4664,6 +4989,9 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     if (spec.access().tlsWildcard()) {
       stated.add(TLS_CERT_VARIABLE);
       stated.add(TLS_KEY_VARIABLE);
+      if (!spec.access().servedHosts().isEmpty()) {
+        stated.add(SERVED_HOSTS_VARIABLE);
+      }
     }
     for (String variable : extras.env()) {
       int equals = variable.indexOf('=');

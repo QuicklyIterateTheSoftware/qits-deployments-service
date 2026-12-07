@@ -99,6 +99,7 @@ tls: wildcard                        # the service serves TLS itself: the certif
 public_name: true                    # qits-public only: qits-dns writes its host as a public name
 dns_resolver: true                   # the service IS a resolver (qits-dns): never handed --dns
 takes_over_publishes_from: qits-edge-private   # that application gives up these ports first
+certificate_reload: restart          # needs tls: wildcard; default memory: the service reloads the certificate itself
 ```
 
 **The direct-access keys** (qits-3256 .. qits-3262). Each is absent in every file before them, and
@@ -106,10 +107,30 @@ then nothing changes.
 
 - `ingress: edge|direct` travels as the label `qits.platform.deployments.ingress` and as
   `DeploymentActive.ingress`, both absent for `edge`. `direct` without `tls: wildcard` is refused.
-- `tls: wildcard` mounts the volume `qits.deployments.tls.volume` (`qits-edge-letsencrypt`)
-  read-only at `/run/qits/tls` and sets `QITS_TLS_CERT_FILE` and `QITS_TLS_KEY_FILE` (from
-  `qits.deployments.tls.cert-file` and `qits.deployments.tls.key-file`). A live service gets the
-  mount by a rolling `--mount-add`; dropping the key removes it.
+- `tls: wildcard` mounts only the directory `qits.deployments.tls.volume-subpath` (`current`) of
+  the volume `qits.deployments.tls.volume` (`qits-edge-letsencrypt`), read-only at `/run/qits/tls`
+  (docker's `volume-subpath`), and sets `QITS_TLS_CERT_FILE` and `QITS_TLS_KEY_FILE` (from
+  `qits.deployments.tls.cert-file` and `qits.deployments.tls.key-file`, `lets-encrypt.crt|key`). The
+  service never sees the ACME account key (`acme/`) or older generations (`versions/`). A live
+  service gets the mount by a rolling `--mount-add`, and a live mount of the whole volume is
+  narrowed the same way; dropping the key removes it. **The mount holds one generation:** `current`
+  is the edge's symlink into `versions/`, and docker resolves it when the task starts. So a renewal
+  reaches the service only by a new task: on each `CertificateIssued` with a new serial, every
+  `tls: wildcard` service is redeployed (at most once per serial in 30 minutes). An empty subpath
+  mounts the whole volume again (the files then need their `current/`) and ends those redeploys.
+- **The public certificate** (qits-3258). A `tls: wildcard` service is also handed the wildcard
+  certificate from qits-certificates (`qits.deployments.certificates.url`, A1, with the deployer's
+  `qits:system` bearer) as `QITS_RESOURCE_CERTIFICATE_PEM` (the chain), `_KEY` and `_SERIAL`, and
+  its served names as `QITS_SERVED_HOSTS`. Only a service that declares `tls: wildcard` gets it.
+  When qits-certificates answers nothing, the deployment goes on without it, with one WARN, and the
+  values the service holds stay (the deployer keeps unstated `QITS_RESOURCE_*`). The settings
+  preview masks every name ending `_KEY`.
+- `certificate_reload: restart` (needs `tls: wildcard`) is for a service that cannot reload the
+  certificate itself. It is labelled `qits.platform.deployments.certificate-reload=restart`, with
+  `certificate-serial` and `served-hosts`. On `CertificateIssued` (not staging) such a service is
+  redeployed when the new certificate covers a name it serves that its own did not; on
+  `CertificateExpiring` when it holds the expiring serial and a newer one exists. At most one
+  redeploy per service and serial in 30 minutes. `memory` (the default) is never redeployed.
 - `public_name: true` is the label `qits.platform.deployments.public-name` and
   `DeploymentActive.publicName`.
 - `dns_resolver: true`: the service gets no `--dns` and its VIP counts as a resolver, so a move of it
@@ -121,6 +142,18 @@ then nothing changes.
   and its old task is waited for (at most 5 minutes); only then does this service get the ports. Its
   ACTIVE deployment records them in `pd_publish_owner`, and another application's publish of such a
   port is left out of its deployments with a WARN.
+
+  **The way back** (qits-3259). Every ACTIVE deployment of the taker makes its rows exactly the
+  ports it takes over now. A port it no longer takes over — the key is gone, or the port is — is
+  given back: the row names the original owner, and the deployer queues a redeploy of that owner at
+  its live version. A given-back or taken port is a *held* port, and only for a held port does an
+  update touch publishes: the taker's update `--publish-rm`s a held port it no longer declares, and
+  the owner's update `--publish-add`s a held port it declares and lacks. The owner's ACTIVE
+  deployment then deletes the row. So the gateway's standby deploy frees 47812 and the edge gets it
+  back with no step by hand. An owner not deployed in that tier gets the port at its next
+  deployment. A decommission of the taker gives its ports back too, but queues no redeploy: the
+  owner gets them at its next deployment. A failed or rolled back taker deployment gives nothing
+  back.
 
 **A stop-first update deploys by digest** (qits-3259). After the warm-up pull, the image's local
 registry digest is read and the service is deployed as `<repo>:<tag>@sha256:…`, so swarm starts the
@@ -625,6 +658,16 @@ reason it gave nothing: `gets no private-edge resolver: …; resolver edges: [<e
   (`qits-edge-private`) still names the tunnel edge. Every application in either key is an edge:
   never handed these resolvers, its VIP move re-applies the services behind it, its
   `--update-monitor` is floored at its start period, and its failed recreate is rolled back.
+- **A changed list moves nothing at once.** The setting is read when the deployer starts, so a
+  change takes effect with the deployer's own next deployment, and the deployer's own `--dns` with
+  the self-update after that. A running service keeps the `--dns` it has until its own next
+  deployment: a rolling `--dns-rm`/`--dns-add` when docker's sort keeps the VIP first, else a
+  recreate. Only a resolver edge's own deployment that moves the resolver VIP re-applies services at
+  once, and only those this process deployed since it started.
+- **`GET /deployments/api/resolver-drift`** (read-only; agents and the desk may read it) lists every
+  private service that is not an edge, its live `--dns`, the list a deployment would hand it now,
+  and the verdict for its next deployment: `match`, `rolling`, `recreate`, `none` (no `--dns` at
+  all), `unreadable`, or `unknown` (no wanted list; `why` says why).
 - **The other two readers must agree.** qits-containers' `PrivateEdgeResolver` (workspace
   containers) and the runner's `PrivateEdge` (CI leases) look up the same VIP the same way, and must
   walk the same preference with the same skip-only-when-absent rule.

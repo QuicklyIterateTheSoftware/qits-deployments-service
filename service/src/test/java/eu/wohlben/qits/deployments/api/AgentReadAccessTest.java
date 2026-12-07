@@ -85,6 +85,12 @@ class AgentReadAccessTest {
   }
 
   @Test
+  void anAgentAndTheDeskReadTheResolverDrift() {
+    asAgent().when().get(BASE + "/resolver-drift").then().statusCode(200);
+    asDesk().when().get(BASE + "/resolver-drift").then().statusCode(200);
+  }
+
+  @Test
   void anAgentCannotWrite() {
     String environmentId = createEnvironment("agt-refused");
     asAgent()

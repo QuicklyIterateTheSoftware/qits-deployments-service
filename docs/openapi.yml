@@ -101,6 +101,19 @@ components:
           $ref: "#/components/schemas/PdDeploymentRequestDto"
         deployment:
           $ref: "#/components/schemas/PdDeploymentDto"
+    DriftedService:
+      type: object
+      properties:
+        service:
+          type: string
+        application:
+          type: string
+        live:
+          type: array
+          items:
+            type: string
+        verdict:
+          type: string
     EdgeRouteStatusDto:
       type: object
       properties:
@@ -724,6 +737,25 @@ components:
           type: array
           items:
             type: string
+    ResolverDriftDto:
+      type: object
+      properties:
+        checkedAt:
+          type: string
+        resolverApplications:
+          type: array
+          items:
+            type: string
+        wanted:
+          type: array
+          items:
+            type: string
+        why:
+          type: string
+        services:
+          type: array
+          items:
+            $ref: "#/components/schemas/DriftedService"
     RetirementResponse:
       type: object
       properties:
@@ -1644,36 +1676,6 @@ paths:
         - qits:system
         - qits:admin
         - qits:agent
-  /deployments/api/public-claims:
-    get:
-      summary: "The public claim table in force: the path prefixes each application\
-        \ may claim"
-      operationId: getPublicClaims
-      parameters:
-      - name: If-None-Match
-        in: header
-        schema:
-          type: string
-      responses:
-        "200":
-          description: "The table, versioned; the ETag is the version"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/PublicClaimTableDto"
-        "304":
-          description: If-None-Match names the version in force
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Public Claim Controller
-      security:
-      - SecurityScheme:
-        - qits:system
-        - qits:admin
-        - qits:agent
   /deployments/api/environments:
     get:
       summary: List environments
@@ -1897,6 +1899,63 @@ paths:
       security:
       - SecurityScheme:
         - qits:system
+        - qits:agent
+  /deployments/api/public-claims:
+    get:
+      summary: "The public claim table in force: the path prefixes each application\
+        \ may claim"
+      operationId: getPublicClaims
+      parameters:
+      - name: If-None-Match
+        in: header
+        schema:
+          type: string
+      responses:
+        "200":
+          description: "The table, versioned; the ETag is the version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicClaimTableDto"
+        "304":
+          description: If-None-Match names the version in force
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Public Claim Controller
+      security:
+      - SecurityScheme:
+        - qits:system
+        - qits:admin
+        - qits:agent
+  /deployments/api/resolver-drift:
+    get:
+      summary: Private services whose resolvers differ from what a deployment hands
+        out now
+      operationId: getResolverDrift
+      responses:
+        "200":
+          description: "The report, made now"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResolverDriftDto"
+        "503":
+          description: This runtime hands out no resolvers
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Resolver Drift Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
         - qits:agent
   /deployments/api/services:
     get:
@@ -2188,4 +2247,4 @@ paths:
         - qits:agent
 info:
   title: qits-platform-deployments API
-  version: 2026.1116.21919
+  version: 2026.1207.31644

@@ -21,9 +21,19 @@ package eu.wohlben.qits.deployments.deployments.control;
  *       that resolve through it.
  *   <li>{@code takesOverPublishesFrom} — {@code takes_over_publishes_from: <application>}: before
  *       this service gets its published ports, that application gives them up (qits-3259).
+ *   <li>{@code certificateReload} — {@code certificate_reload: memory|restart} (qits-3258), only
+ *       beside {@code tls: wildcard}: how the service takes a new public certificate. {@code memory}
+ *       (default): it fetches and swaps it itself. {@code restart}: the deployer redeploys it with
+ *       the new certificate when one is issued for a name it serves or the one it holds expires.
  *   <li>{@code yieldedPorts} — not a key: the {@code <published>/<protocol>} ports another
  *       application took over from this one ({@code pd_publish_owner}). The deployer fills it in,
  *       and the driver leaves these out of the publishes deployment config states.
+ *   <li>{@code heldPorts} — not a key: the {@code <published>/<protocol>} ports {@code
+ *       pd_publish_owner} records this application as the holder of: taken over by it, or given
+ *       back to it. An update adds such a port the service declares and lacks, and removes such a
+ *       port it no longer declares (qits-3259): a plain update never touches published ports.
+ *   <li>{@code servedHosts} — not a key: the full host names the service serves, which a {@code
+ *       tls: wildcard} service is told as {@code QITS_SERVED_HOSTS} (qits-3258).
  * </ul>
  */
 public record AccessShape(
@@ -32,7 +42,10 @@ public record AccessShape(
     boolean publicName,
     boolean dnsResolver,
     String takesOverPublishesFrom,
-    java.util.Set<String> yieldedPorts) {
+    java.util.Set<String> yieldedPorts,
+    CertificateReload certificateReload,
+    java.util.Set<String> heldPorts,
+    java.util.List<String> servedHosts) {
 
   /** A file that names none of the keys. */
   public static final AccessShape NONE = new AccessShape(Ingress.EDGE, false, false, false, null);
@@ -47,13 +60,41 @@ public record AccessShape(
     this(ingress, tlsWildcard, publicName, dnsResolver, takesOverPublishesFrom, null);
   }
 
+  /** The file's keys and the yielded ports; {@code certificate_reload} at its default. */
+  public AccessShape(
+      Ingress ingress,
+      boolean tlsWildcard,
+      boolean publicName,
+      boolean dnsResolver,
+      String takesOverPublishesFrom,
+      java.util.Set<String> yieldedPorts) {
+    this(
+        ingress,
+        tlsWildcard,
+        publicName,
+        dnsResolver,
+        takesOverPublishesFrom,
+        yieldedPorts,
+        CertificateReload.MEMORY,
+        null,
+        null);
+  }
+
   public AccessShape {
     yieldedPorts = yieldedPorts == null ? java.util.Set.of() : java.util.Set.copyOf(yieldedPorts);
+    heldPorts = heldPorts == null ? java.util.Set.of() : java.util.Set.copyOf(heldPorts);
+    servedHosts = servedHosts == null ? java.util.List.of() : java.util.List.copyOf(servedHosts);
     ingress = ingress == null ? Ingress.EDGE : ingress;
+    certificateReload = certificateReload == null ? CertificateReload.MEMORY : certificateReload;
     takesOverPublishesFrom =
         takesOverPublishesFrom == null || takesOverPublishesFrom.isBlank()
             ? null
             : takesOverPublishesFrom.strip();
+  }
+
+  /** Whether the deployer redeploys this service for a new certificate (qits-3258). */
+  public boolean restartsForCertificate() {
+    return tlsWildcard && certificateReload == CertificateReload.RESTART;
   }
 
   /** {@code ingress} as {@code DeploymentActive} carries it: null for {@code edge}. */
@@ -68,16 +109,64 @@ public record AccessShape(
 
   public AccessShape withDnsResolver(boolean value) {
     return new AccessShape(
-        ingress, tlsWildcard, publicName, value, takesOverPublishesFrom, yieldedPorts);
+        ingress, tlsWildcard, publicName, value, takesOverPublishesFrom, yieldedPorts,
+        certificateReload, heldPorts, servedHosts);
   }
 
   public AccessShape withTakesOverPublishesFrom(String application) {
-    return new AccessShape(ingress, tlsWildcard, publicName, dnsResolver, application, yieldedPorts);
+    return new AccessShape(
+        ingress, tlsWildcard, publicName, dnsResolver, application, yieldedPorts,
+        certificateReload, heldPorts, servedHosts);
   }
 
   public AccessShape withYieldedPorts(java.util.Set<String> ports) {
     return new AccessShape(
-        ingress, tlsWildcard, publicName, dnsResolver, takesOverPublishesFrom, ports);
+        ingress, tlsWildcard, publicName, dnsResolver, takesOverPublishesFrom, ports,
+        certificateReload, heldPorts, servedHosts);
+  }
+
+  public AccessShape withCertificateReload(CertificateReload value) {
+    return new AccessShape(
+        ingress, tlsWildcard, publicName, dnsResolver, takesOverPublishesFrom, yieldedPorts,
+        value, heldPorts, servedHosts);
+  }
+
+  public AccessShape withHeldPorts(java.util.Set<String> ports) {
+    return new AccessShape(
+        ingress, tlsWildcard, publicName, dnsResolver, takesOverPublishesFrom, yieldedPorts,
+        certificateReload, ports, servedHosts);
+  }
+
+  public AccessShape withServedHosts(java.util.List<String> hosts) {
+    return new AccessShape(
+        ingress, tlsWildcard, publicName, dnsResolver, takesOverPublishesFrom, yieldedPorts,
+        certificateReload, heldPorts, hosts);
+  }
+
+  /** How a {@code tls: wildcard} service takes a new public certificate (qits-3258). */
+  public enum CertificateReload {
+    MEMORY("memory"),
+    RESTART("restart");
+
+    private final String wire;
+
+    CertificateReload(String wire) {
+      this.wire = wire;
+    }
+
+    public String wire() {
+      return wire;
+    }
+
+    /** The value for a spelling, or null when it is none. */
+    public static CertificateReload of(String value) {
+      for (CertificateReload candidate : values()) {
+        if (candidate.wire.equals(value == null ? null : value.strip())) {
+          return candidate;
+        }
+      }
+      return null;
+    }
   }
 
   /** Who routes a service's names. */

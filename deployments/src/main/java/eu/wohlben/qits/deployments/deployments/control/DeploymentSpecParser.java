@@ -57,6 +57,7 @@ import java.util.regex.Pattern;
  * public_name: true                    # default false; qits-dns writes the host as a public name
  * dns_resolver: true                   # default false; the service IS a resolver, never given --dns
  * takes_over_publishes_from: qits-edge-private   # that application gives up the ports first
+ * certificate_reload: restart          # default memory; restart = redeployed for a new certificate
  * </pre>
  *
  * <p><b>{@code ingress}, {@code tls} and {@code public_name} are the direct-access keys</b>
@@ -506,6 +507,9 @@ public final class DeploymentSpecParser {
   /** The application whose published ports this one takes over (qits-3259). */
   private static final String TAKES_OVER_PUBLISHES_FROM = "takes_over_publishes_from";
 
+  /** How a {@code tls: wildcard} service takes a new certificate (qits-3258). */
+  private static final String CERTIFICATE_RELOAD = "certificate_reload";
+
   /**
    * The capabilities {@code cap_add} may grant. Closed, and one word long on purpose: every entry
    * is a privilege a repository's own review hands its container, and {@code NET_ADMIN} is the one
@@ -749,7 +753,9 @@ public final class DeploymentSpecParser {
     boolean publicName = false;
     boolean dnsResolver = false;
     String takesOverPublishesFrom = null;
+    AccessShape.CertificateReload certificateReload = AccessShape.CertificateReload.MEMORY;
     int ingressLine = 0;
+    int certificateReloadLine = 0;
     Set<String> seen = new HashSet<>();
 
     String[] lines = (yaml == null ? "" : yaml).split("\\R", -1);
@@ -817,6 +823,16 @@ public final class DeploymentSpecParser {
         case TLS -> tlsWildcard = tls(value, source, lineNumber);
         case PUBLIC_NAME -> publicName = bool(key, value, source, lineNumber);
         case DNS_RESOLVER -> dnsResolver = bool(key, value, source, lineNumber);
+        case CERTIFICATE_RELOAD -> {
+          certificateReload = AccessShape.CertificateReload.of(value);
+          if (certificateReload == null) {
+            throw error(
+                source,
+                lineNumber,
+                "`" + CERTIFICATE_RELOAD + "` must be `memory` or `restart`, got: " + value);
+          }
+          certificateReloadLine = lineNumber;
+        }
         case TAKES_OVER_PUBLISHES_FROM -> {
           try {
             takesOverPublishesFrom = PdIdentifiers.requireName(value, TAKES_OVER_PUBLISHES_FROM);
@@ -898,8 +914,10 @@ public final class DeploymentSpecParser {
                     + PUBLIC_NAME
                     + ", "
                     + DNS_RESOLVER
+                    + ", "
+                    + TAKES_OVER_PUBLISHES_FROM
                     + " and "
-                    + TAKES_OVER_PUBLISHES_FROM);
+                    + CERTIFICATE_RELOAD);
       }
     }
 
@@ -914,6 +932,18 @@ public final class DeploymentSpecParser {
               + ": "
               + TLS_WILDCARD
               + "` — clients then reach the service itself, and it must serve TLS (qits-3260)");
+    }
+    if (certificateReloadLine > 0 && !tlsWildcard) {
+      throw error(
+          source,
+          certificateReloadLine,
+          "`"
+              + CERTIFICATE_RELOAD
+              + "` needs `"
+              + TLS
+              + ": "
+              + TLS_WILDCARD
+              + "` — only such a service is handed the certificate (qits-3258)");
     }
     if (takesOverPublishesFrom != null && publishes.isEmpty()) {
       throw new SpecException(
@@ -1071,7 +1101,8 @@ public final class DeploymentSpecParser {
         variants,
         imageDefaults,
         new DeploymentDriver.InheritedSettings(null, inheritSettings),
-        new AccessShape(ingress, tlsWildcard, publicName, dnsResolver, takesOverPublishesFrom));
+        new AccessShape(ingress, tlsWildcard, publicName, dnsResolver, takesOverPublishesFrom)
+            .withCertificateReload(certificateReload));
   }
 
   /**

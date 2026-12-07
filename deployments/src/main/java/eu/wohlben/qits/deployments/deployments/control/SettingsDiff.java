@@ -27,10 +27,15 @@ public final class SettingsDiff {
 
   private SettingsDiff() {}
 
-  /** Whether a variable's NAME says its value is a secret. */
+  /**
+   * Whether a variable's NAME says its value is a secret. {@code _KEY} covers the private key of
+   * the public certificate, {@code QITS_RESOURCE_CERTIFICATE_KEY} (qits-3258).
+   */
   public static boolean looksSecret(String key) {
     String upper = key == null ? "" : key.toUpperCase(Locale.ROOT);
-    return upper.endsWith("_AUTH") || SECRET_WORDS.stream().anyMatch(upper::contains);
+    return upper.endsWith("_AUTH")
+        || upper.endsWith("_KEY")
+        || SECRET_WORDS.stream().anyMatch(upper::contains);
   }
 
   /**

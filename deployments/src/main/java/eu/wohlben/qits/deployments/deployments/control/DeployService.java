@@ -213,6 +213,9 @@ public class DeployService implements ReleaseAnnouncements {
   /** Ports one application took over from another (qits-3259 T1.3). */
   @Inject PublishOwners publishOwners;
 
+  /** The public certificate a {@code tls: wildcard} service is handed (qits-3258). */
+  @Inject PublicCertificates publicCertificates;
+
   @Inject ServiceCatalog catalog;
   @Inject EnvironmentService environments;
   @Inject ResourceProvisioning resourceProvisioning;
@@ -4198,6 +4201,11 @@ public class DeployService implements ReleaseAnnouncements {
         ordered.add(binding);
       }
     }
+    // The public certificate (qits-3258), last: `tls: wildcard` implies it. A fetch that fails
+    // hands nothing, and an update then keeps the certificate the service already carries.
+    if (plan.access().tlsWildcard()) {
+      publicCertificates.binding(plan.applicationName()).ifPresent(ordered::add);
+    }
     List<DeploymentDriver.ResourceBinding> bindings = List.copyOf(ordered);
 
     // Named after the deployment, not the sha: re-deploying the same commit must never collide
@@ -4429,18 +4437,15 @@ public class DeployService implements ReleaseAnnouncements {
       announceRetired(plan, cutover.finishedAt());
     }
     announceActive(plan, name, cutover.finishedAt());
-    // The ports it took over are its own from now on (qits-3259 T1.3).
-    if (plan.access().takesOverPublishesFrom() != null && plan.shape() != null) {
-      try {
-        publishOwners.record(
+    // The ports it takes over are its own from now on (qits-3259 T1.3); the ones it no longer
+    // takes over go back, and their original owner is redeployed so it publishes them again.
+    givePortsBack(
+        plan,
+        publishOwners.settle(
             plan.environmentId(),
             plan.applicationName(),
             plan.access().takesOverPublishesFrom(),
-            plan.shape().publishes());
-      } catch (RuntimeException e) {
-        LOG.warnf(e, "Could not record the ports %s took over", plan.applicationName());
-      }
-    }
+            plan.shape() == null ? List.of() : plan.shape().publishes()));
     // ...and then the predecessor itself, every step after the frames: see retireAfterCutover.
     retireAfterCutover(plan, rename, name);
     // ...and last the settings this image now ships as its own defaults — only here, past the
@@ -4819,7 +4824,8 @@ public class DeployService implements ReleaseAnnouncements {
         List.copyOf(bindings.values()),
         volumes,
         plan.stopGracePeriod(),
-        plan.shape(),
+        // Without the ports another application took over from the predecessor (qits-3259).
+        publishOwners.withoutTakenPorts(plan.environmentId(), predecessor, plan.shape()),
         null,
         false,
         plan.exposure(),
@@ -4829,7 +4835,16 @@ public class DeployService implements ReleaseAnnouncements {
         Map.of(),
         // Its routes as its last ACTIVE row recorded them (qits-2174): the labels are what the
         // route tables read, so the restored service says what it serves.
-        predecessorRouting(rename.predecessorDeploymentId()));
+        predecessorRouting(rename.predecessorDeploymentId()))
+        // The direct-access keys, the rename restore's trade again: the same repository's file,
+        // one release later. Without them the update removed a `tls: wildcard` service's
+        // certificate mount and labels (qits-3260). The predecessor takes over nothing itself.
+        .withAccess(
+            plan.access()
+                .withTakesOverPublishesFrom(null)
+                .withYieldedPorts(publishOwners.takenFrom(plan.environmentId(), predecessor))
+                .withHeldPorts(publishOwners.heldBy(plan.environmentId(), predecessor))
+                .withServedHosts(servedHosts(plan.access(), predecessor, plan)));
   }
 
   /** The routing labels a restored predecessor's row recorded — none when it cannot be read. */
@@ -5316,7 +5331,42 @@ public class DeployService implements ReleaseAnnouncements {
         // A port another application took over is left out of deployment config's publishes too
         // (qits-3259 T1.3): the driver drops these from the extras.
         plan.access()
-            .withYieldedPorts(publishOwners.takenFrom(plan.environmentId(), plan.applicationName())));
+            .withYieldedPorts(publishOwners.takenFrom(plan.environmentId(), plan.applicationName()))
+            .withHeldPorts(publishOwners.heldBy(plan.environmentId(), plan.applicationName()))
+            .withServedHosts(servedHosts(plan.access(), plan.applicationName(), plan)));
+  }
+
+  /**
+   * Queues a redeploy of each application a port went back to (qits-3259): an update of its live
+   * service adds the port (the driver's held-port delta). An application with nothing serving in
+   * this environment gets the port with its next deployment. Never throws.
+   */
+  private void givePortsBack(Plan plan, Map<String, List<String>> givenBack) {
+    for (Map.Entry<String, List<String>> entry : givenBack.entrySet()) {
+      String owner = entry.getKey();
+      try {
+        PdEnvironment tier =
+            QuarkusTransaction.requiringNew().call(() -> environments.require(plan.environmentId()));
+        String version =
+            databaseMoves.queueRedeployOfLive(
+                owner, tier, plan.applicationName() + " gave " + entry.getValue() + " back");
+        LOG.infof(
+            "%s gave %s back to %s: %s@%s is redeployed to publish them",
+            plan.applicationName(), entry.getValue(), owner, owner, version);
+      } catch (RuntimeException e) {
+        LOG.warnf(
+            "%s gave %s back to %s, which is not redeployed now (%s); it publishes them at its next"
+                + " deployment",
+            plan.applicationName(), entry.getValue(), owner, e.getMessage());
+      }
+    }
+  }
+
+  /** {@code QITS_SERVED_HOSTS} for a {@code tls: wildcard} service (qits-3258); empty otherwise. */
+  private List<String> servedHosts(AccessShape access, String application, Plan plan) {
+    return access.tlsWildcard()
+        ? publicCertificates.servedHosts(application, plan.environmentName(), plan.browserHost())
+        : List.of();
   }
 
   /**
@@ -5745,7 +5795,11 @@ public class DeployService implements ReleaseAnnouncements {
               Map.of(),
               predecessorRouting(previous.id),
               // ...but the settings it inherits, which are today's, as every setting is.
-              failed.inherited());
+              failed.inherited())
+              // ...and the direct-access keys, with the ports taken from or held by it. Without
+              // them the update removed a `tls: wildcard` service's certificate mount and labels,
+              // handed qits-dns resolvers, and gave a yielded port back to the edge (qits-3260).
+              .withAccess(failed.access());
       restored = driver.apply(spec);
     } catch (RuntimeException e) {
       restored = new DeploymentDriver.ApplyResult(DeploymentDriver.ApplyOutcome.REFUSED, e.toString());
