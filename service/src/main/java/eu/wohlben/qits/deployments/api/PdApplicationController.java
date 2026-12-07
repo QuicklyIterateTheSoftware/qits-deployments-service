@@ -139,9 +139,9 @@ public class PdApplicationController {
       String version) {}
 
   /**
-   * What the redeploy door queued (qits-3185) — never an outcome: {@code deploymentId} is the {@code
-   * ACTIVE} deployment whose {@code version} it deploys again with the current settings, and the new
-   * deployment row is read from the listing.
+   * What the redeploy door queued (qits-3185) — never an outcome: {@code deploymentId} is the NEW
+   * deployment it queued, which deploys {@code version} again with the current settings — never the
+   * {@code ACTIVE} one it replaces. The row appears once the worker reaches it.
    */
   public record RedeployResponse(
       String applicationId,
@@ -312,7 +312,7 @@ public class PdApplicationController {
   @POST
   @Path("/{applicationId}/redeploy")
   @Operation(operationId = "redeployApplication", summary = "Deploy one application in one tier again at its serving version, with its current settings — no build, no new release")
-  @APIResponse(responseCode = "202", description = "Queued on the deploy worker; the ACTIVE deployment and the version it deploys again are named")
+  @APIResponse(responseCode = "202", description = "Queued on the deploy worker; the new deployment and the version it deploys again are named")
   @APIResponse(responseCode = "400", description = "Not an application id")
   @APIResponse(responseCode = "404", description = "Nothing has ever been deployed for this application, or its tier is gone")
   @APIResponse(responseCode = "409", description = "A deployment or a database move of it is in flight, nothing of it is ACTIVE, no request is on record for its version, or it is this deployer itself")

@@ -17,6 +17,7 @@ import eu.wohlben.qits.deployments.environments.error.BadRequestException;
 import eu.wohlben.qits.deployments.environments.error.ConflictException;
 import eu.wohlben.qits.deployments.environments.error.NotFoundException;
 import eu.wohlben.qits.deployments.events.ApplicationRollbackRequested;
+import eu.wohlben.qits.id.Ids;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -429,8 +430,10 @@ public class ApplicationScaling {
   }
 
   /**
-   * What the redeploy door queued (qits-3185): the place, and the {@code ACTIVE} deployment whose
-   * {@code version} it deploys again. Not an outcome — the new row is read from the listing.
+   * What the redeploy door queued (qits-3185): the place, the {@code version} it deploys again, and
+   * the id of the NEW deployment row the worker writes for it — minted here, so the answer names the
+   * deployment it creates rather than the {@code ACTIVE} one it replaces. Not an outcome: the row
+   * appears {@code QUEUED} once the worker reaches it, and a refusal there writes none.
    */
   public record RedeployAccepted(
       String applicationId,
@@ -478,7 +481,7 @@ public class ApplicationScaling {
       throw new NotFoundException(
           applicationId + " names no tier, so nothing of it is deployed to redeploy");
     }
-    record Plan(String tier, String deploymentId, DatabaseMoves.Live live) {}
+    record Plan(String tier, DatabaseMoves.Live live) {}
     Plan plan =
         QuarkusTransaction.joiningExisting()
             .call(
@@ -493,9 +496,11 @@ public class ApplicationScaling {
                   }
                   String tier = environments.require(key.environmentId()).name;
                   PdDeployment active = settledActive(applicationId, application, tier, rows, "a redeploy");
-                  return new Plan(tier, active.id, databaseMoves.coordinates(application, active));
+                  return new Plan(tier, databaseMoves.coordinates(application, active));
                 });
     DatabaseMoves.Live live = plan.live();
+    // Minted on the request thread so the 202 can name the deployment the worker will write.
+    String deploymentId = Ids.newId().toString();
     worker.enqueueOperation(
         "Redeploying " + application + "@" + live.version() + " in " + plan.tier(),
         () ->
@@ -511,16 +516,18 @@ public class ApplicationScaling {
                         live.version(),
                         live.packageName(),
                         live.variant(),
-                        null)));
+                        null,
+                        deploymentId)));
     AUDIT.infof(
-        "%s redeployed %s in %s (%s) at its serving version %s",
+        "%s redeployed %s in %s (%s) at its serving version %s as deployment %s",
         actor == null || actor.isBlank() ? "An operator" : actor,
         application,
         plan.tier(),
         key.environmentId(),
-        live.version());
+        live.version(),
+        deploymentId);
     return new RedeployAccepted(
-        applicationId, application, key.environmentId(), plan.deploymentId(), live.version());
+        applicationId, application, key.environmentId(), deploymentId, live.version());
   }
 
   /**
