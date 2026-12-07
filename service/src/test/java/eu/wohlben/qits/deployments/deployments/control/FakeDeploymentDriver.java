@@ -178,6 +178,7 @@ public class FakeDeploymentDriver implements DeploymentDriver {
     declaredReplicas.clear();
     nextScale = new ScaleResult(ScaleOutcome.SCALED, null);
     nextPull = new PullResult(PullOutcome.OK, null);
+    digests.clear();
     nextApply = new ApplyResult(ApplyOutcome.APPLIED, null);
     nextConvergence = Convergence.converged(List.of());
     convergeDelay = Duration.ZERO;

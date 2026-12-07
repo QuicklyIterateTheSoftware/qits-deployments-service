@@ -4132,6 +4132,16 @@ public class DeployService implements ReleaseAnnouncements {
     // move stops anything (qits-2249): the registry is reached through the edge, and an image that is
     // not there is no reason to have stopped a service.
     DeploymentDriver.PullResult pulled = driver.pull(imageRef);
+    // A registry that refused or could not be reached is no reason to fail a deployment whose image
+    // this node already holds (qits-3363): the registry's credential is judged by qits-idp, so with
+    // idp down every pull fails, the rollback that would fix idp included. A released tag never
+    // moves, so the copy the store pulled earlier IS the release; deployed by its digest, swarm
+    // finds it local and pulls nothing either. A registry that answered "no such image" is not
+    // overridden: that is an answer, not an outage.
+    String heldLocally = heldLocallyDespite(plan, imageRef, pulled);
+    if (heldLocally != null) {
+      pulled = new DeploymentDriver.PullResult(DeploymentDriver.PullOutcome.OK, null);
+    }
     switch (pulled.outcome()) {
       case IMAGE_MISSING -> {
         finish(
@@ -4167,7 +4177,7 @@ public class DeployService implements ReleaseAnnouncements {
     // pulls a tag again, after the old task is already gone — the 31 s registry timeout of
     // qits-2826 — but finds a digest it already holds locally and starts at once. The tag stays in
     // the reference, so everything that reads the version off the running image still can.
-    imageRef = pinnedForStopFirst(plan, imageRef);
+    imageRef = heldLocally != null ? heldLocally : pinnedForStopFirst(plan, imageRef);
 
     // The route tables (qits-3186): a deployment that would make an edge refuse the table it
     // changes fails here, with the edge's reason, while nothing has been stopped or applied. Asked
@@ -5480,6 +5490,38 @@ public class DeployService implements ReleaseAnnouncements {
     String named =
         slug == null || repository.repoName() == null ? null : slug + "/" + repository.repoName();
     DeploymentSpecParser.checkVolumeRepository(volumes, application, mainApplication, named, source);
+  }
+
+  /**
+   * {@code imageRef} pinned to the digest the local store holds for it ({@code <repo>:<tag>@sha256:…})
+   * when the warm-up pull was refused or failed and the store has one, else null (qits-3363). A
+   * missing image, a successful pull and a store with no registry digest for the tag all answer
+   * null, so the pull's own outcome decides as before.
+   */
+  private String heldLocallyDespite(Plan plan, String imageRef, DeploymentDriver.PullResult pulled) {
+    if (pulled.outcome() != DeploymentDriver.PullOutcome.AUTH_REFUSED
+        && pulled.outcome() != DeploymentDriver.PullOutcome.ERROR) {
+      return null;
+    }
+    Optional<String> pinned;
+    try {
+      pinned = driver.localDigest(imageRef);
+    } catch (RuntimeException e) {
+      LOG.debugf(e, "Could not read the local digest of %s after its pull failed", imageRef);
+      return null;
+    }
+    if (pinned.isEmpty()) {
+      return null;
+    }
+    LOG.warnf(
+        "The pull of %s for %s failed (%s), but this node holds it: deploying %s by its local digest."
+            + " The pull said: %s",
+        imageRef,
+        plan.applicationName(),
+        pulled.outcome(),
+        pinned.get(),
+        safe(pulled.detail()).strip());
+    return pinned.get();
   }
 
   /**

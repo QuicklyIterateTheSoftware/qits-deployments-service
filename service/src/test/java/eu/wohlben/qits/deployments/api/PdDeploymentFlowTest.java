@@ -309,6 +309,57 @@ public class PdDeploymentFlowTest {
   }
 
   @Test
+  public void aRefusedRegistryDeploysAnImageThisNodeHoldsByItsLocalDigest() {
+    // qits-3363: the registry's credential is judged by qits-idp, so with idp down every pull is
+    // refused — the rollback that would fix idp included — while the node still holds the image.
+    driver.scriptPull(
+        new DeploymentDriver.PullResult(
+            DeploymentDriver.PullOutcome.AUTH_REFUSED,
+            "Error response from daemon: failed to resolve reference: 401 Unauthorized"));
+    driver.scriptDigest("sha256:" + "a".repeat(64));
+    String environmentId = createEnvironment("flow-held");
+    postRelease("repo-held", V_A);
+
+    List<Map<String, Object>> deployments = awaitDeployments(environmentId, 1);
+    assertEquals("ACTIVE", deployments.get(0).get("status"));
+    assertEquals(1, driver.applied().size());
+    assertEquals(
+        "registry.qits.dev.localhost:8080/qits/repo-held:" + V_A + "@sha256:" + "a".repeat(64),
+        driver.applied().get(0).imageRef(),
+        "the held image is deployed by its digest, so swarm pulls nothing either");
+  }
+
+  @Test
+  public void aFailedPullWithNoHeldImageIsStillAFailedDeployment() {
+    driver.scriptPull(
+        new DeploymentDriver.PullResult(
+            DeploymentDriver.PullOutcome.ERROR, "failed to resolve reference: connection refused"));
+    String environmentId = createEnvironment("flow-unheld");
+    postRelease("repo-unheld", V_A);
+
+    List<Map<String, Object>> deployments = awaitDeployments(environmentId, 1);
+    assertEquals("FAILED", deployments.get(0).get("status"));
+    assertTrue(
+        ((String) deployments.get(0).get("detail")).contains("connection refused"),
+        "the pull's own words are on the row: " + deployments.get(0).get("detail"));
+    assertEquals(List.of(), driver.applied());
+  }
+
+  @Test
+  public void aMissingImageIsNeverDeployedFromTheLocalStore() {
+    driver.scriptPull(
+        new DeploymentDriver.PullResult(
+            DeploymentDriver.PullOutcome.IMAGE_MISSING, "manifest unknown"));
+    driver.scriptDigest("sha256:" + "b".repeat(64));
+    String environmentId = createEnvironment("flow-missing-held");
+    postRelease("repo-missing-held", V_A);
+
+    List<Map<String, Object>> deployments = awaitDeployments(environmentId, 1);
+    assertEquals("IMAGE_MISSING", deployments.get(0).get("status"));
+    assertEquals(List.of(), driver.applied());
+  }
+
+  @Test
   public void aSuccessorThatNeverConvergesLeavesTheOldOneServing() {
     String environmentId = createEnvironment("flow-unhealthy");
     postRelease("repo-unhealthy", V_A);
