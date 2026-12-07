@@ -159,6 +159,12 @@ then nothing changes.
   service, the rollback API's "serving now" refusal names the redeploy API, which puts the ACTIVE
   version's spec back.
 
+  The redeploy API (`POST /deployments/api/applications/<tier id>:<application>/redeploy`) moves one
+  application: a main application without its variants, a variant by its own id. Its answer names
+  the service it deploys (`services`) and, for a main application, the variants it leaves
+  (`variantsNotRedeployed`); the audit line says the same. A variant redeployed or rolled back
+  alone reads its `inherit_settings:` from its main application, as a release deploy does.
+
   **The way back** (qits-3259). Every ACTIVE deployment of the taker makes its rows exactly the
   ports it takes over now. A port it no longer takes over — the key is gone, or the port is — is
   given back: the row names the original owner, and the deployer queues a redeploy of that owner at

@@ -101,6 +101,7 @@ public class ApplicationScaling {
   public static final int MAX_REPLICAS = 1;
 
   @Inject PdDeploymentRepository deployments;
+  @Inject eu.wohlben.qits.deployments.deployments.persistence.PdDeploymentRequestRepository requests;
   @Inject DeploymentDriver driver;
   @Inject DeployService worker;
   @Inject DatabaseMoves databaseMoves;
@@ -437,7 +438,9 @@ public class ApplicationScaling {
       String applicationName,
       String environmentId,
       String deploymentId,
-      String version) {}
+      String version,
+      List<String> services,
+      List<String> variantsNotRedeployed) {}
 
   /**
    * Deploy one application in one tier again at the version it is serving, so what changed since —
@@ -478,7 +481,7 @@ public class ApplicationScaling {
       throw new NotFoundException(
           applicationId + " names no tier, so nothing of it is deployed to redeploy");
     }
-    record Plan(String tier, String deploymentId, DatabaseMoves.Live live) {}
+    record Plan(String tier, String deploymentId, DatabaseMoves.Live live, List<String> variants) {}
     Plan plan =
         QuarkusTransaction.joiningExisting()
             .call(
@@ -493,7 +496,14 @@ public class ApplicationScaling {
                   }
                   String tier = environments.require(key.environmentId()).name;
                   PdDeployment active = settledActive(applicationId, application, tier, rows, "a redeploy");
-                  return new Plan(tier, active.id, databaseMoves.coordinates(application, active));
+                  DatabaseMoves.Live coordinates = databaseMoves.coordinates(application, active);
+                  return new Plan(
+                      tier,
+                      active.id,
+                      coordinates,
+                      coordinates.variant() == null
+                          ? variantsOf(application, key.environmentId(), coordinates)
+                          : List.of());
                 });
     DatabaseMoves.Live live = plan.live();
     worker.enqueueOperation(
@@ -512,15 +522,57 @@ public class ApplicationScaling {
                         live.packageName(),
                         live.variant(),
                         null)));
+    // One application, one service: a variant is its own application with its own id, and the
+    // redeploy of a main application never moves them. Both the answer and the audit line say so.
+    List<String> services =
+        List.of(eu.wohlben.qits.deployments.environments.control.PdNetworks.alias(plan.tier(), application));
+    List<String> variants =
+        plan.variants().stream().map(variant -> key.environmentId() + ":" + variant).toList();
     AUDIT.infof(
-        "%s redeployed %s in %s (%s) at its serving version %s",
+        "%s redeployed %s in %s (%s) at its serving version %s: the service %s%s",
         actor == null || actor.isBlank() ? "An operator" : actor,
         application,
         plan.tier(),
         key.environmentId(),
-        live.version());
+        live.version(),
+        services.get(0),
+        variants.isEmpty()
+            ? ""
+            : ", not its variants " + String.join(", ", plan.variants())
+                + " (each is redeployed by its own id)");
     return new RedeployAccepted(
-        applicationId, application, key.environmentId(), plan.deploymentId(), live.version());
+        applicationId,
+        application,
+        key.environmentId(),
+        plan.deploymentId(),
+        live.version(),
+        services,
+        variants);
+  }
+
+  /**
+   * The variants of a main application in one tier: the applications other requests of the same
+   * repository deployed there as a variant. Their own ids redeploy them.
+   */
+  private List<String> variantsOf(String application, String environmentId, DatabaseMoves.Live live) {
+    String repoId = live.repository() == null ? null : live.repository().repoId();
+    if (repoId == null && live.packageName() == null) {
+      return List.of();
+    }
+    return requests
+        .find(
+            "environmentId = ?1 and variant is not null and applicationName <> ?2"
+                + " and (repoId = ?3 or packageName = ?4)",
+            environmentId,
+            application,
+            repoId == null ? "" : repoId,
+            live.packageName() == null ? "" : live.packageName())
+        .stream()
+        .map(request -> request.applicationName)
+        .filter(java.util.Objects::nonNull)
+        .distinct()
+        .sorted()
+        .toList();
   }
 
   /**

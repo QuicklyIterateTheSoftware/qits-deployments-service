@@ -148,7 +148,12 @@ public class PdApplicationController {
       String applicationName,
       String environmentId,
       String deploymentId,
-      String version) {}
+      String version,
+      @Schema(description = "The swarm services this redeploy deploys: the application's own, one")
+          List<String> services,
+      @Schema(description = "For a main application, the ids of its variants in this tier, which"
+              + " this redeploy does not move; each is redeployed by its own id")
+          List<String> variantsNotRedeployed) {}
 
   /**
    * What the rollback door is asked (qits-2779): the earlier {@code version} to put back — one that
@@ -299,7 +304,9 @@ public class PdApplicationController {
    * Deploy one application in one tier again at the version it is serving — how a changed setting
    * reaches it without a new release (qits-3185).
    *
-   * <p>An ordinary deployment of that application alone, never the rest of its release: a new
+   * <p>An ordinary deployment of that application alone, never the rest of its release — a main
+   * application without its variants, which the answer names; a variant by its own id, with the
+   * settings it inherits from its main application: a new
    * deployment request and row, the settings rendered again, the health-gated cutover, and no
    * database move planned. Where {@code restart} replaces the tasks with the environment they
    * already carry, this renders the environment again; where {@code start} replays the whole
@@ -326,7 +333,9 @@ public class PdApplicationController {
                 queued.applicationName(),
                 queued.environmentId(),
                 queued.deploymentId(),
-                queued.version()))
+                queued.version(),
+                queued.services(),
+                queued.variantsNotRedeployed()))
         .build();
   }
 

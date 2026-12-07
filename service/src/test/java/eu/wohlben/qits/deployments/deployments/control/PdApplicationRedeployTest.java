@@ -186,23 +186,38 @@ class PdApplicationRedeployTest {
     specs.scriptAt(
         main,
         SpecSource.variantPath("worker"),
-        DeploymentSpecParser.parse("application: " + variant + "\n", "deployments.worker.yml of " + main));
+        DeploymentSpecParser.parseVariant(
+            "application: " + variant + "\ninherit_settings: QITS_EDGE_ACME_EMAIL\n",
+            "deployments.worker.yml of " + main));
     release(main, V1);
     assertEquals(PdDeploymentStatus.ACTIVE, rows(variant, place.environmentId()).get(0).status);
     int variantRows = rows(variant, place.environmentId()).size();
     int mainRows = rows(main, place.environmentId()).size();
 
     int applied = driver.applied().size();
-    redeploy(place.environmentId() + ":" + variant).statusCode(202);
+    io.restassured.path.json.JsonPath variantAnswer =
+        redeploy(place.environmentId() + ":" + variant).statusCode(202).extract().jsonPath();
+    assertEquals(List.of(place.environment() + "-" + variant), variantAnswer.getList("services"));
+    assertEquals(List.of(), variantAnswer.getList("variantsNotRedeployed"));
     deployService.awaitIdle();
     assertEquals(applied + 1, driver.applied().size(), "the variant alone");
-    assertEquals(variant, driver.applied().get(driver.applied().size() - 1).applicationName());
+    DeploymentDriver.ServiceSpec redeployed = driver.applied().get(driver.applied().size() - 1);
+    assertEquals(variant, redeployed.applicationName());
+    // 2026-12-07: alone, the variant inherited from nobody and the real driver refused it.
+    assertEquals(main, redeployed.inherited().from(), "it inherits from its main, as in a release");
+    assertEquals(List.of("QITS_EDGE_ACME_EMAIL"), redeployed.inherited().keys());
     assertEquals(PdDeploymentStatus.ACTIVE, rows(variant, place.environmentId()).get(0).status);
     assertEquals(variantRows + 1, rows(variant, place.environmentId()).size());
     assertEquals(mainRows, rows(main, place.environmentId()).size(), "the main did not move");
 
     applied = driver.applied().size();
-    redeploy(place.environmentId() + ":" + main).statusCode(202);
+    io.restassured.path.json.JsonPath mainAnswer =
+        redeploy(place.environmentId() + ":" + main).statusCode(202).extract().jsonPath();
+    assertEquals(List.of(place.environment() + "-" + main), mainAnswer.getList("services"));
+    assertEquals(
+        List.of(place.environmentId() + ":" + variant),
+        mainAnswer.getList("variantsNotRedeployed"),
+        "the answer names the variant it leaves, by the id that redeploys it");
     deployService.awaitIdle();
     assertEquals(applied + 1, driver.applied().size(), "the main alone, without its variant");
     assertEquals(main, driver.applied().get(driver.applied().size() - 1).applicationName());
