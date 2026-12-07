@@ -171,6 +171,12 @@
       "knownGap" : null,
       "dtos" : [
         {
+          "type" : "eu.wohlben.qits.deployments.api.PdApplicationController$RedeployResponse",
+          "kind" : "via",
+          "via" : "eu.wohlben.qits.deployments.deployments.control.ApplicationScaling$RedeployAccepted",
+          "site" : "PdApplicationController.redeploy(String, SecurityContext)"
+        },
+        {
           "type" : "eu.wohlben.qits.deployments.api.PdApplicationController$RetireResponse",
           "kind" : "via",
           "via" : "eu.wohlben.qits.deployments.deployments.control.ApplicationRetirement$Queued",
@@ -235,6 +241,12 @@
           "kind" : "assembler",
           "via" : null,
           "site" : "ApplicationScaling.resolve(String)"
+        },
+        {
+          "type" : "eu.wohlben.qits.deployments.deployments.control.ApplicationScaling$RedeployAccepted",
+          "kind" : "assembler",
+          "via" : null,
+          "site" : "ApplicationScaling.redeploy(String, String)"
         },
         {
           "type" : "eu.wohlben.qits.deployments.deployments.control.ApplicationScaling$RollbackAccepted",
@@ -455,6 +467,14 @@
           "cardinality" : "single"
         },
         {
+          "operationId" : "redeployApplication",
+          "method" : "POST",
+          "path" : "/applications/{applicationId}/redeploy",
+          "dto" : "eu.wohlben.qits.deployments.api.PdApplicationController$RedeployResponse",
+          "kind" : "body",
+          "cardinality" : "single"
+        },
+        {
           "operationId" : "restartApplication",
           "method" : "POST",
           "path" : "/applications/{applicationId}/restart",
@@ -523,6 +543,12 @@
           "kind" : "assembler",
           "via" : null,
           "site" : "PdDeploymentRequestController.listOf(List)"
+        },
+        {
+          "type" : "eu.wohlben.qits.deployments.deployments.control.ApplicationScaling$RedeployAccepted",
+          "kind" : "via",
+          "via" : "eu.wohlben.qits.deployments.deployments.control.DatabaseMoves$Live",
+          "site" : "ApplicationScaling.redeploy(String, String)"
         },
         {
           "type" : "eu.wohlben.qits.deployments.deployments.control.ApplicationScaling$RollbackAccepted",
@@ -613,6 +639,14 @@
           "method" : "POST",
           "path" : "/database-moves",
           "dto" : "eu.wohlben.qits.deployments.deployments.control.DatabaseMoves$Accepted",
+          "kind" : "body",
+          "cardinality" : "single"
+        },
+        {
+          "operationId" : "redeployApplication",
+          "method" : "POST",
+          "path" : "/applications/{applicationId}/redeploy",
+          "dto" : "eu.wohlben.qits.deployments.deployments.control.ApplicationScaling$RedeployAccepted",
           "kind" : "body",
           "cardinality" : "single"
         },
@@ -757,6 +791,12 @@
       "knownGap" : null,
       "dtos" : [
         {
+          "type" : "eu.wohlben.qits.deployments.deployments.control.ApplicationScaling$RedeployAccepted",
+          "kind" : "via",
+          "via" : "eu.wohlben.qits.deployments.deployments.control.DatabaseMoves$Live",
+          "site" : "ApplicationScaling.redeploy(String, String)"
+        },
+        {
           "type" : "eu.wohlben.qits.deployments.deployments.control.ApplicationScaling$RollbackAccepted",
           "kind" : "via",
           "via" : "eu.wohlben.qits.deployments.deployments.control.DatabaseMoves$Live",
@@ -793,6 +833,14 @@
           "method" : "POST",
           "path" : "/database-moves",
           "dto" : "eu.wohlben.qits.deployments.deployments.control.DatabaseMoves$Accepted",
+          "kind" : "body",
+          "cardinality" : "single"
+        },
+        {
+          "operationId" : "redeployApplication",
+          "method" : "POST",
+          "path" : "/applications/{applicationId}/redeploy",
+          "dto" : "eu.wohlben.qits.deployments.deployments.control.ApplicationScaling$RedeployAccepted",
           "kind" : "body",
           "cardinality" : "single"
         },
@@ -1043,6 +1091,12 @@
       "knownGap" : null,
       "dtos" : [
         {
+          "type" : "eu.wohlben.qits.deployments.api.PdApplicationController$RedeployResponse",
+          "kind" : "via",
+          "via" : "eu.wohlben.qits.deployments.deployments.control.ApplicationScaling$RedeployAccepted",
+          "site" : "PdApplicationController.redeploy(String, SecurityContext)"
+        },
+        {
           "type" : "eu.wohlben.qits.deployments.api.PdApplicationController$RetireResponse",
           "kind" : "via",
           "via" : "eu.wohlben.qits.deployments.deployments.control.ApplicationRetirement$Queued",
@@ -1107,6 +1161,12 @@
           "kind" : "assembler",
           "via" : null,
           "site" : "ApplicationRetirement.retire(String, String)"
+        },
+        {
+          "type" : "eu.wohlben.qits.deployments.deployments.control.ApplicationScaling$RedeployAccepted",
+          "kind" : "assembler",
+          "via" : null,
+          "site" : "ApplicationScaling.redeploy(String, String)"
         },
         {
           "type" : "eu.wohlben.qits.deployments.deployments.control.ApplicationScaling$RollbackAccepted",
@@ -1322,6 +1382,14 @@
           "path" : "/settings/preview/{application}/{environment}",
           "dto" : "eu.wohlben.qits.deployments.deployments.dto.PdSettingsPreviewDto",
           "kind" : "returns",
+          "cardinality" : "single"
+        },
+        {
+          "operationId" : "redeployApplication",
+          "method" : "POST",
+          "path" : "/applications/{applicationId}/redeploy",
+          "dto" : "eu.wohlben.qits.deployments.api.PdApplicationController$RedeployResponse",
+          "kind" : "body",
           "cardinality" : "single"
         },
         {
