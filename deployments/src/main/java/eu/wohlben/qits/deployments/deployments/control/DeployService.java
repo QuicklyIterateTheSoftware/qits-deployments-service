@@ -2442,7 +2442,7 @@ public class DeployService implements ReleaseAnnouncements {
         "%s@%s carries no %s at its tag, so it is recorded and not deployed: a published image is"
             + " not necessarily a service",
         release.applicationName(), release.version(), SpecSource.SPEC_PATH);
-    recordRefusedRequest(release, detail);
+    persistRefusedRequest(release, detail);
     for (String deploymentId : heldRows) {
       finishHeld(deploymentId, PdDeploymentStatus.FAILED, "[" + detail + "]");
     }
@@ -2451,12 +2451,11 @@ public class DeployService implements ReleaseAnnouncements {
   /**
    * A release this component decided not to deploy, written down as a request row with {@link
    * PdQualityGate#UNMET} and {@code detail} as its {@code gate_detail}, pointing at no deployment.
-   *
-   * <p>Used where a release has no place to record a {@code FAILED} deployment on: a repository that
-   * declares no file, and the first release of an application registered nowhere whose file is
-   * refused (qits-3256: qits-dns 2026.1207.2924 left only a log line, and the log was evicted).
+   * The no-{@code deployments.yml} case stops here, and announces nothing on purpose: a repository
+   * that declares no file did not ask to be deployed (a base image, a library), and a release
+   * request whose {@code main} has no file does not wait for a deployment.
    */
-  private void recordRefusedRequest(Release release, String detail) {
+  private PdDeploymentRequest persistRefusedRequest(Release release, String detail) {
     List<PdEnvironment> entry = entryTiers();
     // Where it WOULD have gone, so the refusal sits on the same tier's page as the deployments it
     // is standing in for. Null when nothing is designated yet — pd_deployment_request's own null,
@@ -2465,15 +2464,105 @@ public class DeployService implements ReleaseAnnouncements {
     // Not retried, for queue()'s reason: it INSERTs, and a commit whose outcome the connection died
     // before reporting would be duplicated by a second attempt. Nothing docker-side has happened,
     // so losing the row drops the event with nothing half-done.
-    QuarkusTransaction.requiringNew()
-        .run(
+    return QuarkusTransaction.requiringNew()
+        .call(
             () -> {
               PdDeploymentRequest request =
                   persistRequest(release, release.applicationName(), environmentId);
               request.qualityGate = PdQualityGate.UNMET;
               request.gateDetail = detail;
               request.gateSettledAt = Instant.now();
+              return request;
             });
+  }
+
+  /**
+   * A release REFUSED before it had a place for a {@code FAILED} deployment row: the first release
+   * of an application registered nowhere whose file does not parse or whose repository may not
+   * deploy it (qits-3256). qits-dns 2026.1207.2924 left only a log line, since evicted, and its
+   * release request stayed RELEASED for good, because qits-projects ends one only on an event.
+   *
+   * <p>So it is a request row ({@link #persistRefusedRequest}) AND a {@code DeploymentFailed} with
+   * the status {@code DECLARATION_REFUSED}, the reason as its detail and no {@code deploymentId}
+   * (there is no deployment; a null field is absent from the payload). qits-projects correlates by
+   * version and counts that status as failed.
+   *
+   * <p><b>Once per release.</b> A second intake of the same release (a rerun announces {@code
+   * SoftwareRelease} again) finds the row it wrote, by application, version and reason, and writes
+   * no second one. It announces again only when the first announcement never went out: {@code
+   * refusal_announced_at} is set once the bus took the event (into its outbox, durably), so a
+   * process that died between the row and the publish, or a publish that threw, is made good by
+   * the next intake instead of leaving the request silent.
+   */
+  private void recordRefusedRequest(Release release, String detail) {
+    PdDeploymentRequest found =
+        QuarkusTransaction.requiringNew()
+            .call(
+                () ->
+                    PdDeploymentRequest.<PdDeploymentRequest>find(
+                            "applicationName = ?1 and version = ?2 and deploymentId is null"
+                                + " and qualityGate = ?3 and gateDetail = ?4"
+                                + " order by createdAt desc",
+                            release.applicationName(),
+                            release.version(),
+                            PdQualityGate.UNMET,
+                            detail)
+                        .firstResult());
+    PdDeploymentRequest row = found == null ? persistRefusedRequest(release, detail) : found;
+    if (found != null) {
+      LOG.infof(
+          "%s@%s was refused before, for the same reason; no second request row",
+          release.applicationName(), release.version());
+    }
+    if (row.refusalAnnouncedAt != null) {
+      return;
+    }
+    String environmentName =
+        row.environmentId == null
+            ? null
+            : entryTiers().stream()
+                .filter(environment -> row.environmentId.equals(environment.id))
+                .map(environment -> environment.name)
+                .findFirst()
+                .orElse(null);
+    DeploymentFailed event =
+        new DeploymentFailed(
+                null,
+                release.applicationName(),
+                row.environmentId,
+                environmentName,
+                release.version(),
+                release.commitSha(),
+                release.runId(),
+                PdDeploymentStatus.DECLARATION_REFUSED.name(),
+                detail,
+                Instant.now(),
+                null)
+            .withProjectId(projectSlugs.ofApplication(release.applicationName()));
+    boolean announced = true;
+    for (DeployAnnouncer announcer : announcers) {
+      try {
+        announcer.onFailed(event, release.causationId());
+      } catch (RuntimeException e) {
+        announced = false;
+        LOG.warnf(
+            e,
+            "Announcing the refusal of %s@%s failed; the next intake of it announces again",
+            release.applicationName(),
+            release.version());
+      }
+    }
+    if (announced) {
+      String id = row.id;
+      QuarkusTransaction.requiringNew()
+          .run(
+              () -> {
+                PdDeploymentRequest stored = PdDeploymentRequest.findById(id);
+                if (stored != null) {
+                  stored.refusalAnnouncedAt = Instant.now();
+                }
+              });
+    }
   }
 
   /**

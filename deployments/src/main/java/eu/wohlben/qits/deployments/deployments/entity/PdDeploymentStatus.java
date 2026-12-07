@@ -145,6 +145,10 @@ public enum PdDeploymentStatus {
    * RequestLifecycle}'s in-flight set, the observer's candidate and recoverable sets, {@code
    * RollbackPins.SERVED}, the startup sweep's queries, the retirement door's refusal sets), so an old
    * row that says this is completed, pinned by nothing, observed by nothing and retirable.
+   *
+   * <p><b>On the wire it has a new use</b> (qits-3256): the status of the {@code DeploymentFailed}
+   * for a release refused before it had a deployment row, whose file the deployer refused. Still no
+   * row is written with it; the refusal is a request row with no deployment.
    */
   DECLARATION_REFUSED,
   /** Was ACTIVE; replaced by a newer deployment that passed the health gate. */

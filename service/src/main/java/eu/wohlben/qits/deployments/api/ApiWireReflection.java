@@ -49,6 +49,7 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
       PdApplicationController.ScaleRequest.class,
       PdApplicationController.OperationResponse.class,
       PdApplicationController.StartResponse.class,
+      PdApplicationController.RedeployResponse.class,
       PdApplicationController.RollbackRequest.class,
       PdApplicationController.RollbackResponse.class,
       PdApplicationController.RetirementResponse.class,

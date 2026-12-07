@@ -428,6 +428,147 @@ public class ApplicationScaling {
         plan.fromDeploymentId());
   }
 
+  /**
+   * What the redeploy door queued (qits-3185): the place, and the {@code ACTIVE} deployment whose
+   * {@code version} it deploys again. Not an outcome — the new row is read from the listing.
+   */
+  public record RedeployAccepted(
+      String applicationId,
+      String applicationName,
+      String environmentId,
+      String deploymentId,
+      String version) {}
+
+  /**
+   * Deploy one application in one tier again at the version it is serving, so what changed since —
+   * its settings, above all — reaches it without a new release (qits-3185, {@code POST
+   * /applications/{id}/redeploy}).
+   *
+   * <p>The rollback's redeploy at the serving version: {@link DeployService#redeployOne} on the
+   * coordinates the {@code ACTIVE} row's own deployment request recorded, on the worker, inside
+   * {@link DatabaseMoves#onClaims}. So it is an ordinary deployment — a new request row and a new
+   * deployment row, the settings rendered again, the health-gated cutover — of exactly that
+   * application, never the rest of its release, and the data stays where its claims are. A tag that
+   * carries no file is refused as an {@code UNMET} request on the worker, never deployed with the
+   * defaults.
+   *
+   * <p><b>Not start-first only</b>, unlike the rollback: a rollback reaches for a version while the
+   * serving one may be broken, so it must not stop it first; a redeploy changes nothing a release of
+   * the same application would not, and a stop-first application bounces exactly as its next release
+   * would bounce it.
+   *
+   * <p>Refused, on the request thread, with the start door's guards: an unknown application or one
+   * on no tier (404); a deployment of it {@code QUEUED} or {@code STARTING}, or a database move of it
+   * not settled (409); no {@code ACTIVE} deployment (409); a version no request is on record for
+   * (409); and this deployer itself (409), whose redeploy would replace the process answering.
+   *
+   * @param actor who asked, for the audit line; null reads as "an operator"
+   */
+  public RedeployAccepted redeploy(String applicationId, String actor) {
+    ApplicationKeys.Key key = keyOf(applicationId);
+    String application = key.applicationName();
+    PdIdentifiers.requireName(application, "application name");
+    if (BootResourceRegistration.APPLICATION.equals(application)) {
+      throw new ConflictException(
+          application
+              + " is this deployer: a redeploy of it would replace the process answering this"
+              + " request; redeploy it by a person");
+    }
+    if (key.environmentId() == null || key.environmentId().isBlank()) {
+      throw new NotFoundException(
+          applicationId + " names no tier, so nothing of it is deployed to redeploy");
+    }
+    record Plan(String tier, String deploymentId, DatabaseMoves.Live live) {}
+    Plan plan =
+        QuarkusTransaction.joiningExisting()
+            .call(
+                () -> {
+                  List<PdDeployment> rows =
+                      deployments.listForPlaceNewestFirst(application, key.environmentId());
+                  if (rows.isEmpty()) {
+                    throw new NotFoundException(
+                        "nothing has ever been deployed for "
+                            + applicationId
+                            + ", so there is nothing to redeploy");
+                  }
+                  String tier = environments.require(key.environmentId()).name;
+                  PdDeployment active = settledActive(applicationId, application, tier, rows, "a redeploy");
+                  return new Plan(tier, active.id, databaseMoves.coordinates(application, active));
+                });
+    DatabaseMoves.Live live = plan.live();
+    worker.enqueueOperation(
+        "Redeploying " + application + "@" + live.version() + " in " + plan.tier(),
+        () ->
+            databaseMoves.onClaims(
+                application,
+                plan.tier(),
+                () ->
+                    worker.redeployOne(
+                        live.repository(),
+                        releasedNameOf(live),
+                        application,
+                        key.environmentId(),
+                        live.version(),
+                        live.packageName(),
+                        live.variant(),
+                        null)));
+    AUDIT.infof(
+        "%s redeployed %s in %s (%s) at its serving version %s",
+        actor == null || actor.isBlank() ? "An operator" : actor,
+        application,
+        plan.tier(),
+        key.environmentId(),
+        live.version());
+    return new RedeployAccepted(
+        applicationId, application, key.environmentId(), plan.deploymentId(), live.version());
+  }
+
+  /**
+   * The start door's guards over a place's rows, newest first: nothing {@code QUEUED} or {@code
+   * STARTING}, no database move of it unsettled, and an {@code ACTIVE} row — which is returned.
+   * {@code what} names the refused action in the 409's sentence.
+   */
+  private PdDeployment settledActive(
+      String applicationId, String application, String tier, List<PdDeployment> rows, String what) {
+    for (PdDeployment row : rows) {
+      if (row.status == PdDeploymentStatus.QUEUED || row.status == PdDeploymentStatus.STARTING) {
+        throw new ConflictException(
+            "deployment " + row.id + " of " + applicationId + " is " + row.status
+                + ": it decides what runs, so " + what + " waits for it");
+      }
+    }
+    List<PdDatabaseMove> unsettled =
+        moves.list(
+            "applicationName = ?1 and environmentName = ?2 and state not in ?3",
+            application,
+            tier,
+            List.copyOf(PdDatabaseMoveState.TERMINAL));
+    if (!unsettled.isEmpty()) {
+      PdDatabaseMove move = unsettled.get(0);
+      throw new ConflictException(
+          "the database move "
+              + move.id
+              + " of `"
+              + move.resourceName
+              + "` of "
+              + application
+              + " is "
+              + move.state
+              + ": it decides where the data is, so "
+              + what
+              + " waits for it to settle");
+    }
+    return rows.stream()
+        .filter(row -> row.status == PdDeploymentStatus.ACTIVE)
+        .findFirst()
+        .orElseThrow(
+            () ->
+                new ConflictException(
+                    applicationId
+                        + " has no ACTIVE deployment to redeploy: its newest is "
+                        + rows.get(0).status));
+  }
+
   /** The rollback's guards over the rows, in the one transaction the caller opened. */
   private RollbackPlan planRollback(
       String applicationId, String application, String environmentId, String asked) {
