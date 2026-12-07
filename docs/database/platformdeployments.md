@@ -97,6 +97,7 @@ erDiagram
     string priority "length 32"
     string project_id
     enum quality_gate "not null"
+    instant refusal_announced_at
     text release_request_qualified_id
     string repo_id
     string repo_name
