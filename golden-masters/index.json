@@ -885,7 +885,8 @@
             "instants": [],
             "strings": [
               "$.applicationId",
-              "$.applicationName"
+              "$.applicationName",
+              "$.services[*]"
             ],
             "listFilteredTo": null
           }

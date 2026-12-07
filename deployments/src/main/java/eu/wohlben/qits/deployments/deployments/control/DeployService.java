@@ -782,6 +782,7 @@ public class DeployService implements ReleaseAnnouncements {
     String path = variant == null ? SpecSource.SPEC_PATH : SpecSource.variantPath(variant);
     SpecSource.SpecRead read;
     String defaultImage = null;
+    String mainOfVariant = null;
     try {
       SpecSource.SpecRead main = specs.read(repository, SpecSource.tagRev(version));
       if (!main.declared()) {
@@ -793,6 +794,7 @@ public class DeployService implements ReleaseAnnouncements {
         String mainApplication = applicationName(releasedName, main.spec());
         defaultImage = main.spec().image() != null ? main.spec().image() : mainApplication;
         read = specs.read(repository, SpecSource.tagRev(version), path);
+        mainOfVariant = mainApplication;
       }
     } catch (RuntimeException unreadable) {
       refuseOne(
@@ -808,6 +810,19 @@ public class DeployService implements ReleaseAnnouncements {
       return;
     }
     DeploymentSpec spec = read.spec();
+    if (mainOfVariant != null) {
+      // The variant rules and whose settings its inherit_settings: names, as the release deploy
+      // and an approval do: alone, a variant otherwise inherits from nobody and is refused
+      // (2026-12-07: qits-edge-private's redeploy).
+      try {
+        DeploymentSpecParser.checkVariant(
+            spec, variant, mainOfVariant, path + " of " + mainOfVariant + "@" + version);
+      } catch (RuntimeException e) {
+        refuseOne(refused, environmentId, variant, e.getMessage());
+        return;
+      }
+      spec = spec.variantOf(mainOfVariant);
+    }
     Target target;
     try {
       if (variant == null) {

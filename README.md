@@ -159,6 +159,12 @@ then nothing changes.
   service, the rollback API's "serving now" refusal names the redeploy API, which puts the ACTIVE
   version's spec back.
 
+  The redeploy API (`POST /deployments/api/applications/<tier id>:<application>/redeploy`) moves one
+  application: a main application without its variants, a variant by its own id. Its answer names
+  the service it deploys (`services`) and, for a main application, the variants it leaves
+  (`variantsNotRedeployed`); the audit line says the same. A variant redeployed or rolled back
+  alone reads its `inherit_settings:` from its main application, as a release deploy does.
+
   **The way back** (qits-3259). Every ACTIVE deployment of the taker makes its rows exactly the
   ports it takes over now. A port it no longer takes over — the key is gone, or the port is — is
   given back: the row names the original owner, and the deployer queues a redeploy of that owner at
@@ -1074,3 +1080,13 @@ A clone of this repo alone builds and tests green — no monorepo, no docker, no
 seams that reach outside the process are faked in the suite. No node is needed.
 
 `AGENTS.md` carries the working conventions.
+
+One test is opt-in and needs a local docker whose swarm is active on a manager:
+`SwarmDeploymentDriverDockerTest` drives the real swarm driver and the real `docker` CLI through a
+take-over, its undo and a stuck update. CI never runs it. Run it with
+
+    ./mvnw -pl service test -Dtest=SwarmDeploymentDriverDockerTest -Dqits.docker-it=true \
+        -Dsurefire.failIfNoSpecifiedTests=false
+
+It builds `qitsit-sleeper:1` from the local `alpine:3` (no pull), names everything `qitsit-`, and
+removes what it made, also on failure. It takes about 12 minutes.
