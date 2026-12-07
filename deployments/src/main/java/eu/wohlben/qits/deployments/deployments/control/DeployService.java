@@ -2356,6 +2356,15 @@ public class DeployService implements ReleaseAnnouncements {
                 variant == null && spec != null ? spec.variants() : List.of()),
             targets);
     if (failure != null) {
+      if (queued.isEmpty()) {
+        // Refused before it was ever registered: no place for a FAILED row (qits-3256).
+        recordRefusedRequest(
+            new Release(
+                runId, repository, applicationName, version, commitSha, packageName, priority,
+                hold, causationId),
+            failure);
+        return;
+      }
       for (Queued row : queued) {
         finish(row.deploymentId(), row.target(), PdDeploymentStatus.FAILED, failure);
       }
@@ -2431,6 +2440,21 @@ public class DeployService implements ReleaseAnnouncements {
         "%s@%s carries no %s at its tag, so it is recorded and not deployed: a published image is"
             + " not necessarily a service",
         release.applicationName(), release.version(), SpecSource.SPEC_PATH);
+    recordRefusedRequest(release, detail);
+    for (String deploymentId : heldRows) {
+      finishHeld(deploymentId, PdDeploymentStatus.FAILED, "[" + detail + "]");
+    }
+  }
+
+  /**
+   * A release this component decided not to deploy, written down as a request row with {@link
+   * PdQualityGate#UNMET} and {@code detail} as its {@code gate_detail}, pointing at no deployment.
+   *
+   * <p>Used where a release has no place to record a {@code FAILED} deployment on: a repository that
+   * declares no file, and the first release of an application registered nowhere whose file is
+   * refused (qits-3256: qits-dns 2026.1207.2924 left only a log line, and the log was evicted).
+   */
+  private void recordRefusedRequest(Release release, String detail) {
     List<PdEnvironment> entry = entryTiers();
     // Where it WOULD have gone, so the refusal sits on the same tier's page as the deployments it
     // is standing in for. Null when nothing is designated yet — pd_deployment_request's own null,
@@ -2448,9 +2472,6 @@ public class DeployService implements ReleaseAnnouncements {
               request.gateDetail = detail;
               request.gateSettledAt = Instant.now();
             });
-    for (String deploymentId : heldRows) {
-      finishHeld(deploymentId, PdDeploymentStatus.FAILED, "[" + detail + "]");
-    }
   }
 
   /**
@@ -2495,20 +2516,26 @@ public class DeployService implements ReleaseAnnouncements {
         "Could not read the deployment spec of %s@%s: %s",
         application, version, cause.getMessage());
 
-    List<Queued> queued =
-        queue(
-            new Release(
-                runId,
-                repository,
-                application,
-                version,
-                commitSha,
-                packageName,
-                priority,
-                hold,
-                causationId,
-                variants),
-            alreadyRegistered(application));
+    Release release =
+        new Release(
+            runId,
+            repository,
+            application,
+            version,
+            commitSha,
+            packageName,
+            priority,
+            hold,
+            causationId,
+            variants);
+    List<Target> places = alreadyRegistered(application);
+    if (places.isEmpty() && !retryable) {
+      // The first release of an application registered nowhere: no place for a FAILED row, so the
+      // refusal is a request row instead of a log line alone.
+      recordRefusedRequest(release, failure);
+      return;
+    }
+    List<Queued> queued = queue(release, places);
     List<String> rows = new ArrayList<>();
     for (Queued row : queued) {
       finish(
