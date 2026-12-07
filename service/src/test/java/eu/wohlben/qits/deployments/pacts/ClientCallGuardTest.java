@@ -102,7 +102,7 @@ class ClientCallGuardTest {
     assertTrue(server.contains("idp.qits."), "the tenant reads qits-idp at its edge host: " + server);
     Set<String> framework =
         Contracts.IDP.checks().stream()
-            .filter(check -> check.client() == null)
+            .filter(check -> check.client() == null && !Contracts.GATE.equals(check.method()))
             .map(check -> check.row().operationId())
             .collect(Collectors.toSet());
     boolean discovery =

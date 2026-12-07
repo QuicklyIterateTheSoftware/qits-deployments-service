@@ -29,6 +29,17 @@
     <packaging>quarkus</packaging>
 
     <dependencies>
+        <!-- TLS on 443 and the gate, once the deployer hands over the certificate (qits-3260). -->
+        <dependency>
+            <groupId>eu.wohlben.qits</groupId>
+            <artifactId>qits-ingress-core</artifactId>
+        </dependency>
+        <!-- Writes the test certificate pair the direct-ingress tests hand the service. -->
+        <dependency>
+            <groupId>org.bouncycastle</groupId>
+            <artifactId>bcpkix-jdk18on</artifactId>
+            <scope>test</scope>
+        </dependency>
         <dependency>
             <!-- Ids.newId() mints every new id as a UUIDv7 (qits-2910). -->
             <groupId>${project.groupId}</groupId>

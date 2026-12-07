@@ -1071,6 +1071,58 @@ the bootstrap seeds it, or a person loads it onto the node by hand.
   qits-765 (it used to arrive as `QITS_AUTH_MACHINE_REQUIRED=true` from qits-configuration) and
   **off** in `%dev`/`%test`.
 
+## Direct ingress (qits-3260)
+
+`deployments.qits.<domain>` is served by the private edge today. With `qits-ingress-core` the service
+takes its callers itself, so the edge can leave. Two switches, one release each:
+
+| `deployments.yml` | What happens |
+| --- | --- |
+| no `tls` key | Plain HTTP on 8080 behind the edge, no gate. |
+| `tls: wildcard` (now) | The deployer hands over the platform certificate. At run time the library turns on TLS on 443 (`certificate_reload: restart`), the gate on 8080 and 443, CORS, 421 for a TLS request to another name, and a 5 s shutdown delay. The edge still owns the name and proxies to 8080 with a bearer, which the gate accepts. |
+| `tls: wildcard` and `ingress: direct` | The cutover: qits-dns points the name at the service. Nothing changes inside it. |
+
+**The gate** accepts a `qits-platform` JWT, a `qits_tok_` (as a bearer or a Basic password,
+introspected at idp with this service's own idp client), `Basic oauth2:<JWT>` and a Basic client id
+and secret. The routes always see `Authorization: Bearer <JWT>`, so `@RolesAllowed` judges as
+before. Without a credential only `/deployments/q/health/*` answers, and the paths below; anything else is
+401. If idp cannot be reached, the answer is 503. Inbound `X-Qits-*` headers are dropped unless the
+caller holds a `qits:system` JWT.
+
+**No anonymous path; session paths for swagger-ui.** `/deployments/q/swagger-ui` and
+`/deployments/q/openapi` open with the `qits-session` cookie alone, as the edge let them.
+
+**Blast radius, and why this one is released alone.** Every deploy, every edge's route table, every
+setting and every rollback goes through this service. A rollback is a call to this service itself,
+so a gate that wrongly answers 401 here cannot be rolled back through the platform. The way back is
+`QITS_INGRESS_AUTH_ENABLED=false` or `QITS_INGRESS_TLS_ENABLED=false` on the swarm service by
+hand (`docker service update --env-add`), or `docker service rollback` on the host. Probe the
+native image before the deploy.
+
+**What the native image resolves.** A native image reads `application.properties` (and
+`META-INF/microprofile-config.properties`) at ordinal 0; the JVM build at 250. A line there for one
+of the library's keys could hold in every test and not ship. `NativeConfigResolutionTest` resolves
+the configuration the way the native image does and fails on such a line.
+
+**Every caller, proven on 8080 and 443** (`ingress/IngressCallersTest`), in the credential form its
+code sends:
+
+| Caller | Credential | What the test does |
+| --- | --- | --- |
+| qits-edge's route table follower (`GET /edge-routes/public|private`, wire alias) | its client-credentials JWT (`qits:system`) | both tables answer 200 |
+| qits-bootstrap (`PdApi`, wire alias) | `qits:system` JWT on the release event; a junk bearer as its readiness probe | the event reaches the route; the junk bearer still gets its 401 |
+| qits-artifacts' gc, qits-orchestrator, qits-maintenance (`GET /pins`) | `qits:system` JWT | 200 |
+| The landing app | a person's JWT, from the landing origin | CORS preflight and the environment list |
+| The `qits` CLI and its MCP service | a person's JWT; a `qits_tok_` | the environment list |
+| A signed-in browser (`api-docs`) | `qits-session` cookie | swagger-ui and the API document; the API stays refused |
+| The deployer's probe | none | `/deployments/q/health/ready`; everything else is 401 |
+
+The gate's idp calls are in the idp pact, made by the library's own `IdpCalls` in
+`IngressIdpPactTest`.
+
+**Revert:** delete `tls: wildcard`, or set `QITS_INGRESS_TLS_ENABLED=false` with `qits deployments
+settings set` and deploy again.
+
 ## Building it
 
     git clone … && cd qits-deployments-platform-service

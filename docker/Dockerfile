@@ -208,7 +208,10 @@ RUN chmod +x /work/qits-platform-deployments
 # survive being assigned an arbitrary UID with GID 0.
 RUN mkdir -p /data/platformdeployments && chown -R 1001:root /data && chmod -R 775 /data
 
-EXPOSE 8080
+# 8080: plain HTTP, where the edge proxies and the deployer probes health. 443: TLS with the
+# platform certificate, once the deployer hands it over (tls: wildcard, qits-3260). uid 1001 may
+# bind 443: Docker sets net.ipv4.ip_unprivileged_port_start=0 in the container.
+EXPOSE 8080 443
 USER 1001
 
 # Quarkus binds 127.0.0.1 outside dev mode, which inside a container means nothing can reach it —
