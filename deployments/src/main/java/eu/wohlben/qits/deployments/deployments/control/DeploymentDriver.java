@@ -1821,7 +1821,9 @@ public interface DeploymentDriver {
    */
   enum Exposure {
     PUBLIC,
-    PRIVATE;
+    PRIVATE,
+    /** On no overlay network at all, reached only on its published port (qits-3523). */
+    ISOLATED;
 
     /** The spelling in {@code .config/qits/deployments.yml} and on the wire. */
     public String wire() {

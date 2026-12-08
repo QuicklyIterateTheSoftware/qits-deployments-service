@@ -38,7 +38,8 @@ import java.util.UUID;
  * the authority around it.
  *
  * <p><b>{@code exposure} is which edge may route this deployment</b>: {@code public}, {@code private}
- * or {@code both}, the repository's {@code exposure:} key. It is the last component because a
+ * or {@code isolated} (qits-3523: on no network, so no edge routes it; it has no endpoints, and with
+ * {@code publicName} its host is still a public name), the repository's {@code exposure:} key. It is the last component because a
  * consumer reading the payload by name ignores what it does not know, and <b>a frame without it —
  * every frame recorded before it existed — reads as {@code public}</b>, which is also what a null
  * here becomes. An edge stores a frame outside its own class as an empty snapshot, so a move from

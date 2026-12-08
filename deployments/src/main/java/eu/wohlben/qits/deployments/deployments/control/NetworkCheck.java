@@ -19,7 +19,9 @@ import java.util.TreeSet;
  *       private one ({@code qits-private}). Nothing is exempt: there is no break-glass.
  *   <li><b>{@code misplaced}</b>: a service carrying {@link DeploymentDriver#PLACEMENT_LABEL} whose
  *       attached networks are not exactly that one network. A service on both is reported under
- *       both findings; a service without a placement label is only ever {@code bridged}.
+ *       both findings; a service without a placement label is only ever {@code bridged}. An {@code
+ *       isolated} service (qits-3523) must be on no network at all: one attached to any is {@code
+ *       misplaced} under the placement {@link #NONE}.
  * </ul>
  *
  * A service whose networks could not be read is absent from {@code attached} and is in neither
@@ -28,6 +30,9 @@ import java.util.TreeSet;
 public final class NetworkCheck {
 
   private NetworkCheck() {}
+
+  /** The placement an {@code isolated} service is reported under: no network. */
+  public static final String NONE = "none";
 
   /** Both findings, each sorted by service. */
   public record Findings(List<SplitCheckDto.Bridged> bridged, List<SplitCheckDto.Misplaced> misplaced) {
@@ -63,6 +68,13 @@ public final class NetworkCheck {
       List<String> sorted = List.copyOf(new TreeSet<>(networks));
       if (networks.contains(flatNetwork) && networks.contains(privateNetwork)) {
         bridged.add(new SplitCheckDto.Bridged(service.service(), sorted));
+      }
+      if (DeploymentDriver.Exposure.ISOLATED.wire().equals(
+          service.label(DeploymentDriver.EXPOSURE_LABEL))) {
+        if (!networks.isEmpty()) {
+          misplaced.add(new SplitCheckDto.Misplaced(service.service(), NONE, sorted));
+        }
+        continue;
       }
       String placement = service.label(DeploymentDriver.PLACEMENT_LABEL);
       if (placement != null && !networks.equals(Set.of(placement))) {

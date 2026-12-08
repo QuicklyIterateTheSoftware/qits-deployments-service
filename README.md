@@ -81,7 +81,7 @@ health_cmd: pg_isready -U postgres   # instead of health_path; runs inside the c
 resources: postgresql:db             # a database of its own, injected as QITS_RESOURCE_DB_*
 update_order: start-first            # default | stop-first for anything that cannot overlap itself
 publish_mode: host                   # default | ingress for a port swarm's routing mesh holds
-exposure: public                     # default | private (qits-private only); `both` is refused
+exposure: public                     # default | private (qits-private only) | isolated (no network); `both` is refused
 cap_add: NET_ADMIN                   # extra capabilities, no CAP_ prefix; NET_ADMIN is the only one granted
 sysctls: net.ipv4.ip_forward=0       # kernel parameters as <name>=<value>; only forwarding OFF can be set
 image: qits-edge                     # the image pulled, qits/<image>:<version>; default: the application
@@ -246,6 +246,17 @@ on the one network. `DeploymentActive.exposure` carries the class, and a frame w
 `public`. A live service whose networks lack its placement is removed and created again, once —
 never the deployer itself — and with no `exposure` declared a service on `qits-net` compares equal
 and is updated in place as always.
+
+`exposure: isolated` (qits-3523) joins **no** overlay network: the service is reached only on its
+published port and reaches nothing in the platform. It takes no `routes`, `aliases`, `resources`,
+`ingress: direct` or `dns_resolver`, and it gets no `--dns`, no placement label and no idp client
+or database. A `tls: wildcard` certificate still arrives as swarm secrets, which need no network.
+`host:` without `routes:` is allowed with `public_name: true`: qits-dns writes the public name, and
+`DeploymentActive` carries the host, `publicName: true`, `exposure: isolated` and no endpoints. A
+live service that moves to `isolated` is not recreated: its update, under its own update order,
+removes every network it is on with `--network-rm` and its placement label with `--label-rm`.
+The split check reports an isolated service attached to any network as misplaced under `none`.
+`publish_mode: ingress` stays open to any service, as before: qits-edge, a public service, uses it.
 
 `image:`, `cap_add:` and `variants:` deploy **one image as a second application** (qits-1976).
 `image:` names the image pulled (`qits/<image>:<version>`) and defaults to the application name, so

@@ -1289,7 +1289,9 @@ class DeploymentSpecParserTest {
     assertEquals(DeploymentDriver.Exposure.PRIVATE, parse("exposure: private\n").exposure());
     assertEquals("public", DeploymentDriver.Exposure.PUBLIC.wire());
     assertEquals("private", DeploymentDriver.Exposure.PRIVATE.wire());
-    assertEquals(2, DeploymentDriver.Exposure.values().length);
+    assertEquals(DeploymentDriver.Exposure.ISOLATED, parse("exposure: isolated\n").exposure());
+    assertEquals("isolated", DeploymentDriver.Exposure.ISOLATED.wire());
+    assertEquals(3, DeploymentDriver.Exposure.values().length);
   }
 
   @Test
@@ -1310,10 +1312,48 @@ class DeploymentSpecParserTest {
     // A typo read as `public` would put an application meant for the tunnel alone on the public
     // edge, so it is a refusal rather than a default.
     String message = messageOf("exposure: internal\n");
-    assertTrue(message.contains("`exposure` must be `public` or `private`"), message);
+    assertTrue(message.contains("`exposure` must be `public`, `private` or `isolated`"), message);
     assertTrue(message.contains("internal"), message);
     assertTrue(messageOf("exposure: Private\n").contains("`exposure`"));
     assertTrue(messageOf("exposure:\n").contains("`exposure`"));
+  }
+
+  // --- exposure: isolated (qits-3523) ----------------------------------------------------------
+
+  @Test
+  void theIsolatedPublicHostParses() {
+    // qits-public's own file: a public name, no routes, one ingress-mode port.
+    DeploymentSpec spec =
+        parse(
+            "application: qits-public\nhost: public\npublic_name: true\nexposure: isolated\n"
+                + "publishes: 443:8443\npublish_mode: ingress\ntls: wildcard\n"
+                + "certificate_reload: restart\n");
+    assertEquals(DeploymentDriver.Exposure.ISOLATED, spec.exposure());
+    assertEquals("public", spec.host());
+    assertEquals(List.of(), spec.routes());
+    assertTrue(spec.access().publicName());
+  }
+
+  @Test
+  void anIsolatedServiceTakesNothingThatNeedsANetwork() {
+    for (String key :
+        List.of(
+            "routes: /x\n",
+            "aliases: other\n",
+            "resources: idp:client\n",
+            "ingress: direct\ntls: wildcard\n",
+            "dns_resolver: true\n")) {
+      String message = messageOf("exposure: isolated\n" + key);
+      assertTrue(message.contains("`exposure: isolated` is attached to no network"), key + message);
+      assertTrue(message.contains("`" + key.substring(0, key.indexOf(':')) + "`"), message);
+    }
+  }
+
+  @Test
+  void aHostWithoutRoutesNeedsAPublicName() {
+    assertTrue(
+        messageOf("host: lonely\nexposure: isolated\n").contains("a host with nothing behind it"));
+    assertEquals("lonely", parse("host: lonely\npublic_name: true\n").host());
   }
 
   @Test

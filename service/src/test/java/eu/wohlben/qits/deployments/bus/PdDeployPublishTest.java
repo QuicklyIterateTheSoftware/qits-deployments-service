@@ -365,6 +365,28 @@ public class PdDeployPublishTest {
   }
 
   @Test
+  public void anIsolatedPublicNameIsAnnouncedWithItsHostAndNoEndpoints() {
+    // qits-3523: qits-public routes nothing, so its frame has no endpoints; with `publicName` and
+    // its host it is still a public name for qits-dns.
+    String environmentId = createEnvironment("pub-isolated");
+    specs.script(
+        "repo-pub-isolated",
+        eu.wohlben.qits.deployments.deployments.control.DeploymentSpecParser.parse(
+            "application: qits-pub-isolated\nhost: pubiso\npublic_name: true\n"
+                + "exposure: isolated\npublishes: 44443:8443\npublish_mode: ingress\n",
+            "deployments.yml"));
+
+    postRelease("run-pub-isolated", "repo-pub-isolated", null);
+    awaitSettled(environmentId, 1);
+
+    String payload = only("DeploymentActive").payload;
+    assertTrue(payload.contains("\"browserHost\":\"pubiso\""), payload);
+    assertTrue(payload.contains("\"endpoints\":[]"), payload);
+    assertTrue(payload.contains("\"exposure\":\"isolated\""), payload);
+    assertTrue(payload.contains("\"publicName\":true"), payload);
+  }
+
+  @Test
   public void anApplicationThatAsksForNoHostIsAnnouncedWithout() {
     // Every file that still carries the retired `navigation` key is this case, and it must keep
     // being reached under its path prefix alone until it is rewritten.

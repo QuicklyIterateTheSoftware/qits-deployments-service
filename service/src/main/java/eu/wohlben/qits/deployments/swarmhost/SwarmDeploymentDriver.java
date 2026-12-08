@@ -1193,7 +1193,7 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     // rolling update (qits-2174), so `extraNetworks` is what the update argv removes.
     NetworkDrift networkState =
         exists && !self && missingVolume == null && missingAlias == null
-            ? networkDrift(target, networks)
+            ? networkDrift(target, networks, spec.exposure() == Exposure.ISOLATED)
             : NetworkDrift.NONE;
     String drift = networkState.recreate();
     // The private edge as resolver (qits-2117): asked once, for a private service that is not an
@@ -1275,7 +1275,9 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     }
     if (updating && !self) {
       for (String extra : networkState.extras()) {
-        LOG.warnf("%s leaves %s: a service sits on %s alone", target, extra, networks.get(0));
+        LOG.warnf(
+            "%s leaves %s: a service sits on %s alone",
+            target, extra, networks.isEmpty() ? "no network" : networks.get(0));
       }
     }
     // `takes_over_publishes_from:` (qits-3259 T1.3): the image is already pulled (by digest when
@@ -3293,7 +3295,7 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
    * the world for the world — none of the three gets one.
    */
   boolean wantsPrivateEdgeResolvers(ServiceSpec spec) {
-    return spec.exposure() != Exposure.PUBLIC && !isEdge(spec);
+    return spec.exposure() == Exposure.PRIVATE && !isEdge(spec);
   }
 
   private boolean isEdge(ServiceSpec spec) {
@@ -3427,7 +3429,8 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
       if (application == null
           || edges.contains(application)
           || isEdgeApplication(application)
-          || Exposure.PUBLIC.wire().equals(service.label(EXPOSURE_LABEL))) {
+          || Exposure.PUBLIC.wire().equals(service.label(EXPOSURE_LABEL))
+          || Exposure.ISOLATED.wire().equals(service.label(EXPOSURE_LABEL))) {
         continue;
       }
       Optional<List<String>> live = liveNameservers(service.service());
@@ -4928,6 +4931,10 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
    */
   static List<String> absentLabels(ServiceSpec spec) {
     List<String> absent = new ArrayList<>(spec.routing().absent());
+    if (spec.exposure() == Exposure.ISOLATED) {
+      // On no network, so the placement a former deployment wrote is no longer true (qits-3523).
+      absent.add(PLACEMENT_LABEL);
+    }
     if (spec.access().ingressWire() == null) {
       absent.add(INGRESS_LABEL);
     }
@@ -5625,8 +5632,14 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     return List.copyOf(networks);
   }
 
-  /** The network an exposure places a service on — null when that network is not configured. */
+  /**
+   * The network an exposure places a service on — null when that network is not configured, and
+   * always for {@code isolated}, which is on none (qits-3523).
+   */
   private String placement(Exposure exposure) {
+    if (exposure == Exposure.ISOLATED) {
+      return null;
+    }
     String network = exposure == Exposure.PRIVATE ? privateNetwork : flatNetwork;
     return network == null || network.isBlank() ? null : network.strip();
   }
@@ -5770,8 +5783,8 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
    *
    * <p>Never asked for a self-update — {@link #apply} guards that, as for its siblings.
    */
-  private NetworkDrift networkDrift(String service, List<String> desired) {
-    if (desired.isEmpty()) {
+  private NetworkDrift networkDrift(String service, List<String> desired, boolean isolated) {
+    if (desired.isEmpty() && !isolated) {
       return NetworkDrift.NONE;
     }
     Map<String, String> ids = managedNetworkIds();
@@ -5795,7 +5808,9 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
           List.of());
     }
     // On its placement and on others besides (qits-2174): it leaves each other one by a rolling
-    // update rather than a recreate.
+    // update rather than a recreate. An `isolated` service has no placement, so it leaves every
+    // network it is on the same way (qits-3523): a move from private to isolated is a start-first
+    // update with --network-rm, never a remove and create.
     List<String> extras = live.get().stream().filter(net -> !wanted.contains(net)).toList();
     return new NetworkDrift(null, extras);
   }

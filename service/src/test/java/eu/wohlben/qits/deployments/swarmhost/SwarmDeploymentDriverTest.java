@@ -4143,11 +4143,12 @@ class SwarmDeploymentDriverTest {
   }
 
   @Test
-  void aServiceSitsOnExactlyOneNetworkWhateverItsExposure() {
-    // qits-2174: there is no third value any more, so the collapse is one network for each.
+  void aServiceSitsOnAtMostOneNetworkWhateverItsExposure() {
+    // qits-2174: never two networks, so no bridge. `isolated` (qits-3523) is on none.
     SwarmDeploymentDriver driver = driverWithAnAlias();
     for (DeploymentDriver.Exposure exposure : DeploymentDriver.Exposure.values()) {
-      assertEquals(1, driver.collapse(exposed(exposure)).size(), exposure.toString());
+      int expected = exposure == DeploymentDriver.Exposure.ISOLATED ? 0 : 1;
+      assertEquals(expected, driver.collapse(exposed(exposure)).size(), exposure.toString());
     }
     assertEquals(List.of("qits-net"), driver.collapse(exposed(DeploymentDriver.Exposure.PUBLIC)));
     assertEquals(
@@ -4389,6 +4390,116 @@ class SwarmDeploymentDriverTest {
   }
 
 
+
+  // --- exposure: isolated (qits-3523) ----------------------------------------------------------
+
+  /** qits-public's shape: isolated, a public name, `tls: wildcard`, handed a certificate. */
+  private DeploymentDriver.ServiceSpec isolatedPublicHost() {
+    return exposed(DeploymentDriver.Exposure.ISOLATED)
+        .withResources(List.of(CERTIFICATE))
+        .withAccess(
+            new AccessShape(AccessShape.Ingress.EDGE, true, true, false, null)
+                .withCertificateReload(AccessShape.CertificateReload.RESTART)
+                .withServedHosts(List.of("public.qits.wohlben.eu")));
+  }
+
+  @Test
+  void anIsolatedServiceIsCreatedOnNoNetwork() {
+    SwarmDeploymentDriver driver = driver();
+    DeploymentDriver.ServiceSpec spec = isolatedPublicHost();
+
+    assertEquals(List.of(), driver.collapse(spec));
+    List<String> argv = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+
+    assertEquals(List.of(), networkArguments(argv), argv.toString());
+    List<String> labels = after(argv, "--label");
+    assertTrue(labels.contains("qits.platform.deployments.exposure=isolated"), labels.toString());
+    assertTrue(
+        labels.stream().noneMatch(l -> l.startsWith(DeploymentDriver.PLACEMENT_LABEL)),
+        labels.toString());
+  }
+
+  @Test
+  void anIsolatedTlsServiceGetsItsCertificateAsSwarmSecrets() {
+    // No network is needed: the secrets travel with the task, through the Docker API.
+    SwarmDeploymentDriver driver = driver();
+    DeploymentDriver.ServiceSpec spec = isolatedPublicHost();
+
+    List<String> argv = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+
+    assertEquals(
+        List.of(
+            "source=qits-tls-4a1f-crt,target=qits-tls.crt,uid=0,gid=0,mode=0440",
+            "source=qits-tls-4a1f-key,target=qits-tls.key,uid=0,gid=0,mode=0440"),
+        afterEach(argv, "--secret"),
+        argv.toString());
+    assertTrue(
+        after(argv, "--env")
+            .containsAll(
+                List.of(
+                    "QITS_TLS_CERT_FILE=/run/secrets/qits-tls.crt",
+                    "QITS_TLS_KEY_FILE=/run/secrets/qits-tls.key")),
+        argv.toString());
+  }
+
+  @Test
+  void anIsolatedSpecHoldsNoReferenceIntoThePlatform() {
+    // A resolver is there to be handed out, and an isolated service still gets none.
+    SwarmDeploymentDriver driver = dnsFirstDriver();
+    scriptQitsDns("10.231.0.12");
+    scriptPrivateEdge("10.231.0.5");
+    DeploymentDriver.ServiceSpec spec = isolatedPublicHost();
+
+    List<String> argv = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+
+    assertFalse(driver.wantsPrivateEdgeResolvers(spec));
+    for (String flag : List.of("--dns", "--network", "--network-add", "--host")) {
+      assertFalse(argv.contains(flag), flag + " in " + argv);
+    }
+    for (String entry : afterEach(argv, "--env")) {
+      String key = entry.substring(0, entry.indexOf('='));
+      String value = entry.substring(entry.indexOf('=') + 1);
+      assertFalse(
+          key.startsWith("QITS_RESOURCE_") && !key.equals("QITS_RESOURCE_CERTIFICATE_SERIAL"),
+          "no resource but the certificate's serial: " + entry);
+      assertFalse(key.contains("OTEL_EXPORTER") || key.contains("_URL"), "no endpoint: " + entry);
+      for (String internal : List.of("http://", "tasks.", "qits-private", "qits-net", "10.231.")) {
+        assertFalse(value.contains(internal), "no internal address: " + entry);
+      }
+    }
+  }
+
+  @Test
+  void aServiceMovedFromPrivateToIsolatedLeavesItsNetworkByAStartFirstUpdate() {
+    // qits-3523: no remove and create, so the published port is never without a task. Its old
+    // placement label goes with the network.
+    SwarmDeploymentDriver driver = driver();
+    scriptLiveNetworks("privnetid0000000000000002\n");
+
+    DeploymentDriver.ApplyResult applied = driver.apply(exposed(DeploymentDriver.Exposure.ISOLATED));
+
+    assertEquals(DeploymentDriver.ApplyOutcome.APPLIED, applied.outcome());
+    assertTrue(cli.matching("service rm").isEmpty(), "not a recreate");
+    assertTrue(cli.matching("service create").isEmpty());
+    List<String> update = cli.matching("service update");
+    assertEquals(List.of("qits-private"), dnsArguments(update, "--network-rm"), update.toString());
+    assertEquals(List.of(), dnsArguments(update, "--network-add"));
+    assertTrue(update.containsAll(List.of("--update-order", "start-first")), update.toString());
+    assertTrue(
+        dnsArguments(update, "--label-rm").contains(DeploymentDriver.PLACEMENT_LABEL),
+        update.toString());
+  }
+
+  @Test
+  void anIsolatedServiceAlreadyOnNoNetworkIsAPlainUpdate() {
+    SwarmDeploymentDriver driver = driver();
+    scriptLiveNetworks("");
+
+    driver.apply(exposed(DeploymentDriver.Exposure.ISOLATED));
+
+    assertTrue(cli.matching("service rm").isEmpty());
+    assertEquals(List.of(), dnsArguments(cli.matching("service update"), "--network-rm"));
+  }
 
   @Test
   void aNetworkInspectThatCannotAnswerRecreatesNothing() {
