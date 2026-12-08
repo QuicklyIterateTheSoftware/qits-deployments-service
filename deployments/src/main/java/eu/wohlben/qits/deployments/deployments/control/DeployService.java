@@ -4310,12 +4310,8 @@ public class DeployService implements ReleaseAnnouncements {
         ordered.add(binding);
       }
     }
-    // The public certificate (qits-3258), last: `tls: wildcard` implies it. A fetch that fails
-    // hands nothing, and an update then keeps the certificate the service already carries.
-    if (plan.access().tlsWildcard()) {
-      publicCertificates.binding(plan.applicationName()).ifPresent(ordered::add);
-    }
-    List<DeploymentDriver.ResourceBinding> bindings = List.copyOf(ordered);
+    List<DeploymentDriver.ResourceBinding> bindings =
+        withCertificate(plan.applicationName(), plan.access(), ordered);
 
     // Named after the deployment, not the sha: re-deploying the same commit must never collide
     // with what it is about to replace. Whether that name is what the runtime uses is the driver's
@@ -4890,6 +4886,22 @@ public class DeployService implements ReleaseAnnouncements {
         + failure;
   }
 
+  /**
+   * The bindings a service is handed: {@code resources} in their order, then the public certificate
+   * (qits-3258) last when {@code access} says {@code tls: wildcard}. A fetch that fails hands no
+   * certificate. The deploy and every restore build their bindings here (qits-3486): a restore that
+   * left the certificate out had its update remove the certificate secrets and point
+   * QITS_TLS_CERT_FILE and QITS_TLS_KEY_FILE at the mount instead.
+   */
+  private List<DeploymentDriver.ResourceBinding> withCertificate(
+      String application, AccessShape access, List<DeploymentDriver.ResourceBinding> resources) {
+    List<DeploymentDriver.ResourceBinding> bindings = new ArrayList<>(resources);
+    if (access.tlsWildcard()) {
+      publicCertificates.binding(application).ifPresent(bindings::add);
+    }
+    return List.copyOf(bindings);
+  }
+
   /** The predecessor's service as its last ACTIVE row ran it — see {@link #restorePredecessor}. */
   private DeploymentDriver.ServiceSpec predecessorSpec(
       Plan plan, Rename rename, List<DeploymentDriver.ResourceBinding> successorBindings) {
@@ -4954,7 +4966,8 @@ public class DeployService implements ReleaseAnnouncements {
         availableOnEnv,
         plan.updateOrder(),
         plan.publishMode(),
-        List.copyOf(bindings.values()),
+        // The certificate as a deploy hands it (qits-3486).
+        withCertificate(predecessor, plan.access(), List.copyOf(bindings.values())),
         volumes,
         plan.stopGracePeriod(),
         // Without the ports another application took over from the predecessor (qits-3259).
@@ -5947,7 +5960,13 @@ public class DeployService implements ReleaseAnnouncements {
               failed.availableOnEnv(),
               failed.updateOrder(),
               failed.publishMode(),
-              resourceProvisioning.recordedBindings(plan.applicationName(), plan.environmentName()),
+              // The certificate as a deploy hands it (qits-3486): without it the update removed
+              // the certificate secrets of a `tls: wildcard` service.
+              withCertificate(
+                  plan.applicationName(),
+                  failed.access(),
+                  resourceProvisioning.recordedBindings(
+                      plan.applicationName(), plan.environmentName())),
               failed.volumes(),
               failed.stopGracePeriod(),
               failed.shape(),

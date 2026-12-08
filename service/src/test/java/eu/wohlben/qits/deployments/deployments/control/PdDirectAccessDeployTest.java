@@ -124,6 +124,34 @@ public class PdDirectAccessDeployTest {
   }
 
   @Test
+  public void aRestoreAfterAFailedDeployHandsTheCertificateLikeADeploy() {
+    // qits-3486: restoreLastActive built its bindings from the recorded claims alone, so the
+    // restore of a `tls: wildcard` service had no certificate binding and its update removed the
+    // secrets qits-tls.crt and qits-tls.key. It now hands what a deploy hands.
+    String environmentId = createEnvironment("restore-cert");
+    certificates.hold(HELD);
+    script(
+        "repo-restore-cert",
+        "application: qits-edge-private\nroutes: /edge\nhost: edge\ntls: wildcard\n"
+            + "certificate_reload: restart\n");
+    postRelease("run-restore-cert-1", "repo-restore-cert", "2026.1208.100000");
+    awaitSettled(environmentId, 1, "ACTIVE");
+
+    driver.scriptConvergences(DeploymentDriver.Convergence.failed("never healthy"));
+    postRelease("run-restore-cert-2", "repo-restore-cert", "2026.1208.100001");
+    awaitSettled(environmentId, 2, null);
+
+    List<DeploymentDriver.ServiceSpec> applied = driver.applied();
+    assertEquals(3, applied.size(), "first deploy, failed deploy, restore: " + applied);
+    DeploymentDriver.ServiceSpec deployed = applied.get(0);
+    DeploymentDriver.ServiceSpec restored = applied.get(2);
+    assertTrue(restored.imageRef().contains("2026.1208.100000"), restored.imageRef());
+    assertEquals(HELD.serial(), binding(restored, "certificate").value("SERIAL"));
+    assertEquals(deployed.resources(), restored.resources(), "the restore hands what a deploy hands");
+    assertEquals(deployed.access(), restored.access(), "and states the same direct-access keys");
+  }
+
+  @Test
   public void aTakenOverPortGoesBackWhenTheTakerStopsTakingIt() {
     String environmentId = createEnvironment("ports-back");
     // The original owner, publishing the port.
