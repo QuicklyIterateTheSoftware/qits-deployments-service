@@ -195,4 +195,8 @@ binds: /var/run/docker.sock:/var/run/docker.sock
 # Revert: delete these two lines, or set QITS_INGRESS_TLS_ENABLED=false with
 # `qits deployments settings set`.
 tls: wildcard
+# DIRECT (qits-3289): callers reach this service directly, at its own address on the private
+# network, through the WireGuard gateway or from the overlay. The edges no longer serve the name.
+# Back to the edge: remove this line and release.
+ingress: direct
 certificate_reload: restart
