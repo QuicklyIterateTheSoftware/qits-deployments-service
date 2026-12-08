@@ -140,6 +140,155 @@ public class EdgeRouteTables {
   }
 
   /**
+   * What a deployment is about to put on the runtime, as far as the tables care (qits-3186): the
+   * service it applies to (its wire alias, which is the swarm service's name), its place, its
+   * exposure and routing labels, and the predecessor a rename retires, or null.
+   */
+  public record Deploying(
+      String service,
+      String environmentId,
+      String applicationName,
+      DeploymentDriver.Exposure exposure,
+      DeploymentDriver.RouteLabels routing,
+      String renamedFrom) {
+
+    public Deploying {
+      exposure = exposure == null ? DeploymentDriver.Exposure.PUBLIC : exposure;
+      routing = routing == null ? DeploymentDriver.RouteLabels.NONE : routing;
+    }
+  }
+
+  /**
+   * The platform labels qits-dns composes for every tier, and the one application each belongs to
+   * (qits-edge's {@code PlatformApps}).
+   */
+  static final Map<String, String> PLATFORM_LABELS =
+      Map.of("registry", "qits-artifacts", "idp", "qits-idp");
+
+  /**
+   * Why {@code deploying} must not be applied, or null (qits-3261). The check qits-edge's {@code
+   * POST /edge-route-table/check} made before, decided here: a host is claimed by one application
+   * per environment, across both tables, since qits-dns serves every one of them; a host is no
+   * environment name, which would hide that environment's door; and a platform label ({@link
+   * #PLATFORM_LABELS}) is only its own application's. A path is unique within its application
+   * only (qits-3133), which the spec parser checks. Only a problem this deployment ADDS refuses:
+   * one already there without it is someone else's, and is a WARN. The edges themselves are in no
+   * table and never refused. Null too when the runtime cannot be read, as the edge's check went
+   * ahead when the edge could not be asked.
+   */
+  public String clash(Deploying deploying) {
+    String application = deploying.applicationName();
+    if (isEdgeApplication(application)) {
+      return null;
+    }
+    Optional<List<DeploymentDriver.LabelledService>> read = driver.labelledServices();
+    if (read.isEmpty()) {
+      LOG.warnf(
+          "The services' labels could not be read; the hosts %s claims are not checked",
+          deploying.service());
+      return null;
+    }
+    List<DeploymentDriver.LabelledService> after = new ArrayList<>();
+    for (DeploymentDriver.LabelledService other : read.get()) {
+      if (other.service().equals(deploying.service()) || isRetiredBy(other, deploying)) {
+        continue;
+      }
+      after.add(other);
+    }
+    after.add(labelled(deploying));
+    Map<String, String> names = QuarkusTransaction.requiringNew().call(this::environmentNames);
+    List<String> added = problems(contentsOf(after, names), names.values(), application);
+    if (added.isEmpty()) {
+      return null;
+    }
+    List<String> already = problems(contentsOf(read.get(), names), names.values(), application);
+    for (String problem : added) {
+      if (already.contains(problem)) {
+        LOG.warnf("%s, with or without this deployment of %s", problem, deploying.service());
+        continue;
+      }
+      LOG.errorf("%s refused: %s", deploying.service(), problem);
+      return "[" + problem + "; nothing was changed]";
+    }
+    return null;
+  }
+
+  /** The host problems of {@code tables} that name {@code application}, in table order. */
+  static List<String> problems(
+      Map<String, Content> tables,
+      java.util.Collection<String> environmentNames,
+      String application) {
+    java.util.Set<String> environments = new java.util.HashSet<>();
+    for (String name : environmentNames) {
+      if (name != null) {
+        environments.add(name.strip().toLowerCase(java.util.Locale.ROOT));
+      }
+    }
+    List<EdgeRouteTableDto.Application> all = new ArrayList<>();
+    for (String table : TABLES) {
+      all.addAll(tables.get(table).applications());
+    }
+    all.sort(Comparator.comparing(EdgeRouteTableDto.Application::application));
+    Map<String, String> claimed = new LinkedHashMap<>();
+    List<String> found = new ArrayList<>();
+    for (EdgeRouteTableDto.Application app : all) {
+      String raw = app.browserHost();
+      if (raw == null || raw.isBlank()) {
+        continue;
+      }
+      String host = raw.strip().toLowerCase(java.util.Locale.ROOT);
+      String name = app.application();
+      boolean ours = name.equals(application);
+      if (ours && environments.contains(host)) {
+        found.add(
+            "the host `" + host + "` of " + name + " is an environment name, whose door it would hide");
+      }
+      String owner = PLATFORM_LABELS.get(host);
+      if (ours && owner != null && !owner.equals(name)) {
+        found.add("the host `" + host + "` is " + owner + "'s platform name, and " + name + " claims it");
+      }
+      String incumbent = claimed.putIfAbsent(app.environment() + "\n" + host, name);
+      if (incumbent != null && (ours || incumbent.equals(application))) {
+        found.add(
+            "the "
+                + app.environment()
+                + " host `"
+                + host
+                + "` is claimed by both "
+                + incumbent
+                + " and "
+                + name);
+      }
+    }
+    return found;
+  }
+
+  /** Whether {@code other} is the predecessor the cutover retires: renamed from, same place. */
+  private static boolean isRetiredBy(DeploymentDriver.LabelledService other, Deploying deploying) {
+    String predecessor = deploying.renamedFrom();
+    return predecessor != null
+        && !predecessor.isBlank()
+        && predecessor.equals(other.label(DeploymentDriver.APP_NAME_LABEL))
+        && java.util.Objects.equals(
+            deploying.environmentId(), other.label(DeploymentDriver.ENVIRONMENT_LABEL));
+  }
+
+  /** The labels the apply writes on the service, as {@link #contentsOf} reads them. */
+  static DeploymentDriver.LabelledService labelled(Deploying deploying) {
+    Map<String, String> labels = new HashMap<>();
+    if (deploying.environmentId() != null) {
+      labels.put(DeploymentDriver.ENVIRONMENT_LABEL, deploying.environmentId());
+    }
+    labels.put(DeploymentDriver.APP_NAME_LABEL, deploying.applicationName());
+    labels.put(DeploymentDriver.EXPOSURE_LABEL, deploying.exposure().wire());
+    for (String label : deploying.routing().labels()) {
+      int equals = label.indexOf('=');
+      labels.put(label.substring(0, equals), label.substring(equals + 1));
+    }
+    return new DeploymentDriver.LabelledService(deploying.service(), labels);
+  }
+
+  /**
    * The services and labels the last {@link #rebuild} read, or empty before the first and after a
    * read that failed — the split check's input (qits-2215), so a check costs no second listing.
    */

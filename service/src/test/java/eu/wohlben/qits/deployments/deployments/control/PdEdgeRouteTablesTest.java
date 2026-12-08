@@ -134,6 +134,136 @@ class PdEdgeRouteTablesTest {
         "the stored table is what the private edge reads at its start");
   }
 
+  // --- qits-3261: a host is one application's, decided here before the apply --------------------
+
+  /** A live service of {@code app} in environment {@code environment}, at {@code host}. */
+  private static DeploymentDriver.LabelledService live(
+      String environment, String app, String exposure, String host, String route) {
+    return new DeploymentDriver.LabelledService(
+        environment + "-" + app,
+        Map.of(
+            DeploymentDriver.APP_NAME_LABEL, app,
+            DeploymentDriver.EXPOSURE_LABEL, exposure,
+            DeploymentDriver.ROUTES_LABEL, route,
+            DeploymentDriver.HOSTS_LABEL, host));
+  }
+
+  private void assertRefused(String environmentId, String... named) {
+    Map<String, Object> deployment = onlyDeployment(environmentId);
+    assertEquals("FAILED", deployment.get("status"), deployment.toString());
+    String detail = String.valueOf(deployment.get("detail"));
+    for (String expected : named) {
+      assertTrue(detail.contains(expected), "`" + expected + "` in: " + detail);
+    }
+    assertTrue(detail.contains("nothing was changed"), detail);
+    assertEquals(List.of(), driver.applied(), "nothing was applied");
+  }
+
+  @Test
+  void aHostAnotherApplicationHoldsInTheSameEnvironmentIsRefused() throws Exception {
+    // The edge's rule (RouteTables: "The <env> host `h` is published by both A and B").
+    String environmentId = createEnvironment("rt-host-clash");
+    driver.scriptLabelledServices(
+        List.of(live("rt-host-clash", "qits-rt-i", "private", "rtj", "/qits-rt-i")));
+
+    releaseRouted("qits-rt-j", "rtj");
+
+    assertRefused(environmentId, "rt-host-clash host `rtj`", "both qits-rt-i and qits-rt-j");
+  }
+
+  @Test
+  void aPublicAndAPrivateClaimOfOneHostClashToo() throws Exception {
+    // qits-dns serves both tables' hosts, and would answer only one of them.
+    String environmentId = createEnvironment("rt-cross-clash");
+    driver.scriptLabelledServices(
+        List.of(live("rt-cross-clash", "qits-rt-pub", "public", "rtx", "/qits-rt-pub")));
+
+    releaseRouted("qits-rt-x", "rtx");
+
+    assertRefused(environmentId, "both qits-rt-pub and qits-rt-x");
+  }
+
+  @Test
+  void theSameHostInAnotherEnvironmentIsAllowed() throws Exception {
+    String environmentId = createEnvironment("rt-host-here");
+    driver.scriptLabelledServices(
+        List.of(live("rt-host-elsewhere", "qits-rt-o", "private", "rtk", "/qits-rt-o")));
+
+    releaseRouted("qits-rt-k", "rtk");
+
+    assertEquals("ACTIVE", onlyDeployment(environmentId).get("status"));
+  }
+
+  @Test
+  void aRedeployOfTheSameApplicationIsAllowed() throws Exception {
+    String environmentId = createEnvironment("rt-host-redeploy");
+    driver.scriptLabelledServices(
+        List.of(live("rt-host-redeploy", "qits-rt-l", "private", "rtl", "/qits-rt-l")));
+
+    releaseRouted("qits-rt-l", "rtl");
+
+    assertEquals("ACTIVE", onlyDeployment(environmentId).get("status"));
+  }
+
+  @Test
+  void aClashThatIsAlreadyThereDoesNotStopARedeploy() throws Exception {
+    // The edge's rule: a table refused with or without the deployment is not its doing.
+    String environmentId = createEnvironment("rt-host-old-clash");
+    driver.scriptLabelledServices(
+        List.of(
+            live("rt-host-old-clash", "qits-rt-m", "private", "rtm", "/qits-rt-m"),
+            live("rt-host-old-clash", "qits-rt-n", "private", "rtm", "/qits-rt-n")));
+
+    releaseRouted("qits-rt-m", "rtm");
+
+    assertEquals("ACTIVE", onlyDeployment(environmentId).get("status"));
+  }
+
+  @Test
+  void theSameRouteOnAnotherHostIsAllowed() throws Exception {
+    // The host picks the application, so a path is unique within its application only
+    // (qits-3133: the Go githost published /githost beside the Java one, on a second host).
+    String environmentId = createEnvironment("rt-route-shared");
+    driver.scriptLabelledServices(
+        List.of(live("rt-route-shared", "qits-rt-q", "private", "rtq", "/qits-rt-r")));
+
+    releaseRouted("qits-rt-r", "rtr");
+
+    assertEquals("ACTIVE", onlyDeployment(environmentId).get("status"));
+  }
+
+  @Test
+  void aVariantMayNotTakeItsMainApplicationsHost() throws Exception {
+    // A variant is an application of its own name; the edge never let two names share a host.
+    String environmentId = createEnvironment("rt-host-variant");
+    driver.scriptLabelledServices(
+        List.of(live("rt-host-variant", "qits-rt-v", "private", "rtv", "/qits-rt-v")));
+
+    releaseRouted("qits-rt-v-mirror", "rtv");
+
+    assertRefused(environmentId, "both qits-rt-v and qits-rt-v-mirror");
+  }
+
+  @Test
+  void aHostThatIsAnEnvironmentNameIsRefused() throws Exception {
+    // <env>.<project> is that environment's door; a host of the same label would hide it.
+    createEnvironment("rt-hidden");
+    String environmentId = createEnvironment("rt-host-door");
+
+    releaseRouted("qits-rt-door", "rt-hidden");
+
+    assertRefused(environmentId, "`rt-hidden`", "environment name");
+  }
+
+  @Test
+  void aPlatformNameIsItsOwnApplicationsOnly() throws Exception {
+    String environmentId = createEnvironment("rt-host-platform");
+
+    releaseRouted("qits-rt-p", "idp");
+
+    assertRefused(environmentId, "qits-idp's platform name", "qits-rt-p");
+  }
+
   @Test
   void theEdgeVariantsStillDeploy() throws Exception {
     // qits-3261 ships before the variants are retired: their deployments must still go through.

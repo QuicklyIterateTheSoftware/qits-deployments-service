@@ -346,7 +346,8 @@ public class PdDeployPublishTest {
   public void aHostTheFileDoesNotStateIsDerivedFromTheApplicationName() {
     // The derivation the parser cannot do, because it never knows which application it read for:
     // the name without its platform prefix. It happens at registration, where the name is in hand.
-    String environmentId = createEnvironment("pub-derived");
+    // The environment is not named like the host: that host would hide its door (qits-3261).
+    String environmentId = createEnvironment("pub-derived-env");
     specs.script(
         "qits-platform-pub-derived",
         spec(

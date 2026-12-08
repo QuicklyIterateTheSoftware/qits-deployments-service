@@ -615,6 +615,21 @@ about a table before an apply, and no longer reports what they hold (`GET
 read at their last start. `qits-edge` and every `qits-edge-<variant>` are edges by name: never handed
 resolvers, never in a table, and a deploy of one runs the split check.
 
+**A deployment that claims another application's host fails before its apply** (qits-3261, the
+check qits-edge made for qits-3186, now decided here). After the pull and before any move stops
+anything, `EdgeRouteTables.clash` rebuilds both tables from a fresh label read with this service's
+labels substituted (a renamed predecessor left out) and refuses when this deployment adds one of:
+
+- an `(environment, host)` claimed by two applications, across both tables, since qits-dns serves
+  every host (`[the <env> host `<h>` is claimed by both <a> and <b>; nothing was changed]`);
+- a host equal to an environment name, which would hide that environment's door;
+- a platform name (`registry`, `idp`) claimed by anything but its own application.
+
+A variant is an application of its own name and is held to the same rule. A path is unique within
+its application only (qits-3133), which the spec parser checks. A problem already there without
+this deployment is a WARN, not a refusal; the edges are never refused; and a runtime whose labels
+cannot be read is not checked.
+
 **Whose VIP a private service asks first is a preference list** (qits-2117, qits-2304). A
 `private` service is created with `--dns <vip> --dns <upstream>...`: the VIP on `qits-private` of the
 first application in `qits.deployments.swarm.private-edge.resolver-applications`

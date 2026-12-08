@@ -4215,6 +4215,23 @@ public class DeployService implements ReleaseAnnouncements {
     // the reference, so everything that reads the version off the running image still can.
     imageRef = heldLocally != null ? heldLocally : pinnedForStopFirst(plan, imageRef);
 
+    // The hosts (qits-3261): a deployment that claims another application's host, an environment
+    // name or a platform name fails here, while nothing has been stopped or applied. Asked after
+    // the pull, so a missing image is still IMAGE_MISSING, and before any move stops anything.
+    String hostClash =
+        edgeRoutes.clash(
+            new EdgeRouteTables.Deploying(
+                plan.wireAlias(),
+                plan.environmentId(),
+                plan.applicationName(),
+                plan.exposure(),
+                plan.routeLabels(),
+                plan.renamedFrom()));
+    if (hostClash != null) {
+      finish(deploymentId, target, PdDeploymentStatus.FAILED, hostClash);
+      return;
+    }
+
     // The certificate of a `tls: wildcard` service (qits-3261), fetched before anything stops: a
     // deployment that cannot have one fails here and the running service is untouched. There is
     // no volume to fall back on. See PublicCertificates.forDeploy for the cases that go on.
