@@ -186,11 +186,8 @@ api-docs: /deployments/q/swagger-ui
 # The docker socket (qits-765): the deployer adds the socket's group, read from the socket itself.
 binds: /var/run/docker.sock:/var/run/docker.sock
 
-# Direct ingress, release A (qits-3260): the deployer hands the service the platform certificate
-# (QITS_TLS_CERT_FILE, QITS_TLS_KEY_FILE, QITS_SERVED_HOSTS), and qits-ingress-core turns on TLS on
-# 443 and the gate on 8080 and 443. The edge still owns the name and proxies to 8080 with a bearer,
-# which the gate accepts. The cutover is a later release with `ingress: direct`. A swarm secret
-# never changes in a running task, so a renewed certificate takes a restart. Revert: delete these
-# two lines, or set QITS_INGRESS_TLS_ENABLED=false with `qits deployments settings set`.
-tls: wildcard
-certificate_reload: restart
+# Direct ingress, release A (qits-3260) is OFF again (qits-3485): the running deployer's self-update
+# left out the certificate secrets, so 2026.1208.35950 could not read its certificate and swarm
+# rolled it back. This release carries the fix and no `tls`, so the deployer that is live now can
+# deploy it; `tls: wildcard` and `certificate_reload: restart` come back in the next release, which
+# the fixed deployer then deploys. Without them the service serves plain HTTP on 8080, no gate.

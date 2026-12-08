@@ -6984,6 +6984,52 @@ class SwarmDeploymentDriverTest {
     assertNoKeyMaterialInTheEnv(update);
   }
 
+  /** One update of a `tls: wildcard` service whose live spec has no secrets yet: its argv. */
+  private List<String> firstTlsUpdate(boolean self) {
+    SwarmDeploymentDriver driver = driver();
+    if (self) {
+      driver.hostnameFile = hostnameFile("this-task-container");
+      cli.script("Config.Labels", result(0, "dev-qits-gateway"));
+    }
+    cli.script("--format {{.ID}} dev-qits-gateway", result(0, "svc123"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    cli.script("secret inspect --format {{.ID}} qits-tls-", result(0, "id\n"));
+    cli.script(SwarmDeploymentDriver.SPEC_SECRETS_FORMAT, result(0, ""));
+
+    DeploymentDriver.ApplyResult applied = driver.apply(tlsWithCertificate("4a1f"));
+
+    assertEquals(
+        self ? DeploymentDriver.ApplyOutcome.HANDED_OFF : DeploymentDriver.ApplyOutcome.APPLIED,
+        applied.outcome(),
+        applied.detail());
+    List<String> update = cli.matching("service update");
+    assertFalse(update.isEmpty(), cli.calls.toString());
+    return update;
+  }
+
+  @Test
+  void theDeployersOwnUpdateCarriesTheCertificateSecretsLikeEveryOther() {
+    // qits-3485, live on 2026-12-08: the deployer's self-update pointed QITS_TLS_CERT_FILE at
+    // /run/secrets and attached no secret, so 2026.1208.35950 could not start and swarm rolled it
+    // back. The self-update and the ordinary update now state the same certificate.
+    List<String> normal = firstTlsUpdate(false);
+    List<String> self = firstTlsUpdate(true);
+
+    List<String> secrets =
+        List.of(
+            "source=qits-tls-4a1f-crt,target=qits-tls.crt,uid=0,gid=0,mode=0440",
+            "source=qits-tls-4a1f-key,target=qits-tls.key,uid=0,gid=0,mode=0440");
+    assertEquals(secrets, afterEach(normal, "--secret-add"), normal.toString());
+    assertEquals(secrets, afterEach(self, "--secret-add"), self.toString());
+    List<String> tlsEnv =
+        List.of(
+            "QITS_TLS_CERT_FILE=/run/secrets/qits-tls.crt",
+            "QITS_TLS_KEY_FILE=/run/secrets/qits-tls.key");
+    assertTrue(afterEach(normal, "--env-add").containsAll(tlsEnv), normal.toString());
+    assertTrue(afterEach(self, "--env-add").containsAll(tlsEnv), self.toString());
+    assertNoKeyMaterialInTheEnv(self);
+  }
+
   @Test
   void droppingTlsRemovesTheCertificateSecrets() {
     assertEquals(

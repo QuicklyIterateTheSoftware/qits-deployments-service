@@ -4147,16 +4147,22 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
       LOG.warnf("%s gets no private-edge resolver: %s", name, resolvers.why());
     }
     MountDelta mounts = mountDelta(spec, name, false);
-    return withMountAdditions(
-        withMountRemovals(
-            withServiceLabels(
-                withUpdateParallelism(
-                    SwarmArgv.serviceUpdate(runtime, service, delta.build()), spec),
-                serviceLabels(spec, networks),
-                "--label-add",
-                absentLabels(spec)),
-            mounts.removals()),
-        mounts.additions());
+    // The certificate secrets as on every other update (qits-3485): updateSpec already points
+    // QITS_TLS_CERT_FILE and QITS_TLS_KEY_FILE at /run/secrets, so without them the successor
+    // cannot read its certificate, fails to start and swarm rolls the deployer back.
+    return withSecretDelta(
+        withMountAdditions(
+            withMountRemovals(
+                withServiceLabels(
+                    withUpdateParallelism(
+                        SwarmArgv.serviceUpdate(runtime, service, delta.build()), spec),
+                    serviceLabels(spec, networks),
+                    "--label-add",
+                    absentLabels(spec)),
+                mounts.removals()),
+            mounts.additions()),
+        spec,
+        name);
   }
 
   /**
