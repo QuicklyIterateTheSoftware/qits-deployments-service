@@ -258,6 +258,16 @@ removes every network it is on with `--network-rm` and its placement label with 
 The split check reports an isolated service attached to any network as misplaced under `none`.
 `publish_mode: ingress` stays open to any service, as before: qits-edge, a public service, uses it.
 
+The `public_name` service (qits-public) can fetch nothing, so the deployer hands it what it needs
+(qits-3523). `QITS_PUBLIC_CLAIM_TABLE` is the `GET /deployments/api/public-claims` body with only
+the service's own environment's rows: qits-public refuses an overlap between two applications even
+across environments. It is one of the deployer's own variables, so a deployment that cannot build
+the table keeps the one the service holds. The labels `qits.platform.deployments.public-claims`
+(digest of the claims and refusals) and `qits.platform.deployments.trust-anchors` (digest of the
+bundle) say what it was handed. Every `qits.deployments.public-name-rollout.interval` (default
+`PT1M`), `PublicNameRollout` compares them with the table in force and the bundle held, and queues
+a redeploy of the live version when either differs, at most once per change in 30 minutes.
+
 `image:`, `cap_add:` and `variants:` deploy **one image as a second application** (qits-1976).
 `image:` names the image pulled (`qits/<image>:<version>`) and defaults to the application name, so
 every file today pulls what it always pulled. `cap_add:` grants Linux capabilities without the `CAP_`

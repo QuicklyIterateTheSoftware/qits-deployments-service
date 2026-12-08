@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import eu.wohlben.qits.containers.driver.docker.ContainerProcess;
 import eu.wohlben.qits.deployments.deployments.control.AccessShape;
+import eu.wohlben.qits.deployments.deployments.control.PublicClaimTables;
 import eu.wohlben.qits.deployments.deployments.control.DeclaredShape;
 import eu.wohlben.qits.deployments.deployments.control.DeploymentDriver;
 import eu.wohlben.qits.deployments.deployments.control.DeploymentExtrasSource;
@@ -4490,6 +4491,60 @@ class SwarmDeploymentDriverTest {
         update.toString());
   }
 
+  // --- QITS_PUBLIC_CLAIM_TABLE (qits-3523) -------------------------------------------------------
+
+  private static final String TABLE =
+      "{\"version\":7,\"claims\":[{\"principal\":\"application:qits-docs\","
+          + "\"application\":\"qits-docs\",\"environment\":\"dev\","
+          + "\"deployedVersion\":\"2026.1208.1\",\"prefix\":\"/docs\"}],\"refused\":[]}";
+
+  @Test
+  void thePublicNameServiceIsHandedItsClaimTableAndBothDigestsAsLabels() {
+    SwarmDeploymentDriver driver = driver();
+    driver.trustAnchors = anchors(new AtomicReference<>(BUNDLE));
+    DeploymentDriver.ServiceSpec spec = isolatedPublicHost();
+    spec = spec.withAccess(spec.access().withPublicClaimTable(TABLE));
+
+    List<String> create = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+    assertTrue(create.contains("QITS_PUBLIC_CLAIM_TABLE=" + TABLE), create.toString());
+    List<String> labels = after(create, "--label");
+    assertTrue(
+        labels.contains(
+            DeploymentDriver.PUBLIC_CLAIMS_LABEL + "=" + PublicClaimTables.digestOfBody(TABLE)),
+        labels.toString());
+    assertTrue(
+        labels.contains(
+            DeploymentDriver.TRUST_ANCHORS_LABEL + "=" + driver.trustAnchorsDigest().orElseThrow()),
+        labels.toString());
+
+    List<String> update = driver.buildUpdateArgv(spec, "dev-qits-gateway");
+    assertTrue(
+        update.containsAll(List.of("--env-add", "QITS_PUBLIC_CLAIM_TABLE=" + TABLE)),
+        update.toString());
+  }
+
+  @Test
+  void theTableIsTheDeployersOwnSoAnUpdateWithoutOneKeepsIt() {
+    assertTrue(DeploymentDriver.DEPLOYER_OWN_VARIABLES.contains("QITS_PUBLIC_CLAIM_TABLE"));
+    assertTrue(driver().keptWhenUnstated("QITS_PUBLIC_CLAIM_TABLE"));
+    SwarmDeploymentDriver driver = driver();
+    List<String> update = driver.buildUpdateArgv(isolatedPublicHost(), "dev-qits-gateway");
+    assertFalse(update.stream().anyMatch(a -> a.startsWith("QITS_PUBLIC_CLAIM_TABLE")));
+    assertFalse(dnsArguments(update, "--label-rm").contains(DeploymentDriver.PUBLIC_CLAIMS_LABEL));
+  }
+
+  @Test
+  void noOtherServiceIsHandedATableAndALeftoverLabelIsRemoved() {
+    SwarmDeploymentDriver driver = driver();
+    DeploymentDriver.ServiceSpec spec = spec();
+    spec = spec.withAccess(spec.access().withPublicClaimTable(TABLE));
+
+    List<String> update = driver.buildUpdateArgv(spec, "dev-qits-gateway");
+    assertFalse(update.stream().anyMatch(a -> a.startsWith("QITS_PUBLIC_CLAIM_TABLE")));
+    assertTrue(dnsArguments(update, "--label-rm").contains(DeploymentDriver.PUBLIC_CLAIMS_LABEL));
+    assertTrue(dnsArguments(update, "--label-rm").contains(DeploymentDriver.TRUST_ANCHORS_LABEL));
+  }
+
   @Test
   void anIsolatedServiceAlreadyOnNoNetworkIsAPlainUpdate() {
     SwarmDeploymentDriver driver = driver();
@@ -6024,6 +6079,8 @@ class SwarmDeploymentDriverTest {
             "qits.platform.deployments.ingress",
             "qits.platform.deployments.tls",
             "qits.platform.deployments.public-name",
+            "qits.platform.deployments.public-claims",
+            "qits.platform.deployments.trust-anchors",
             "qits.platform.deployments.certificate-reload",
             "qits.platform.deployments.served-hosts",
             "qits.platform.deployments.certificate-serial"),
@@ -6038,6 +6095,8 @@ class SwarmDeploymentDriverTest {
             "qits.platform.deployments.ingress",
             "qits.platform.deployments.tls",
             "qits.platform.deployments.public-name",
+            "qits.platform.deployments.public-claims",
+            "qits.platform.deployments.trust-anchors",
             "qits.platform.deployments.certificate-reload",
             "qits.platform.deployments.served-hosts",
             "qits.platform.deployments.certificate-serial"),

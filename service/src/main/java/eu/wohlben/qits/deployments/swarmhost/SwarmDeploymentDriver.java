@@ -24,6 +24,7 @@ import eu.wohlben.qits.deployments.deployments.control.SelfMove;
 import eu.wohlben.qits.deployments.deployments.control.ServiceExtras;
 import eu.wohlben.qits.deployments.environments.control.PdIdentifiers;
 import eu.wohlben.qits.deployments.environments.control.PdNetworks;
+import eu.wohlben.qits.deployments.deployments.control.PublicClaimTables;
 import eu.wohlben.qits.trust.TrustAnchors;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -3016,7 +3017,7 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     return withFlagsAfterDetach(
         withServiceLabels(
             withUpdateParallelism(SwarmArgv.serviceCreate(runtime, service.build()), spec),
-            serviceLabels(spec, networks),
+            labelsOf(spec, networks),
             "--label",
             List.of()),
         // The certificate's chain and key as swarm secrets, files under /run/secrets (qits-3258).
@@ -4142,7 +4143,7 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
                 withServiceLabels(
                     withUpdateParallelism(
                         SwarmArgv.serviceUpdate(runtime, service, delta.build()), spec),
-                    serviceLabels(spec, networks),
+                    labelsOf(spec, networks),
                     "--label-add",
                     absentLabels(spec)),
                 mounts.removals()),
@@ -4321,7 +4322,7 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
                 withServiceLabels(
                     withUpdateParallelism(
                         SwarmArgv.serviceUpdate(runtime, service, delta.build()), spec),
-                    serviceLabels(spec, collapse(spec)),
+                    labelsOf(spec, collapse(spec)),
                     "--label-add",
                     absentLabels(spec)),
                 mounts.removals()),
@@ -4911,7 +4912,51 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     if (spec.access().tlsWildcard() && serial != null) {
       labels.add(CERTIFICATE_SERIAL_LABEL + "=" + serial);
     }
+    // The claim table handed out (qits-3523): what PublicNameRollout compares. Kept when this
+    // deployment hands none, like the variable.
+    String claims =
+        spec.access().publicName()
+            ? PublicClaimTables.digestOfBody(spec.access().publicClaimTable())
+            : null;
+    if (claims != null) {
+      labels.add(PUBLIC_CLAIMS_LABEL + "=" + claims);
+    }
     return List.copyOf(labels);
+  }
+
+  /**
+   * {@link #serviceLabels} and, for a {@code public_name} service, the digest of the trust-anchor
+   * bundle this deployment hands it (qits-3523).
+   */
+  List<String> labelsOf(ServiceSpec spec, List<String> networks) {
+    List<String> labels = new ArrayList<>(serviceLabels(spec, networks));
+    if (spec.access().publicName()) {
+      trustAnchorsDigest().ifPresent(digest -> labels.add(TRUST_ANCHORS_LABEL + "=" + digest));
+    }
+    return List.copyOf(labels);
+  }
+
+  @Override
+  public Optional<String> trustAnchorsDigest() {
+    if (trustAnchors == null) {
+      return Optional.empty();
+    }
+    return trustAnchors
+        .envEntry()
+        .map(java.util.Map.Entry::getValue)
+        .filter(value -> value != null && !value.isBlank())
+        .map(SwarmDeploymentDriver::sha256);
+  }
+
+  private static String sha256(String value) {
+    try {
+      return java.util.HexFormat.of()
+          .formatHex(
+              java.security.MessageDigest.getInstance("SHA-256")
+                  .digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    } catch (java.security.NoSuchAlgorithmException e) {
+      throw new IllegalStateException(e);
+    }
   }
 
   /** The serial of the certificate this spec hands the service, or null when it hands none. */
@@ -4943,6 +4988,8 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     }
     if (!spec.access().publicName()) {
       absent.add(PUBLIC_NAME_LABEL);
+      absent.add(PUBLIC_CLAIMS_LABEL);
+      absent.add(TRUST_ANCHORS_LABEL);
     }
     if (!spec.access().restartsForCertificate() && !spec.access().reloadsInMemory()) {
       absent.add(CERTIFICATE_RELOAD_LABEL);
@@ -5226,6 +5273,12 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
           .envEntry()
           .filter(entry -> entry.getValue() != null && !entry.getValue().isBlank())
           .ifPresent(entry -> variables.add(TRUST_ANCHORS_VARIABLE + "=" + entry.getValue()));
+    }
+    // QITS_PUBLIC_CLAIM_TABLE (qits-3523): the public_name service is on no network, so it is
+    // handed its environment's claim table. Absent when this deployment could not build one: the
+    // variable is the deployer's own, so the service keeps the table it holds.
+    if (spec.access().publicName() && spec.access().publicClaimTable() != null) {
+      variables.add(PUBLIC_CLAIM_TABLE_VARIABLE + "=" + spec.access().publicClaimTable());
     }
     String identity =
         DeployedIdentity.resourceAttributes(

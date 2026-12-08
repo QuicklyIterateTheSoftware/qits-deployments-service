@@ -144,6 +144,7 @@ public class FakeDeploymentDriver implements DeploymentDriver {
       new java.util.concurrent.ConcurrentLinkedDeque<>();
 
   public void reset() {
+    trustAnchorsDigest = null;
     resolverDrift = NO_DRIFT;
     alignments.set(0);
     takeOverUndo = null;
@@ -263,6 +264,18 @@ public class FakeDeploymentDriver implements DeploymentDriver {
   public Optional<List<LabelledService>> labelledServices() {
     labelReads.incrementAndGet();
     return Optional.ofNullable(labelledServices);
+  }
+
+  /** What {@link #trustAnchorsDigest} answers (qits-3523); null is no bundle held. */
+  private volatile String trustAnchorsDigest;
+
+  public void scriptTrustAnchorsDigest(String digest) {
+    this.trustAnchorsDigest = digest;
+  }
+
+  @Override
+  public Optional<String> trustAnchorsDigest() {
+    return Optional.ofNullable(trustAnchorsDigest);
   }
 
   /** Script the networks {@code service} is attached to, for the network check (qits-2215). */

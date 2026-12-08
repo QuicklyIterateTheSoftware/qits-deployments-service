@@ -35,6 +35,9 @@ package eu.wohlben.qits.deployments.deployments.control;
  *       port it no longer declares (qits-3259): a plain update never touches published ports.
  *   <li>{@code servedHosts} — not a key: the full host names the service serves, which a {@code
  *       tls: wildcard} service is told as {@code QITS_SERVED_HOSTS} (qits-3258).
+ *   <li>{@code publicClaimTable} — not a key: the public claim table of the service's environment,
+ *       as JSON, for a {@code public_name} service (qits-3523). It is handed over as {@code
+ *       QITS_PUBLIC_CLAIM_TABLE}. Null when there is none to hand: the service keeps the one it has.
  * </ul>
  */
 public record AccessShape(
@@ -46,7 +49,8 @@ public record AccessShape(
     java.util.Set<String> yieldedPorts,
     CertificateReload certificateReload,
     java.util.Set<String> heldPorts,
-    java.util.List<String> servedHosts) {
+    java.util.List<String> servedHosts,
+    String publicClaimTable) {
 
   /** A file that names none of the keys. */
   public static final AccessShape NONE = new AccessShape(Ingress.EDGE, false, false, false, null);
@@ -77,6 +81,7 @@ public record AccessShape(
         takesOverPublishesFrom,
         yieldedPorts,
         CertificateReload.UNSET,
+        null,
         null,
         null);
   }
@@ -116,37 +121,43 @@ public record AccessShape(
   public AccessShape withDnsResolver(boolean value) {
     return new AccessShape(
         ingress, tlsWildcard, publicName, value, takesOverPublishesFrom, yieldedPorts,
-        certificateReload, heldPorts, servedHosts);
+        certificateReload, heldPorts, servedHosts, publicClaimTable);
   }
 
   public AccessShape withTakesOverPublishesFrom(String application) {
     return new AccessShape(
         ingress, tlsWildcard, publicName, dnsResolver, application, yieldedPorts,
-        certificateReload, heldPorts, servedHosts);
+        certificateReload, heldPorts, servedHosts, publicClaimTable);
   }
 
   public AccessShape withYieldedPorts(java.util.Set<String> ports) {
     return new AccessShape(
         ingress, tlsWildcard, publicName, dnsResolver, takesOverPublishesFrom, ports,
-        certificateReload, heldPorts, servedHosts);
+        certificateReload, heldPorts, servedHosts, publicClaimTable);
   }
 
   public AccessShape withCertificateReload(CertificateReload value) {
     return new AccessShape(
         ingress, tlsWildcard, publicName, dnsResolver, takesOverPublishesFrom, yieldedPorts,
-        value, heldPorts, servedHosts);
+        value, heldPorts, servedHosts, publicClaimTable);
   }
 
   public AccessShape withHeldPorts(java.util.Set<String> ports) {
     return new AccessShape(
         ingress, tlsWildcard, publicName, dnsResolver, takesOverPublishesFrom, yieldedPorts,
-        certificateReload, ports, servedHosts);
+        certificateReload, ports, servedHosts, publicClaimTable);
   }
 
   public AccessShape withServedHosts(java.util.List<String> hosts) {
     return new AccessShape(
         ingress, tlsWildcard, publicName, dnsResolver, takesOverPublishesFrom, yieldedPorts,
-        certificateReload, heldPorts, hosts);
+        certificateReload, heldPorts, hosts, publicClaimTable);
+  }
+
+  public AccessShape withPublicClaimTable(String table) {
+    return new AccessShape(
+        ingress, tlsWildcard, publicName, dnsResolver, takesOverPublishesFrom, yieldedPorts,
+        certificateReload, heldPorts, servedHosts, table);
   }
 
   /** How a {@code tls: wildcard} service takes a new public certificate (qits-3258). */

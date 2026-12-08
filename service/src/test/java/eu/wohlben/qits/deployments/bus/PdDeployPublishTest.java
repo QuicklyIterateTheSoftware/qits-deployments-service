@@ -384,6 +384,31 @@ public class PdDeployPublishTest {
     assertTrue(payload.contains("\"endpoints\":[]"), payload);
     assertTrue(payload.contains("\"exposure\":\"isolated\""), payload);
     assertTrue(payload.contains("\"publicName\":true"), payload);
+
+    // It is handed its environment's claim table, and only that environment's rows.
+    String table = driver.applied().get(0).access().publicClaimTable();
+    assertNotNull(table);
+    assertTrue(table.startsWith("{\"version\":"), table);
+    java.util.regex.Matcher environments =
+        java.util.regex.Pattern.compile("\"environment\":\"([^\"]*)\"").matcher(table);
+    while (environments.find()) {
+      assertEquals("pub-isolated", environments.group(1), table);
+    }
+  }
+
+  @Test
+  public void aServiceWithoutAPublicNameIsHandedNoClaimTable() {
+    String environmentId = createEnvironment("pub-no-table");
+    specs.script(
+        "repo-pub-no-table",
+        eu.wohlben.qits.deployments.deployments.control.DeploymentSpecParser.parse(
+            "application: qits-pub-no-table\nhost: notable\nroutes: /notable\n",
+            "deployments.yml"));
+
+    postRelease("run-pub-no-table", "repo-pub-no-table", null);
+    awaitSettled(environmentId, 1);
+
+    assertNull(driver.applied().get(0).access().publicClaimTable());
   }
 
   @Test

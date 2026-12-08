@@ -213,6 +213,9 @@ public class DeployService implements ReleaseAnnouncements {
   /** Ports one application took over from another (qits-3259 T1.3). */
   @Inject PublishOwners publishOwners;
 
+  /** The claim table a {@code public_name} service is handed (qits-3523). */
+  @Inject PublicClaimTables publicClaimTables;
+
   /** The public certificate a {@code tls: wildcard} service is handed (qits-3258). */
   @Inject PublicCertificates publicCertificates;
 
@@ -5499,7 +5502,28 @@ public class DeployService implements ReleaseAnnouncements {
         plan.access()
             .withYieldedPorts(publishOwners.takenFrom(plan.environmentId(), plan.applicationName()))
             .withHeldPorts(publishOwners.heldBy(plan.environmentId(), plan.applicationName()))
-            .withServedHosts(servedHosts(plan.access(), plan.applicationName(), plan)));
+            .withServedHosts(servedHosts(plan.access(), plan.applicationName(), plan))
+            .withPublicClaimTable(publicClaimTable(plan)));
+  }
+
+  /**
+   * The claim table of the plan's environment as JSON, for a {@code public_name} service
+   * (qits-3523); null for any other. Null too when the table cannot be built: the deployment goes
+   * on, and the service keeps the table it was last handed.
+   */
+  private String publicClaimTable(Plan plan) {
+    if (!plan.access().publicName() || publicClaimTables == null) {
+      return null;
+    }
+    try {
+      return PublicClaimTables.body(
+          PublicClaimTables.forEnvironment(publicClaimTables.current(), plan.environmentName()));
+    } catch (RuntimeException e) {
+      LOG.warnf(
+          "%s keeps the public claim table it holds: the table could not be built: %s",
+          plan.applicationName(), e.getMessage());
+      return null;
+    }
   }
 
   /**
