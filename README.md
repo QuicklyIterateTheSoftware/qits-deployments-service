@@ -841,11 +841,13 @@ approval, so that file is the reviewed one. `ProjectEgressGrants` reads it on th
 most every `qits.deployments.egress.project-poll` (`QITS_PLATFORM_DEPLOYMENTS_EGRESS_PROJECT_POLL`,
 60s):
 
-1. the projects, `GET <projects.url>/projects`, then each one's wrapper,
-   `GET …/projects/{id}/repositories` (`wrapper.repositoryId`, its name off the entry of that id, or
-   `GET …/repositories/{id}`) — `qits.deployments.projects.url`
+1. the projects, `GET <projects.url>/projects` — `qits.deployments.projects.url`
    (`QITS_PLATFORM_DEPLOYMENTS_PROJECTS_URL`, default `https://projects.qits.${QITS_DOMAIN}/projects/api`),
-   this service's own `qits` client bearer;
+   then each one's wrapper from the githost (qits-3387),
+   `GET <git-host>/githost/api/projects/{id}/repositories` (`wrapper.repositoryId`, its name off the
+   entry of that id, or `GET <git-host>/githost/api/repository-records/{id}`) — the git host address
+   the spec is read from, `qits.deployments.git-host-url`; each with this service's own `qits` client
+   bearer;
 2. the blob, through the git host client the spec is read by:
    `GET <git-host>/git/<projectId>/<wrapperName>/blob/refs%2Fheads%2Fmain/.config/qits/egress.yml`.
 
