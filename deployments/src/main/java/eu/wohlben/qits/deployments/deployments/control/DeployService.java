@@ -4240,6 +4240,20 @@ public class DeployService implements ReleaseAnnouncements {
       return;
     }
 
+    // The certificate of a `tls: wildcard` service (qits-3261), fetched before anything stops: a
+    // deployment that cannot have one fails here and the running service is untouched. There is
+    // no volume to fall back on. See PublicCertificates.forDeploy for the cases that go on.
+    DeploymentDriver.ResourceBinding certificate = null;
+    if (plan.access().tlsWildcard()) {
+      PublicCertificates.Choice choice =
+          publicCertificates.forDeploy(plan.applicationName(), plan.wireAlias());
+      if (choice.failure() != null) {
+        finish(deploymentId, target, PdDeploymentStatus.FAILED, choice.failure());
+        return;
+      }
+      certificate = choice.binding();
+    }
+
     // THE STOP, the move and the switch — the only part of a deploy that may take a service down
     // before its successor exists. A refused or aborted move fails this row; an abort has already
     // put the old service back on its untouched data.
@@ -4310,10 +4324,9 @@ public class DeployService implements ReleaseAnnouncements {
         ordered.add(binding);
       }
     }
-    // The public certificate (qits-3258), last: `tls: wildcard` implies it. A fetch that fails
-    // hands nothing, and an update then keeps the certificate the service already carries.
-    if (plan.access().tlsWildcard()) {
-      publicCertificates.binding(plan.applicationName()).ifPresent(ordered::add);
+    // The certificate last, as every restore hands it too.
+    if (certificate != null) {
+      ordered.add(certificate);
     }
     List<DeploymentDriver.ResourceBinding> bindings = List.copyOf(ordered);
 
@@ -4890,6 +4903,29 @@ public class DeployService implements ReleaseAnnouncements {
         + failure;
   }
 
+  /**
+   * The bindings a RESTORED service is handed: {@code resources} in their order, then the public
+   * certificate (qits-3258) last when {@code access} says {@code tls: wildcard}. Every restore
+   * builds its bindings here (qits-3486): a restore that left the certificate out had its update
+   * remove the certificate secrets. When qits-certificates cannot answer, the restore keeps the
+   * certificate {@code service} holds (qits-3261): it never fails on the certificate.
+   */
+  private List<DeploymentDriver.ResourceBinding> withCertificate(
+      String application,
+      String service,
+      AccessShape access,
+      List<DeploymentDriver.ResourceBinding> resources) {
+    List<DeploymentDriver.ResourceBinding> bindings = new ArrayList<>(resources);
+    if (access.tlsWildcard()) {
+      DeploymentDriver.ResourceBinding certificate =
+          publicCertificates.forRestore(application, service).binding();
+      if (certificate != null) {
+        bindings.add(certificate);
+      }
+    }
+    return List.copyOf(bindings);
+  }
+
   /** The predecessor's service as its last ACTIVE row ran it — see {@link #restorePredecessor}. */
   private DeploymentDriver.ServiceSpec predecessorSpec(
       Plan plan, Rename rename, List<DeploymentDriver.ResourceBinding> successorBindings) {
@@ -4954,7 +4990,12 @@ public class DeployService implements ReleaseAnnouncements {
         availableOnEnv,
         plan.updateOrder(),
         plan.publishMode(),
-        List.copyOf(bindings.values()),
+        // The certificate as a deploy hands it (qits-3486).
+        withCertificate(
+            predecessor,
+            PdNetworks.alias(plan.environmentName(), predecessor),
+            plan.access(),
+            List.copyOf(bindings.values())),
         volumes,
         plan.stopGracePeriod(),
         // Without the ports another application took over from the predecessor (qits-3259).
@@ -5947,7 +5988,14 @@ public class DeployService implements ReleaseAnnouncements {
               failed.availableOnEnv(),
               failed.updateOrder(),
               failed.publishMode(),
-              resourceProvisioning.recordedBindings(plan.applicationName(), plan.environmentName()),
+              // The certificate as a deploy hands it (qits-3486): without it the update removed
+              // the certificate secrets of a `tls: wildcard` service.
+              withCertificate(
+                  plan.applicationName(),
+                  failed.wireAlias(),
+                  failed.access(),
+                  resourceProvisioning.recordedBindings(
+                      plan.applicationName(), plan.environmentName())),
               failed.volumes(),
               failed.stopGracePeriod(),
               failed.shape(),

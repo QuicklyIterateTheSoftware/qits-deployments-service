@@ -72,8 +72,8 @@ public class CertificateRollout {
   /**
    * One service a certificate may be rolled out to.
    *
-   * @param pinned its certificate mount holds one generation (a {@code tls: wildcard} service while
-   *     {@code qits.deployments.tls.volume-subpath} is set): only a new task sees a new certificate
+   * @param pinned it holds one generation (every {@code tls: wildcard} service: a swarm secret
+   *     never changes inside a running task): only a new task sees a new certificate
    */
   record Target(
       String service,
@@ -93,15 +93,6 @@ public class CertificateRollout {
   @Inject EnvironmentService environments;
   @Inject DatabaseMoves databaseMoves;
 
-  /**
-   * The mounted directory of the certificate volume. docker resolves the {@code current} symlink
-   * when a task starts, so while one is set every {@code tls: wildcard} service holds the
-   * generation it started with, and each new serial redeploys it (qits-3260 review).
-   */
-  @org.eclipse.microprofile.config.inject.ConfigProperty(
-      name = "qits.deployments.tls.volume-subpath")
-  Optional<String> tlsVolumeSubpath = Optional.of("current");
-
   volatile Queue queue;
 
   Clock clock = Clock.systemUTC();
@@ -111,11 +102,6 @@ public class CertificateRollout {
   /** Tests: where redeploys go, through a method because the bean is reached through a proxy. */
   void useQueue(Queue queue) {
     this.queue = queue;
-  }
-
-  /** Tests: whether the certificate mount pins a generation. */
-  void usePinnedMounts(boolean pinned) {
-    this.tlsVolumeSubpath = pinned ? Optional.of("current") : Optional.empty();
   }
 
   /** Tests: the clock the dedupe window reads. */
@@ -140,7 +126,7 @@ public class CertificateRollout {
             target,
             event.serial(),
             "The certificate " + event.serial() + " is new and " + target.application()
-                + "'s mount holds one generation");
+                + " holds one generation");
         continue;
       }
       Set<String> held =
@@ -220,10 +206,12 @@ public class CertificateRollout {
       return List.of();
     }
     List<Target> targets = new ArrayList<>();
-    boolean pins = tlsVolumeSubpath != null && tlsVolumeSubpath.filter(v -> !v.isBlank()).isPresent();
     for (DeploymentDriver.LabelledService service : services.get()) {
       boolean restart = "restart".equals(service.label(DeploymentDriver.CERTIFICATE_RELOAD_LABEL));
-      boolean pinned = pins && "wildcard".equals(service.label(DeploymentDriver.TLS_LABEL));
+      // The certificate is two swarm secrets, which never change inside a running task, so every
+      // `tls: wildcard` service holds one generation (qits-3261). One deployed without a
+      // certificate, at a cold boot, is redeployed with the first one issued.
+      boolean pinned = "wildcard".equals(service.label(DeploymentDriver.TLS_LABEL));
       if (!restart && !pinned) {
         continue;
       }

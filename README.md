@@ -95,7 +95,7 @@ routes: /artifacts,/artifacts/api    # optional public path prefixes, ordered
 upstream_port: 8080                  # default; target port behind every declared route
 navigation: Artifacts:3              # optional label:positive-position for the first route
 ingress: direct                      # default edge; direct = qits-dns answers its names with its own VIP; needs tls: wildcard
-tls: wildcard                        # the service serves TLS itself: the certificate read-only at /run/qits/tls
+tls: wildcard                        # the service serves TLS itself: the certificate as swarm secrets
 public_name: true                    # qits-public only: qits-dns writes its host as a public name
 dns_resolver: true                   # the service IS a resolver (qits-dns): never handed --dns
 takes_over_publishes_from: qits-edge-private   # that application gives up these ports first
@@ -107,17 +107,13 @@ then nothing changes.
 
 - `ingress: edge|direct` travels as the label `qits.platform.deployments.ingress` and as
   `DeploymentActive.ingress`, both absent for `edge`. `direct` without `tls: wildcard` is refused.
-- `tls: wildcard` mounts only the directory `qits.deployments.tls.volume-subpath` (`current`) of
-  the volume `qits.deployments.tls.volume` (`qits-edge-letsencrypt`), read-only at `/run/qits/tls`
-  (docker's `volume-subpath`), and sets `QITS_TLS_CERT_FILE` and `QITS_TLS_KEY_FILE` (from
-  `qits.deployments.tls.cert-file` and `qits.deployments.tls.key-file`, `lets-encrypt.crt|key`). The
-  service never sees the ACME account key (`acme/`) or older generations (`versions/`). A live
-  service gets the mount by a rolling `--mount-add`, and a live mount of the whole volume is
-  narrowed the same way; dropping the key removes it. **The mount holds one generation:** `current`
-  is the edge's symlink into `versions/`, and docker resolves it when the task starts. So a renewal
-  reaches the service only by a new task: on each `CertificateIssued` with a new serial, every
-  `tls: wildcard` service is redeployed (at most once per serial in 30 minutes). An empty subpath
-  mounts the whole volume again (the files then need their `current/`) and ends those redeploys.
+- `tls: wildcard` hands the service the public certificate from qits-certificates (below) and
+  labels it `qits.platform.deployments.tls=wildcard`. No volume is mounted (qits-3261). An update
+  removes, by a rolling `--mount-rm`, the mount of `qits-edge-letsencrypt` at `/run/qits/tls` that
+  earlier releases added, unless the repository states a mount there itself. **A service holds
+  one generation:** a swarm secret never changes inside a running task, so on each
+  `CertificateIssued` with a new serial every `tls: wildcard` service is redeployed (at most once
+  per serial in 30 minutes), one with no certificate included.
 - **The public certificate** (qits-3258). A `tls: wildcard` service is also handed the wildcard
   certificate from qits-certificates (`qits.deployments.certificates.url`, A1, with the deployer's
   `qits:system` bearer) **as two swarm secrets**, never as variables: `qits-tls-<serial>-crt|key`,
@@ -126,10 +122,18 @@ then nothing changes.
   `QITS_TLS_KEY_FILE` then name those files. The service spec carries only the secret names,
   `QITS_RESOURCE_CERTIFICATE_SERIAL` and `QITS_SERVED_HOSTS`. An update swaps the secrets of an
   older serial (`--secret-rm`, `--secret-add`), and after each such deployment the secrets of other
-  serials are removed; docker refuses one a service still uses, and it goes on a later pass. When
-  qits-certificates answers nothing or a secret cannot be made, the deployment goes on with the
-  narrow volume mount, with one WARN. An update removes any `QITS_RESOURCE_CERTIFICATE_PEM|KEY`
-  variable a service still carries.
+  serials are removed; docker refuses one a service still uses, and it goes on a later pass. An
+  update removes any `QITS_RESOURCE_CERTIFICATE_PEM|KEY` variable a service still carries.
+  **No certificate fails the deployment** (qits-3261): the fetch runs before anything stops, and a
+  failed fetch or secrets that cannot be made end the row FAILED while the running service keeps
+  its certificate. Three cases go on instead:
+  - **qits-certificates itself** (`qits.deployments.certificates.application`) keeps the
+    certificate its live service holds (its `certificate-serial` label and the secrets of that
+    serial), else gets none. So a stopped or broken qits-certificates can always be redeployed.
+  - **A cold boot**: while no service carries a `certificate-serial` label, a service deploys with
+    no certificate, no `QITS_TLS_*` variables and so no TLS. It is redeployed with the first
+    certificate issued. If the services cannot be listed, this case does not apply.
+  - **A restore** after a failed deployment keeps the certificate the service holds.
 - `certificate_reload: restart` (needs `tls: wildcard`) is for a service that cannot reload the
   certificate itself. It is labelled `qits.platform.deployments.certificate-reload=restart`, with
   `certificate-serial` and `served-hosts`. On `CertificateIssued` (not staging) such a service is
@@ -651,7 +655,7 @@ version: `BEHIND` (older or none) and `REFUSED` are unhealthy, and a refused pus
 **Whose VIP a private service asks first is a preference list** (qits-2117, qits-2304). A
 `private` service is created with `--dns <vip> --dns <upstream>...`: the VIP on `qits-private` of the
 first application in `qits.deployments.swarm.private-edge.resolver-applications`
-(`qits-edge-overlay,qits-edge-private`) that has exactly one swarm service with one, then this
+(`qits-dns,qits-edge-overlay,qits-edge-private` since qits-3270) that has exactly one swarm service with one, then this
 process's own upstreams — or, when its resolv.conf names none besides the VIP, the upstreams
 derived from a running resolver edge's own `/etc/resolv.conf` (read with `docker cp`; no edge is
 handed `--dns`, so it holds what the daemon gives a container), cached for a minute per VIP. All or
@@ -691,8 +695,20 @@ reason it gave nothing: `gets no private-edge resolver: …; resolver edges: [<e
   change takes effect with the deployer's own next deployment, and the deployer's own `--dns` with
   the self-update after that. A running service keeps the `--dns` it has until its own next
   deployment: a rolling `--dns-rm`/`--dns-add` when docker's sort keeps the VIP first, else a
-  recreate. Only a resolver edge's own deployment that moves the resolver VIP re-applies services at
-  once, and only those this process deployed since it started.
+  recreate. A resolver's own deployment that moves the resolver VIP re-applies the services this
+  process deployed since it started, and then aligns every other one (below).
+- **qits-dns first (qits-3270).** qits-dns declares `dns_resolver: true`, so it is never handed
+  `--dns`, and it heads the shipped list, so every private service resolves at its VIP and the
+  overlay edge leaves the DNS path. A cold boot before qits-dns exists skips it, as any absent
+  application, and resolves through the overlay edge. A VIP is not fixed: it stays across `service
+  update` and changes only when the service is removed and created. That move is repaired, not
+  prevented — swarm cannot pin a service VIP, and `--dns` takes an address, not a name.
+- **`POST /deployments/api/resolver-drift/align`** (qits:admin, the desk, qits:system) moves every
+  service the report marks `rolling` by a `--dns-rm`/`--dns-add` update and nothing else, so its VIP
+  stays. Queued on the deploy worker, so it never races a deployment; 202 with the report before the
+  move. `recreate`, `none`, `unreadable` and the deployer itself are left to their next deployment.
+  The same alignment runs on its own after a resolver's deployment moved the resolver VIP, so a
+  deployer that restarted (and forgot what it deployed) still moves every private service.
 - **`GET /deployments/api/resolver-drift`** (read-only; agents and the desk may read it) lists every
   private service that is not an edge, its live `--dns`, the list a deployment would hand it now,
   and the verdict for its next deployment: `match`, `rolling`, `recreate`, `none` (no `--dns` at
@@ -841,11 +857,13 @@ approval, so that file is the reviewed one. `ProjectEgressGrants` reads it on th
 most every `qits.deployments.egress.project-poll` (`QITS_PLATFORM_DEPLOYMENTS_EGRESS_PROJECT_POLL`,
 60s):
 
-1. the projects, `GET <projects.url>/projects`, then each one's wrapper,
-   `GET …/projects/{id}/repositories` (`wrapper.repositoryId`, its name off the entry of that id, or
-   `GET …/repositories/{id}`) — `qits.deployments.projects.url`
+1. the projects, `GET <projects.url>/projects` — `qits.deployments.projects.url`
    (`QITS_PLATFORM_DEPLOYMENTS_PROJECTS_URL`, default `https://projects.qits.${QITS_DOMAIN}/projects/api`),
-   this service's own `qits` client bearer;
+   then each one's wrapper from the githost (qits-3387),
+   `GET <git-host>/githost/api/projects/{id}/repositories` (`wrapper.repositoryId`, its name off the
+   entry of that id, or `GET <git-host>/githost/api/repository-records/{id}`) — the git host address
+   the spec is read from, `qits.deployments.git-host-url`; each with this service's own `qits` client
+   bearer;
 2. the blob, through the git host client the spec is read by:
    `GET <git-host>/git/<projectId>/<wrapperName>/blob/refs%2Fheads%2Fmain/.config/qits/egress.yml`.
 

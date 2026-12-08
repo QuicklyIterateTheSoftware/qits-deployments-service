@@ -575,6 +575,14 @@ class GoldenMasterRecordingTest {
               200,
               null,
               null),
+          // qits-3270: the alignment answers the report before the move, 202.
+          write(
+              ProviderStates.A_PRIVATE_SERVICE_WHOSE_RESOLVERS_DRIFT,
+              "alignResolvers",
+              "POST",
+              "/deployments/api/resolver-drift/align",
+              202,
+              null),
           // Recorded by GatedGoldenMasterRecordingTest: only a gated application answers 401.
           write(
               ProviderStates.THE_MACHINE_GATE_IS_ON,

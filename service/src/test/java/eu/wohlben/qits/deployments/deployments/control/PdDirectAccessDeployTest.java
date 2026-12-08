@@ -72,7 +72,8 @@ public class PdDirectAccessDeployTest {
   }
 
   @Test
-  public void aCertificateThatCannotBeFetchedNeverHoldsTheDeployment() {
+  public void aColdBootDeploysWithoutACertificate() {
+    // qits-3261 case b: no service holds a certificate yet, so qits-certificates may not exist.
     String environmentId = createEnvironment("cert-none");
     script("repo-cert-none", "routes: /none\nhost: none\ntls: wildcard\n");
 
@@ -81,8 +82,113 @@ public class PdDirectAccessDeployTest {
 
     DeploymentDriver.ServiceSpec spec = driver.applied().get(0);
     assertNull(bindingOrNull(spec, "certificate"), "no certificate held: none handed");
+    assertTrue(spec.access().tlsWildcard(), "still labelled, so the first certificate redeploys it");
     assertEquals(1, certificates.fetches());
     assertFalse(spec.access().restartsForCertificate(), "memory is the default");
+  }
+
+  @Test
+  public void aCertificateThatCannotBeFetchedFailsTheDeploymentAndChangesNothing() {
+    // qits-3261: no volume fallback. A certificate is handed out on this platform, so this is no
+    // cold boot.
+    String environmentId = createEnvironment("cert-fails");
+    driver.scriptLabelledServices(List.of(holder("dev-other", "4a1f")));
+    script("repo-cert-fails", "routes: /fails\nhost: fails\ntls: wildcard\n");
+
+    postRelease("run-cert-fails", "repo-cert-fails", "2026.1208.100000");
+    awaitSettled(environmentId, 1, "FAILED");
+
+    assertEquals(List.of(), driver.applied(), "nothing applied: the running service stays");
+    String detail = String.valueOf(rows(environmentId).get(0).get("detail"));
+    assertTrue(detail.contains("certificate unavailable"), detail);
+    assertTrue(detail.contains("503"), detail);
+  }
+
+  @Test
+  public void servicesThatCannotBeListedAreNoColdBoot() {
+    String environmentId = createEnvironment("cert-unlisted");
+    driver.scriptLabelledServices(null);
+    script("repo-cert-unlisted", "routes: /unlisted\nhost: unlisted\ntls: wildcard\n");
+
+    postRelease("run-cert-unlisted", "repo-cert-unlisted", "2026.1208.100001");
+    awaitSettled(environmentId, 1, "FAILED");
+
+    assertEquals(List.of(), driver.applied());
+  }
+
+  @Test
+  public void qitsCertificatesKeepsTheCertificateItHoldsWhenItCannotAnswer() {
+    // qits-3261 case a: qits-certificates is stop-first and is the source. Its own deployment
+    // hands the serial its live service holds, whose secrets swarm still has.
+    String environmentId = createEnvironment("cert-self");
+    certificates.hold(HELD);
+    script(
+        "repo-cert-self",
+        "application: qits-certificates\nroutes: /certificates\nhost: certificates\n"
+            + "tls: wildcard\nupdate_order: stop-first\ncertificate_reload: restart\n");
+    postRelease("run-cert-self-1", "repo-cert-self", "2026.1208.100002");
+    awaitSettled(environmentId, 1, "ACTIVE");
+    String alias = driver.applied().get(0).wireAlias();
+
+    certificates.reset();
+    driver.scriptLabelledServices(List.of(holder(alias, HELD.serial()), holder("dev-other", "77")));
+    postRelease("run-cert-self-2", "repo-cert-self", "2026.1208.100003");
+    awaitSettled(environmentId, 2, "ACTIVE");
+
+    DeploymentDriver.ServiceSpec redeployed = driver.applied().get(1);
+    DeploymentDriver.ResourceBinding certificate = binding(redeployed, "certificate");
+    assertTrue(certificate.isHeldCertificate(), "no chain or key: the secrets that exist");
+    assertEquals(HELD.serial(), certificate.value("SERIAL"));
+  }
+
+  @Test
+  public void qitsCertificatesHoldingNothingDeploysWithoutOne() {
+    // A cold boot of qits-certificates itself, or one deployed without a certificate before.
+    String environmentId = createEnvironment("cert-self-none");
+    driver.scriptLabelledServices(List.of(holder("dev-other", "77")));
+    // The same repository as above: an application belongs to one repository.
+    script(
+        "repo-cert-self",
+        "application: qits-certificates\nroutes: /certificates\nhost: certificates\n"
+            + "tls: wildcard\nupdate_order: stop-first\n");
+
+    postRelease("run-cert-self-none", "repo-cert-self", "2026.1208.100004");
+    awaitSettled(environmentId, 1, "ACTIVE");
+
+    assertNull(bindingOrNull(driver.applied().get(0), "certificate"));
+  }
+
+  @Test
+  public void aRestoreKeepsTheHeldCertificateWhenTheFetchFails() {
+    // qits-3261 case c: the deploy fetched; the restore after it cannot, and keeps what is held.
+    String environmentId = createEnvironment("restore-held");
+    certificates.hold(HELD);
+    // The resolver's failed deployment is rolled back by the deployer (isPrivateEdge).
+    script("repo-restore-held", "application: qits-dns\nroutes: /rh\nhost: rh\ntls: wildcard\n");
+    postRelease("run-restore-held-1", "repo-restore-held", "2026.1208.100005");
+    awaitSettled(environmentId, 1, "ACTIVE");
+    String alias = driver.applied().get(0).wireAlias();
+
+    driver.scriptLabelledServices(List.of(holder(alias, HELD.serial())));
+    certificates.holdFor(HELD, 1);
+    driver.scriptConvergences(DeploymentDriver.Convergence.failed("never healthy"));
+    postRelease("run-restore-held-2", "repo-restore-held", "2026.1208.100006");
+    awaitSettled(environmentId, 2, null);
+
+    List<DeploymentDriver.ServiceSpec> applied = driver.applied();
+    assertEquals(3, applied.size(), "first deploy, failed deploy, restore: " + applied);
+    assertFalse(binding(applied.get(1), "certificate").isHeldCertificate(), "the deploy fetched");
+    DeploymentDriver.ResourceBinding restored = binding(applied.get(2), "certificate");
+    assertTrue(restored.isHeldCertificate(), "the restore keeps the held one");
+    assertEquals(HELD.serial(), restored.value("SERIAL"));
+  }
+
+  private static DeploymentDriver.LabelledService holder(String service, String serial) {
+    return new DeploymentDriver.LabelledService(
+        service,
+        Map.of(
+            DeploymentDriver.TLS_LABEL, "wildcard",
+            DeploymentDriver.CERTIFICATE_SERIAL_LABEL, serial));
   }
 
   @Test
@@ -121,6 +227,34 @@ public class PdDirectAccessDeployTest {
     DeploymentDriver.ServiceSpec restored = applied.get(2);
     assertTrue(restored.imageRef().contains("2026.1207.100003"), restored.imageRef());
     assertTrue(restored.access().tlsWildcard(), "the restore keeps `tls: wildcard`");
+  }
+
+  @Test
+  public void aRestoreAfterAFailedDeployHandsTheCertificateLikeADeploy() {
+    // qits-3486: restoreLastActive built its bindings from the recorded claims alone, so the
+    // restore of a `tls: wildcard` service had no certificate binding and its update removed the
+    // secrets qits-tls.crt and qits-tls.key. It now hands what a deploy hands.
+    String environmentId = createEnvironment("restore-cert");
+    certificates.hold(HELD);
+    script(
+        "repo-restore-cert",
+        "application: qits-edge-private\nroutes: /edge\nhost: edge\ntls: wildcard\n"
+            + "certificate_reload: restart\n");
+    postRelease("run-restore-cert-1", "repo-restore-cert", "2026.1208.100000");
+    awaitSettled(environmentId, 1, "ACTIVE");
+
+    driver.scriptConvergences(DeploymentDriver.Convergence.failed("never healthy"));
+    postRelease("run-restore-cert-2", "repo-restore-cert", "2026.1208.100001");
+    awaitSettled(environmentId, 2, null);
+
+    List<DeploymentDriver.ServiceSpec> applied = driver.applied();
+    assertEquals(3, applied.size(), "first deploy, failed deploy, restore: " + applied);
+    DeploymentDriver.ServiceSpec deployed = applied.get(0);
+    DeploymentDriver.ServiceSpec restored = applied.get(2);
+    assertTrue(restored.imageRef().contains("2026.1208.100000"), restored.imageRef());
+    assertEquals(HELD.serial(), binding(restored, "certificate").value("SERIAL"));
+    assertEquals(deployed.resources(), restored.resources(), "the restore hands what a deploy hands");
+    assertEquals(deployed.access(), restored.access(), "and states the same direct-access keys");
   }
 
   @Test

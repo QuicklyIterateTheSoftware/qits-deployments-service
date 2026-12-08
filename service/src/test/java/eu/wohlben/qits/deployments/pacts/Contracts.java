@@ -58,7 +58,9 @@ import java.util.Map;
  *       client-credentials mint quarkus-oidc-client makes for {@code IdpGitHostBearer} (qits-1331);
  *   <li>{@link #GITHOST} — {@code GitHostSpecSource}'s blob reads of {@code deployments.yml}:
  *       name-addressed when the release carries the name pair, id-addressed when it does not, with
- *       no fallback between them (qits-883), each presenting this service's own bearer;
+ *       no fallback between them (qits-883), each presenting this service's own bearer; and {@code
+ *       HttpProjectDirectory}'s reads of each project's wrapper and a repository's name, for the
+ *       projects' egress grants (qits-2659, from the githost since qits-3387);
  *   <li>{@link #ARTIFACTS} — {@code HttpArtifactPurge}'s purge of a decommissioned application's
  *       published artifacts (qits-1941);
  *   <li>{@link #EDGE} — {@code HttpEdgeRouteClient}'s push of a route table to an edge, its read
@@ -68,8 +70,9 @@ import java.util.Map;
  *       qits-egress and its read of the version qits-egress holds (epic qits-2523);
  *   <li>{@link #CERTIFICATES} — {@code HttpPublicCertificateSource}'s read of the public
  *       certificate a {@code tls: wildcard} deployment is handed (qits-3258);
- *   <li>{@link #PROJECTS} — {@code HttpProjectDirectory}'s reads of the projects, each project's
- *       wrapper and a repository's name, for the projects' egress grants (qits-2659).
+ *   <li>{@link #PROJECTS} — {@code HttpProjectDirectory}'s read of the projects, for the projects'
+ *       egress grants (qits-2659), and {@code HttpHoldIssueDesk}'s release request read and issue
+ *       writes (qits-2803).
  * </ul>
  *
  * <p>The bus library qits-eventstream owns its catch-up and publish pact, so no events row is here.
@@ -323,6 +326,8 @@ public final class Contracts {
   static final String DECLARING_DEPLOYMENTS = "a repository declaring its deployments";
   static final String DECLARING_NO_DEPLOYMENTS = "a repository declaring no deployments";
   static final String UNNAMED_DECLARING_DEPLOYMENTS = "an unnamed repository declaring its deployments";
+  static final String A_PROJECT_WITH_A_WRAPPER = "a project with a wrapper repository";
+  static final String A_PROJECT_WITH_REPOSITORY_ROWS = "a project with repository rows";
 
   /**
    * One blob read. A release reads the spec at the released tag; the recordings read them at
@@ -442,7 +447,45 @@ public final class Contracts {
                       GitHostSources.at(url)
                           .readText(byName(recorded.params()), recorded.params().get("rev"), recorded.params().get("path"))
                           .isPresent(),
-                      "a 404 blob is no file")));
+                      "a 404 blob is no file")),
+          // A project's wrapper, its name off the entry of the same id (qits-3387: the githost
+          // owns the repository rows).
+          Check.of(
+              HttpProjectDirectory.class,
+              "wrapperOf",
+              projectsRow(A_PROJECT_WITH_A_WRAPPER, "listProjectRepositoryRecords")
+                  .consumes(
+                      "wrapper.repositoryId", "entries[].repository.id", "entries[].repository.name")
+                  .anyLength("entries"),
+              (url, recorded) -> {
+                ProjectDirectory.Wrapper wrapper =
+                    ProjectDirectories.githostAt(url)
+                        .wrapperOf(recorded.params().get("projectId"))
+                        .orElseThrow(() -> new AssertionError("the wrapper is read"));
+                assertEquals(recorded.params().get("wrapperRepositoryId"), wrapper.repositoryId());
+                assertEquals(
+                    GITHOST_MASTERS
+                        .json(A_PROJECT_WITH_A_WRAPPER, "listProjectRepositoryRecords")
+                        .path("wrapper")
+                        .path("repositoryId")
+                        .asText(),
+                    wrapper.repositoryId());
+              }),
+          // A repository's name, when the listing did not carry the wrapper's.
+          Check.of(
+              HttpProjectDirectory.class,
+              "repositoryName",
+              projectsRow(A_PROJECT_WITH_REPOSITORY_ROWS, "getRepositoryRecord")
+                  .consumes("repository.name"),
+              (url, recorded) ->
+                  assertEquals(
+                      GITHOST_MASTERS
+                          .json(A_PROJECT_WITH_REPOSITORY_ROWS, "getRepositoryRecord")
+                          .path("repository")
+                          .path("name")
+                          .asText(),
+                      ProjectDirectories.githostAt(url)
+                          .repositoryName(recorded.params().get("repositoryId")))));
 
   // --- qits-artifacts --------------------------------------------------------------------------
 
@@ -709,8 +752,6 @@ public final class Contracts {
       GoldenMasters.of("qits-projects-service", "qits-projects");
 
   static final String TWO_PROJECTS = "two projects exist";
-  static final String A_PROJECT_WITH_ONE_REPOSITORY = "a project with one repository";
-  static final String A_REPOSITORY = "a repository exists";
 
   static final String A_RELEASED_REQUEST_HELD_FOR_A_TICKET =
       "a released request whose deploy is held for a ticket";
@@ -749,41 +790,6 @@ public final class Contracts {
                   assertNotNull(project.slug(), "slug");
                 }
               }),
-          // A project's wrapper, its name off the entry of the same id.
-          Check.of(
-              HttpProjectDirectory.class,
-              "wrapperOf",
-              projectsRow(A_PROJECT_WITH_ONE_REPOSITORY, "listProjectRepositories")
-                  .consumes(
-                      "wrapper.repositoryId", "entries[].repository.id", "entries[].repository.name")
-                  .anyLength("entries"),
-              (url, recorded) -> {
-                ProjectDirectory.Wrapper wrapper =
-                    ProjectDirectories.at(url + "/projects/api")
-                        .wrapperOf(recorded.params().get("projectId"))
-                        .orElseThrow(() -> new AssertionError("the wrapper is read"));
-                assertEquals(
-                    PROJECTS_MASTERS
-                        .json(A_PROJECT_WITH_ONE_REPOSITORY, "listProjectRepositories")
-                        .path("wrapper")
-                        .path("repositoryId")
-                        .asText(),
-                    wrapper.repositoryId());
-              }),
-          // A repository's name, when the listing did not carry the wrapper's.
-          Check.of(
-              HttpProjectDirectory.class,
-              "repositoryName",
-              projectsRow(A_REPOSITORY, "getRepository").consumes("repository.name"),
-              (url, recorded) ->
-                  assertEquals(
-                      PROJECTS_MASTERS
-                          .json(A_REPOSITORY, "getRepository")
-                          .path("repository")
-                          .path("name")
-                          .asText(),
-                      ProjectDirectories.at(url + "/projects/api")
-                          .repositoryName(recorded.params().get("repositoryId")))),
           // Who held the released request, why (qits-2806), and the first work item it carries.
           Check.of(
               HttpHoldIssueDesk.class,

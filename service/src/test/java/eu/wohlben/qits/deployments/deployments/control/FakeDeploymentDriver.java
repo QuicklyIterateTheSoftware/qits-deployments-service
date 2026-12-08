@@ -145,6 +145,7 @@ public class FakeDeploymentDriver implements DeploymentDriver {
 
   public void reset() {
     resolverDrift = NO_DRIFT;
+    alignments.set(0);
     takeOverUndo = null;
     undoneTakeOvers.clear();
     settledTakeOvers.clear();
@@ -212,6 +213,20 @@ public class FakeDeploymentDriver implements DeploymentDriver {
   @Override
   public Optional<eu.wohlben.qits.deployments.deployments.dto.ResolverDriftDto> resolverDrift() {
     return Optional.ofNullable(resolverDrift);
+  }
+
+  private final java.util.concurrent.atomic.AtomicInteger alignments =
+      new java.util.concurrent.atomic.AtomicInteger();
+
+  /** How often {@link #alignResolvers} ran (qits-3270). */
+  public int alignments() {
+    return alignments.get();
+  }
+
+  @Override
+  public Optional<List<String>> alignResolvers() {
+    alignments.incrementAndGet();
+    return Optional.of(List.of());
   }
 
   private volatile TakeOverUndo takeOverUndo;

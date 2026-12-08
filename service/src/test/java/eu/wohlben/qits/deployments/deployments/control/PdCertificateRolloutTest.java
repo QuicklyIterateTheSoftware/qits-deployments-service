@@ -38,7 +38,6 @@ public class PdCertificateRolloutTest {
           redeployed.add(application);
           return "2026.1207.1";
         });
-    rollout.usePinnedMounts(false);
     rollout.useClock(
         java.time.Clock.offset(
             java.time.Clock.systemUTC(), java.time.Duration.ofDays(redeployedRuns++)));
@@ -63,7 +62,6 @@ public class PdCertificateRolloutTest {
   @AfterEach
   void tearDown() {
     rollout.useQueue(null);
-    rollout.usePinnedMounts(true);
     rollout.useClock(java.time.Clock.systemUTC());
     driver.reset();
   }
@@ -162,9 +160,8 @@ public class PdCertificateRolloutTest {
   }
 
   @Test
-  public void aPinnedMountRedeploysEveryTlsServiceOnANewSerial() {
-    // The mount holds the generation `current` named when the task started (qits-3260 review).
-    rollout.usePinnedMounts(true);
+  public void everyTlsServiceIsRedeployedOnANewSerial() {
+    // Its secrets hold the generation it started with (qits-3261).
     driver.scriptLabelledServices(
         List.of(
             service("held", null, "aa", "held.qits.wohlben.eu", true),
@@ -179,11 +176,12 @@ public class PdCertificateRolloutTest {
   }
 
   @Test
-  public void anUnpinnedMemoryServiceIsNeverRedeployed() {
-    driver.scriptLabelledServices(List.of(service("held", null, "aa", "held.qits.wohlben.eu", true)));
+  public void aTlsServiceDeployedWithoutACertificateGetsTheFirstOne() {
+    // qits-3261 case b: a cold boot deploys it with no certificate and no serial label.
+    driver.scriptLabelledServices(List.of(service("cold", null, null, "cold.qits.wohlben.eu", true)));
     rollout.issued(
         new CertificateRollout.Issued(
-            "bb", "aa", List.of("*.qits.wohlben.eu"), List.of(), List.of(), false));
-    assertEquals(List.of(), redeployed);
+            "aa", null, List.of("*.qits.wohlben.eu"), List.of(), List.of(), false));
+    assertEquals(List.of("cold"), redeployed);
   }
 }

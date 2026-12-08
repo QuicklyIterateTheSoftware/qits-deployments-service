@@ -443,6 +443,17 @@ public interface DeploymentDriver {
   }
 
   /**
+   * Moves every private service whose resolvers drift by a rolling update to the list a deployment
+   * hands out now (qits-3270): {@code --dns-rm}/{@code --dns-add} and nothing else, so its VIP
+   * stays. A service whose move would be a recreate, one with no {@code --dns} at all, one whose
+   * resolvers cannot be read, and this deployer's own service are left to their next deployment.
+   * One sentence per service it touched or left; empty for a driver that sets no resolvers.
+   */
+  default Optional<List<String>> alignResolvers() {
+    return Optional.empty();
+  }
+
+  /**
    * What undoing a take-over did (qits-3259): the sentence for the row, and the port keys ({@code
    * <published>/<protocol>}) the taker gave back, which its restored spec must not publish.
    */
@@ -1895,6 +1906,23 @@ public interface DeploymentDriver {
       return new ResourceBinding(
           CERTIFICATE_RESOURCE,
           List.of(new Value("PEM", chainPem), new Value("KEY", keyPem), new Value("SERIAL", serial)));
+    }
+
+    /**
+     * The certificate the live service already holds (qits-3261): its {@code SERIAL} alone, no
+     * chain and no key. The driver hands the swarm secrets of that serial again, which exist
+     * because the service uses them. Used when qits-certificates cannot answer, by qits-certificates
+     * itself and by a restore.
+     */
+    public static ResourceBinding heldCertificate(String serial) {
+      return certificate(null, null, serial);
+    }
+
+    /** Whether this is a {@link #heldCertificate}: a certificate binding with no chain or key. */
+    public boolean isHeldCertificate() {
+      return CERTIFICATE_RESOURCE.equals(name)
+          && (value("PEM") == null || value("PEM").isBlank())
+          && (value("KEY") == null || value("KEY").isBlank());
     }
 
     /** The idp-client shape: {@code URL}, {@code CLIENT_ID}, {@code CLIENT_SECRET}, in that order. */
