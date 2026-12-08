@@ -200,4 +200,70 @@ class EdgeRouteTablesTest {
   void twoTablesAreStored() {
     assertEquals(List.of("public", "private"), EdgeRouteTables.TABLES);
   }
+
+  // --- qits-3261: the host claims the clash check reads -------------------------------------------
+
+  @Test
+  void aPublicNameHostWithoutRoutesIsAClaimToo() {
+    // qits-public (qits-3523): isolated, a host, no routes. It is in no table, but qits-dns answers
+    // its name, so another application may not take it.
+    var pub =
+        service(
+            "dev-qits-public",
+            "qits-public",
+            "isolated",
+            null,
+            "public",
+            Map.of(DeploymentDriver.PUBLIC_NAME_LABEL, "true"));
+    var thief = service("dev-qits-thief", "qits-thief", "private", "/thief", "public", Map.of());
+
+    assertEquals(
+        List.of(new EdgeRouteTables.HostClaim("dev", "qits-public", "public")),
+        EdgeRouteTables.hostClaims(List.of(pub), NAMES));
+    assertEquals(
+        List.of("the dev host `public` is claimed by both qits-public and qits-thief"),
+        EdgeRouteTables.problems(
+            EdgeRouteTables.hostClaims(List.of(pub, thief), NAMES), NAMES.values(), "qits-thief"));
+  }
+
+  @Test
+  void twoServicesOfOneApplicationAreOneClaim() {
+    // A rename in flight or a seed-stack twin: one application, so no clash with itself.
+    var alias = service("dev-qits-ci", "qits-ci", "public", "/ci", "ci", Map.of());
+    var twin = service("qits-ci-seed", "qits-ci", "public", "/ci", "ci", Map.of());
+
+    var claims = EdgeRouteTables.hostClaims(List.of(twin, alias), NAMES);
+
+    assertEquals(List.of(new EdgeRouteTables.HostClaim("dev", "qits-ci", "ci")), claims);
+    assertEquals(List.of(), EdgeRouteTables.problems(claims, NAMES.values(), "qits-ci"));
+  }
+
+  @Test
+  void theEdgesClaimNoHost() {
+    var edge = service("dev-qits-edge", "qits-edge", "public", "/", "node", Map.of());
+
+    assertEquals(List.of(), EdgeRouteTables.hostClaims(List.of(edge), NAMES));
+  }
+
+  @Test
+  void onlyAPrivateRoutedServiceOnTheEdgeDependsOnThePrivateEdge() {
+    var routed = new DeploymentDriver.RouteLabels(List.of("x"), List.of("/x"), 0, null, null);
+    var edge = AccessShape.Ingress.EDGE;
+    var priv = DeploymentDriver.Exposure.PRIVATE;
+
+    assertTrue(DeployService.servedOnlyByThePrivateEdge("qits-x", priv, edge, routed));
+    assertTrue(DeployService.servedOnlyByThePrivateEdge("qits-x", priv, null, routed), "edge is the default");
+    assertFalse(
+        DeployService.servedOnlyByThePrivateEdge("qits-x", priv, AccessShape.Ingress.DIRECT, routed));
+    assertFalse(
+        DeployService.servedOnlyByThePrivateEdge(
+            "qits-x", DeploymentDriver.Exposure.PUBLIC, edge, routed));
+    assertFalse(
+        DeployService.servedOnlyByThePrivateEdge(
+            "qits-x", priv, edge, DeploymentDriver.RouteLabels.NONE),
+        "no routes, nothing for an edge to serve");
+    assertFalse(
+        DeployService.servedOnlyByThePrivateEdge("qits-edge-private", priv, edge, routed),
+        "an edge is no edge's upstream");
+  }
 }

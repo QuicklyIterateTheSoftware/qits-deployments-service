@@ -3993,6 +3993,25 @@ public class DeployService implements ReleaseAnnouncements {
   }
 
   /**
+   * Whether a deployment depends on the private edge alone (qits-3261): a private service with
+   * routes and {@code ingress: edge}, which is not an edge itself. The private table is only read
+   * by the private edge at its start, and qits-dns answers such a name with that edge's address.
+   * A public name is not about the private edge: qits-dns points it at the node, and the push to
+   * the public edge already ended with qits-3262.
+   */
+  static boolean servedOnlyByThePrivateEdge(
+      String application,
+      DeploymentDriver.Exposure exposure,
+      AccessShape.Ingress ingress,
+      DeploymentDriver.RouteLabels routing) {
+    return exposure == DeploymentDriver.Exposure.PRIVATE
+        && (ingress == null || ingress == AccessShape.Ingress.EDGE)
+        && routing != null
+        && !routing.routes().isEmpty()
+        && !EdgeRouteTables.isEdgeApplication(application);
+  }
+
+  /**
    * The synchronous deployment — package-private so tests drive it without the worker.
    */
   void execute(String deploymentId, Target target, String version, String commitSha) {
@@ -4233,6 +4252,17 @@ public class DeployService implements ReleaseAnnouncements {
     if (hostClash != null) {
       finish(deploymentId, target, PdDeploymentStatus.FAILED, hostClash);
       return;
+    }
+    // A private service still routed through the edge (qits-3261): it deploys as before, but no
+    // edge is told its routes any more, and qits-dns still answers its name with the private
+    // edge's address. Said here, so it is not silent.
+    if (servedOnlyByThePrivateEdge(
+        plan.applicationName(), plan.exposure(), plan.access().ingress(), plan.routeLabels())) {
+      LOG.warnf(
+          "%s is private with routes and ingress: edge; no edge is told its routes any more, and"
+              + " qits-dns points its name at the private edge. Declare ingress: direct"
+              + " (with tls: wildcard) to keep it reachable (qits-3261)",
+          plan.wireAlias());
     }
 
     // The certificate of a `tls: wildcard` service (qits-3261), fetched before anything stops: a

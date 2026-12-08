@@ -265,6 +265,101 @@ class PdEdgeRouteTablesTest {
   }
 
   @Test
+  void aVariantRedeploysItsOwnHost() throws Exception {
+    // Its own name and host, beside its main application's: the same application again.
+    String environmentId = createEnvironment("rt-variant-own");
+    driver.scriptLabelledServices(
+        List.of(
+            live("rt-variant-own", "qits-rt-w", "private", "rtw", "/qits-rt-w"),
+            live("rt-variant-own", "qits-rt-w-mirror", "private", "rtwm", "/qits-rt-w-mirror")));
+
+    releaseRouted("qits-rt-w-mirror", "rtwm");
+
+    assertEquals("ACTIVE", onlyDeployment(environmentId).get("status"));
+  }
+
+  @Test
+  void aRoutedServiceMayNotTakeAPublicNameThatHasNoRoutes() throws Exception {
+    // qits-public (qits-3523) is isolated with a host and no routes, so it is in no route table;
+    // qits-dns still answers its name, so the host is still its own.
+    String environmentId = createEnvironment("rt-public-name");
+    driver.scriptLabelledServices(
+        List.of(
+            new DeploymentDriver.LabelledService(
+                "rt-public-name-qits-rt-pubname",
+                Map.of(
+                    DeploymentDriver.APP_NAME_LABEL, "qits-rt-pubname",
+                    DeploymentDriver.EXPOSURE_LABEL, "isolated",
+                    DeploymentDriver.HOSTS_LABEL, "rtpn",
+                    DeploymentDriver.PUBLIC_NAME_LABEL, "true"))));
+
+    releaseRouted("qits-rt-taker", "rtpn");
+
+    assertRefused(environmentId, "both qits-rt-pubname and qits-rt-taker");
+  }
+
+  @Test
+  void aPublicNameWithoutRoutesMayNotTakeARoutedHost() throws Exception {
+    String environmentId = createEnvironment("rt-public-name-new");
+    driver.scriptLabelledServices(
+        List.of(live("rt-public-name-new", "qits-rt-held", "private", "rthn", "/qits-rt-held")));
+
+    release(
+        "qits-rt-newname", "host: rthn\npublic_name: true\nexposure: isolated\n", "2026.1207.1");
+
+    assertRefused(environmentId, "both qits-rt-held and qits-rt-newname");
+  }
+
+  // --- qits-3261: a private service still routed through the edge ---------------------------------
+
+  @Test
+  void aPrivateServiceOnTheEdgeStillDeploysAndSaysItDependsOnThePrivateEdge() throws Exception {
+    // What happens to an application that never moved to `ingress: direct`: the deployment goes
+    // through (ACTIVE), its routes land in the stored private table only, nothing is pushed to any
+    // edge, and the deployer WARNs once per deployment naming qits-3261.
+    String environmentId = createEnvironment("rt-edge-left");
+    List<String> lines = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+    java.util.logging.Logger logger =
+        java.util.logging.Logger.getLogger(DeployService.class.getName());
+    java.util.logging.Handler handler =
+        new java.util.logging.Handler() {
+          @Override
+          public void publish(java.util.logging.LogRecord record) {
+            lines.add(
+                record.getLevel().getName()
+                    + " "
+                    + record.getMessage()
+                    + " "
+                    + java.util.Arrays.toString(record.getParameters()));
+          }
+
+          @Override
+          public void flush() {}
+
+          @Override
+          public void close() {}
+        };
+    logger.addHandler(handler);
+    try {
+      releaseRouted("qits-rt-left", "rtleft");
+    } finally {
+      logger.removeHandler(handler);
+    }
+
+    assertEquals("ACTIVE", onlyDeployment(environmentId).get("status"));
+    assertEquals(1, driver.applied().size());
+    assertTrue(
+        lines.stream()
+            .anyMatch(
+                line ->
+                    line.startsWith("WARN")
+                        && line.contains("rt-edge-left-qits-rt-left")
+                        && line.contains("ingress: edge")
+                        && line.contains("qits-3261")),
+        "a WARN names the service: " + lines);
+  }
+
+  @Test
   void theEdgeVariantsStillDeploy() throws Exception {
     // qits-3261 ships before the variants are retired: their deployments must still go through.
     for (String variant : List.of("qits-edge-private", "qits-edge-overlay")) {
@@ -288,15 +383,20 @@ class PdEdgeRouteTablesTest {
 
   /** Release {@code application}, served privately at {@code /<application>} on host {@code host}. */
   private void releaseRouted(String application, String host) throws Exception {
-    specs.script(
+    release(
         application,
-        DeploymentSpecParser.parse(
-            "routes: /" + application + "\nhost: " + host + "\nexposure: private\n",
-            "deployments.yml of " + application));
+        "routes: /" + application + "\nhost: " + host + "\nexposure: private\n",
+        "2026.1207.1");
+  }
+
+  /** Release {@code application} at {@code version} with {@code yaml} as its deployments.yml. */
+  private void release(String application, String yaml, String version) throws Exception {
+    specs.script(
+        application, DeploymentSpecParser.parse(yaml, "deployments.yml of " + application));
     given()
         .header("Authorization", SuiteBearers.platform())
         .contentType(ContentType.JSON)
-        .body(Map.of("runId", "run-" + application, "repoId", application, "version", "2026.1207.1"))
+        .body(Map.of("runId", "run-" + application, "repoId", application, "version", version))
         .when()
         .post("/deployments/api/events/software-released")
         .then()
