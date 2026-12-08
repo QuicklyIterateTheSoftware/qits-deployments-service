@@ -21,24 +21,30 @@ import java.util.Optional;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 /**
- * qits-projects' project and repository reads (qits-2659), over the JDK {@link HttpClient}, with
- * this component's own {@code qits} client bearer ({@link GitHostBearer}, {@code qits:system}, which
- * all three doors admit). The pact rows are {@code Contracts.PROJECTS}.
+ * The project and repository reads (qits-2659) over the JDK {@link HttpClient}, with this
+ * component's own {@code qits} client bearer ({@link GitHostBearer}, {@code qits:system}, which all
+ * three APIs admit). The projects come from qits-projects; the repository rows come from the githost
+ * since the githost owns repositories (qits-3387). The pact rows are {@code Contracts.PROJECTS} and
+ * {@code Contracts.GITHOST}.
  *
  * <pre>
- * GET &lt;url&gt;/projects                          → entries[].project.{id, slug}
- * GET &lt;url&gt;/projects/{projectId}/repositories → wrapper.repositoryId, entries[].repository.{id, name}
- * GET &lt;url&gt;/repositories/{repositoryId}       → repository.name
+ * GET &lt;projects url&gt;/projects                                → entries[].project.{id, slug}
+ * GET &lt;git host url&gt;/githost/api/projects/{projectId}/repositories → wrapper.repositoryId, entries[].repository.{id, name}
+ * GET &lt;git host url&gt;/githost/api/repository-records/{repositoryId} → repository.name
  * </pre>
  *
- * <p>Dialled at qits-projects' public name ({@code qits.deployments.projects.url}, {@code
- * https://projects.qits.${QITS_DOMAIN}/projects/api}). Read as a JSON tree, so no wire type joins
- * the native image's reflection list.
+ * <p>Dialled at public names: qits-projects at {@code qits.deployments.projects.url} ({@code
+ * https://projects.qits.${QITS_DOMAIN}/projects/api}), the githost at {@code
+ * qits.deployments.git-host-url} ({@code https://githost.qits.${QITS_DOMAIN}}), the address the
+ * spec reads use. Read as a JSON tree, so no wire type joins the native image's reflection list.
  */
 @ApplicationScoped
 public class HttpProjectDirectory implements ProjectDirectory {
 
   static final int DETAIL_MAX_CHARS = 300;
+
+  static final String PROJECTS = "qits-projects";
+  static final String GITHOST = "the githost";
 
   private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -47,6 +53,9 @@ public class HttpProjectDirectory implements ProjectDirectory {
 
   @ConfigProperty(name = "qits.deployments.projects.timeout-seconds")
   long timeoutSeconds;
+
+  @ConfigProperty(name = "qits.deployments.git-host-url")
+  String gitHostUrl;
 
   @Inject QitsHttpClients clients;
 
@@ -75,7 +84,7 @@ public class HttpProjectDirectory implements ProjectDirectory {
 
   @Override
   public List<Project> projects() {
-    JsonNode entries = get("/projects").path("entries");
+    JsonNode entries = get(PROJECTS, base(PROJECTS, url) + "/projects").path("entries");
     if (!entries.isArray()) {
       throw new ProjectDirectoryException("qits-projects answered GET /projects without `entries`");
     }
@@ -92,7 +101,10 @@ public class HttpProjectDirectory implements ProjectDirectory {
 
   @Override
   public Optional<Wrapper> wrapperOf(String projectId) {
-    JsonNode answer = get("/projects/" + segment(projectId) + "/repositories");
+    JsonNode answer =
+        get(
+            GITHOST,
+            base(GITHOST, gitHostUrl) + "/githost/api/projects/" + segment(projectId) + "/repositories");
     String repositoryId = text(answer.path("wrapper"), "repositoryId");
     if (repositoryId == null) {
       return Optional.empty();
@@ -110,16 +122,17 @@ public class HttpProjectDirectory implements ProjectDirectory {
 
   @Override
   public String repositoryName(String repositoryId) {
-    String name = text(get("/repositories/" + segment(repositoryId)).path("repository"), "name");
+    String target = base(GITHOST, gitHostUrl) + "/githost/api/repository-records/" + segment(repositoryId);
+    String name = text(get(GITHOST, target).path("repository"), "name");
     if (name == null) {
       throw new ProjectDirectoryException(
-          "qits-projects answered GET /repositories/" + repositoryId + " without `repository.name`");
+          "the githost answered GET " + target + " without `repository.name`");
     }
     return name;
   }
 
-  private JsonNode get(String path) {
-    String target = base() + path;
+  /** GET {@code target} of {@code peer}, which names the service in a failure. */
+  private JsonNode get(String peer, String target) {
     String token =
         bearer
             .token()
@@ -149,7 +162,7 @@ public class HttpProjectDirectory implements ProjectDirectory {
     }
     if (response.statusCode() != 200) {
       throw new ProjectDirectoryException(
-          "qits-projects answered " + response.statusCode() + " to GET " + target
+          peer + " answered " + response.statusCode() + " to GET " + target
               + detailOf(response.body()));
     }
     try {
@@ -166,11 +179,11 @@ public class HttpProjectDirectory implements ProjectDirectory {
     }
   }
 
-  private String base() {
-    if (url == null || url.isBlank()) {
-      throw new ProjectDirectoryException("no address is configured for qits-projects");
+  private static String base(String peer, String address) {
+    if (address == null || address.isBlank()) {
+      throw new ProjectDirectoryException("no address is configured for " + peer);
     }
-    return url.strip().replaceAll("/+$", "");
+    return address.strip().replaceAll("/+$", "");
   }
 
   private static String segment(String value) {

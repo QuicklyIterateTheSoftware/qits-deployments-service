@@ -4,15 +4,16 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * The seam to qits-projects' project and repository reads (qits-2659), which the project egress
- * grants need to find each project's WRAPPER repository: {@code GET /projects/api/projects}, {@code
- * GET /projects/api/projects/{id}/repositories} (its {@code wrapper.repositoryId}) and {@code GET
- * /projects/api/repositories/{id}}, presented with this component's own {@code qits:system} bearer.
+ * The seam to the project and repository reads (qits-2659), which the project egress grants need to
+ * find each project's WRAPPER repository: qits-projects' {@code GET /projects/api/projects}, and
+ * the githost's {@code GET /githost/api/projects/{id}/repositories} (its {@code
+ * wrapper.repositoryId}) and {@code GET /githost/api/repository-records/{id}} (qits-3387), each
+ * presented with this component's own {@code qits:system} bearer.
  * Its implementation is {@code projectshost/HttpProjectDirectory}; the suite installs {@code
  * FakeProjectDirectory}.
  *
- * <p>Every call throws {@link ProjectDirectoryException} when qits-projects could not be reached or
- * answered what its door does not promise; {@link ProjectEgressGrants} keeps what it last read.
+ * <p>Every call throws {@link ProjectDirectoryException} when the service could not be reached or
+ * answered what its API does not promise; {@link ProjectEgressGrants} keeps what it last read.
  */
 public interface ProjectDirectory {
 
