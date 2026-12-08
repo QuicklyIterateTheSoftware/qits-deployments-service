@@ -62,7 +62,7 @@
              (.config/qits/ci-event-upstream-eventstream.yml) rewrites exactly this element with a
              `sed`, so a second spelling of the version anywhere would be left behind. -->
         <qits.eventstream.version>2026.1208.190358</qits.eventstream.version>
-        <qits.auth-core.version>2026.1208.172458</qits.auth-core.version>
+        <qits.auth-core.version>2026.1208.225022</qits.auth-core.version>
         <!-- The platform's shared ArchUnit rules, published by qits-integrations-quarkus beside
              qits-auth-core. Test scope wherever entities live — see service/pom.xml. -->
         <qits.arch-rules.version>2026.1130.202517</qits.arch-rules.version>
@@ -77,7 +77,7 @@
              qits-integrations-quarkus, same publisher as qits-auth-core and qits-db-core above.
              From 2026.1103.132907 the wrap also rides out an edge switchover (RetryPolicy, 30 s),
              which edge/EdgeBreakGlass's one internal-address try sits behind (epic qits-428). -->
-        <qits.http-core.version>2026.1208.172458</qits.http-core.version>
+        <qits.http-core.version>2026.1208.225022</qits.http-core.version>
         <!-- qits-telemetry-core (epic qits-428): the three OTLP/HTTP exporters as CDI beans whose
              header supplier carries the `qits` oidc client's current bearer, so spans, logs and
              metrics reach qits-observability at its edge host. Published by
@@ -94,7 +94,7 @@
              as QITS_TRUST_ANCHORS. Published by qits-integrations-quarkus with qits-http-core linked;
              this repo keeps its own qits-http-core pin above. First adoption: no maintenance bump
              added it. -->
-        <qits.trust-core.version>2026.1208.172458</qits.trust-core.version>
+        <qits.trust-core.version>2026.1208.225022</qits.trust-core.version>
         <!-- The user-story framework (test scope): this repo's story catalogue is written as
              @UserStory methods, so a `mvn verify -DskipITs=false` also regenerates
              service/target/userstories/ — the story logs and their network diagrams, which are
