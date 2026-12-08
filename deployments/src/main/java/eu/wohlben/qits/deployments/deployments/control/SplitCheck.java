@@ -85,7 +85,7 @@ public class SplitCheck {
 
   /** After a deploy of {@code application} reached healthy: a check when it is one of the edges. */
   public void afterDeploy(String application) {
-    if (EdgeRouteTables.edgeOf(application) != null) {
+    if (EdgeRouteTables.isEdgeApplication(application)) {
       runSafely(Instant.now());
     }
   }

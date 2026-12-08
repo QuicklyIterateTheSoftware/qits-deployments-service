@@ -285,6 +285,40 @@ public class PublicClaimTables {
     return Objects.requireNonNullElse(row.seq, Long.MAX_VALUE);
   }
 
+  /**
+   * The rows of one environment (qits-3523), under the table's version. qits-public serves one
+   * environment, and it refuses an overlap between two applications even when they are in
+   * different environments, so the other environments' rows are left out.
+   */
+  public static PublicClaimTableDto forEnvironment(PublicClaimTableDto table, String environment) {
+    return new PublicClaimTableDto(
+        table.version(),
+        table.claims().stream().filter(c -> java.util.Objects.equals(c.environment(), environment)).toList(),
+        table.refused().stream().filter(r -> java.util.Objects.equals(r.environment(), environment)).toList());
+  }
+
+  /** The table as the JSON body the API answers with. */
+  public static String body(PublicClaimTableDto table) {
+    return json(table);
+  }
+
+  /** The digest of a table's claims and refusals, without its version. */
+  public static String digest(PublicClaimTableDto table) {
+    return hash(new Content(table.claims(), table.refused()));
+  }
+
+  /** {@link #digest} of a body; null when the body cannot be read. */
+  public static String digestOfBody(String body) {
+    if (body == null || body.isBlank()) {
+      return null;
+    }
+    try {
+      return digest(JSON.readValue(body, PublicClaimTableDto.class));
+    } catch (JsonProcessingException e) {
+      return null;
+    }
+  }
+
   static String json(PublicClaimTableDto table) {
     try {
       return JSON.writeValueAsString(table);

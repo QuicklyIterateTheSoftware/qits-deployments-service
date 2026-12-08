@@ -144,6 +144,7 @@ public class FakeDeploymentDriver implements DeploymentDriver {
       new java.util.concurrent.ConcurrentLinkedDeque<>();
 
   public void reset() {
+    trustAnchorsDigest = null;
     resolverDrift = NO_DRIFT;
     alignments.set(0);
     takeOverUndo = null;
@@ -179,6 +180,7 @@ public class FakeDeploymentDriver implements DeploymentDriver {
     declaredReplicas.clear();
     nextScale = new ScaleResult(ScaleOutcome.SCALED, null);
     nextPull = new PullResult(PullOutcome.OK, null);
+    queuedPulls.clear();
     digests.clear();
     nextApply = new ApplyResult(ApplyOutcome.APPLIED, null);
     nextConvergence = Convergence.converged(List.of());
@@ -265,6 +267,18 @@ public class FakeDeploymentDriver implements DeploymentDriver {
     return Optional.ofNullable(labelledServices);
   }
 
+  /** What {@link #trustAnchorsDigest} answers (qits-3523); null is no bundle held. */
+  private volatile String trustAnchorsDigest;
+
+  public void scriptTrustAnchorsDigest(String digest) {
+    this.trustAnchorsDigest = digest;
+  }
+
+  @Override
+  public Optional<String> trustAnchorsDigest() {
+    return Optional.ofNullable(trustAnchorsDigest);
+  }
+
   /** Script the networks {@code service} is attached to, for the network check (qits-2215). */
   public void scriptAttachedNetworks(String service, Set<String> networks) {
     attachedNetworks.put(service, Set.copyOf(networks));
@@ -293,6 +307,14 @@ public class FakeDeploymentDriver implements DeploymentDriver {
   public void scriptPull(PullResult result) {
     nextPull = result;
   }
+
+  /** Answers for the next pulls, one each, in order; {@link #scriptPull}'s answer after them. */
+  public void scriptPulls(PullResult... results) {
+    queuedPulls.addAll(List.of(results));
+  }
+
+  private final java.util.concurrent.ConcurrentLinkedQueue<PullResult> queuedPulls =
+      new java.util.concurrent.ConcurrentLinkedQueue<>();
 
   public void scriptApply(ApplyResult result) {
     nextApply = result;
@@ -485,7 +507,8 @@ public class FakeDeploymentDriver implements DeploymentDriver {
   public PullResult pull(String imageRef) {
     pulled.add(imageRef);
     calls.add("pull:" + imageRef);
-    return nextPull;
+    PullResult queued = queuedPulls.poll();
+    return queued != null ? queued : nextPull;
   }
 
   @Override

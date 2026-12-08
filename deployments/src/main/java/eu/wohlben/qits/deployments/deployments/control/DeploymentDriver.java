@@ -125,11 +125,32 @@ public interface DeploymentDriver {
    * that has not fetched a bundle yet keeps the one the service already carries), and {@code
    * Settings} refuses it as a settings key, so no row can override what the CA publishes.
    *
-   * <p><b>A new bundle alone never rolls a service</b>: nothing here compares the live environment
-   * with the wanted one to decide on a deployment. The value is restated on the next deployment
-   * that happens anyway, and a container created afterwards gets it.
+   * <p><b>A new bundle alone never rolls a service</b>, with one exception: the {@code
+   * public_name} service (qits-3523), which {@code PublicNameRollout} redeploys. For every other
+   * service the value is restated on the next deployment that happens anyway, and a container
+   * created afterwards gets it.
    */
   String TRUST_ANCHORS_VARIABLE = "QITS_TRUST_ANCHORS";
+
+  /**
+   * The public claim table of the service's environment, as JSON (qits-3523): the {@code
+   * GET /deployments/api/public-claims} body with only that environment's rows. Handed to a {@code
+   * public_name} service, which is on no network and so cannot fetch it. One of {@link
+   * #DEPLOYER_OWN_VARIABLES}: a deployment that could not build the table keeps the one handed out.
+   */
+  String PUBLIC_CLAIM_TABLE_VARIABLE = "QITS_PUBLIC_CLAIM_TABLE";
+
+  /**
+   * The digest of the claim table a {@code public_name} service was last handed (qits-3523), over
+   * the claims and refusals alone. {@code PublicNameRollout} compares it with the table in force.
+   */
+  String PUBLIC_CLAIMS_LABEL = "qits.platform.deployments.public-claims";
+
+  /**
+   * The digest of the trust-anchor bundle a {@code public_name} service was last handed
+   * (qits-3523). {@code PublicNameRollout} compares it with {@link #trustAnchorsDigest()}.
+   */
+  String TRUST_ANCHORS_LABEL = "qits.platform.deployments.trust-anchors";
 
   /**
    * What {@code ResourceProvisioning} injects, as the generic contract: {@code
@@ -185,6 +206,7 @@ public interface DeploymentDriver {
           VARIANT_VARIABLE,
           DOMAIN_VARIABLE,
           TRUST_ANCHORS_VARIABLE,
+          PUBLIC_CLAIM_TABLE_VARIABLE,
           DeployedIdentity.OTEL_VARIABLE,
           DeployedIdentity.QUARKUS_OTEL_VARIABLE,
           DeployedIdentity.OTEL_SERVICE_NAME_VARIABLE,
@@ -496,6 +518,14 @@ public interface DeploymentDriver {
    * a failed read would withdraw every route the edges serve, so the caller builds nothing then.
    */
   default Optional<List<LabelledService>> labelledServices() {
+    return Optional.empty();
+  }
+
+  /**
+   * The SHA-256 of the trust-anchor bundle a deployment hands out now (qits-3523), as hex. Empty
+   * while no bundle is held: a deployment then hands none, and the service keeps its own.
+   */
+  default Optional<String> trustAnchorsDigest() {
     return Optional.empty();
   }
 
@@ -1821,7 +1851,9 @@ public interface DeploymentDriver {
    */
   enum Exposure {
     PUBLIC,
-    PRIVATE;
+    PRIVATE,
+    /** On no overlay network at all, reached only on its published port (qits-3523). */
+    ISOLATED;
 
     /** The spelling in {@code .config/qits/deployments.yml} and on the wire. */
     public String wire() {

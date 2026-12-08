@@ -9,6 +9,7 @@ import eu.wohlben.qits.deployments.deployments.control.SpecSource.DeploymentSpec
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
@@ -109,5 +110,22 @@ class OwnSpecTest {
         apiDocs.startsWith("/deployments/"),
         "a documented API at a prefix this service does not serve is a dead link in the shell: "
             + apiDocs);
+  }
+
+  @Test
+  void theDeployerIsReachedDirectlyAndNeedsNoEdge() throws IOException {
+    // qits-3289 put `ingress: direct` here; qits-3261 stops telling any edge a route. Both together
+    // mean the deployer's own name must not depend on the private edge.
+    DeploymentSpec spec = parsed();
+    assertEquals(AccessShape.Ingress.DIRECT, spec.access().ingress());
+    assertTrue(spec.access().tlsWildcard(), "ingress: direct needs tls: wildcard");
+    assertTrue(
+        !DeployService.servedOnlyByThePrivateEdge(
+            spec.application(),
+            spec.exposure(),
+            spec.access().ingress(),
+            new DeploymentDriver.RouteLabels(
+                List.of(), spec.routes(), 0, null, null)),
+        "the deployer would be served by the retired private edge alone");
   }
 }

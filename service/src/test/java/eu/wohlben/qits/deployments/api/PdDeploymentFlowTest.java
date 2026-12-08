@@ -345,6 +345,73 @@ public class PdDeploymentFlowTest {
     assertEquals(List.of(), driver.applied());
   }
 
+  // --- qits-3261: a pull's transient error is tried again, and a failed version can run again ----
+
+  private static DeploymentDriver.PullResult snapshotRace() {
+    return new DeploymentDriver.PullResult(
+        DeploymentDriver.PullOutcome.ERROR,
+        "failed to cleanup \"extract-1\": snapshot extract-1 does not exist");
+  }
+
+  @Test
+  public void aPullThatFailsTwiceAndThenSucceedsDeploys() {
+    driver.scriptPulls(snapshotRace(), snapshotRace());
+    String environmentId = createEnvironment("flow-pull-retry");
+    postRelease("repo-pull-retry", V_A);
+
+    List<Map<String, Object>> deployments = awaitDeployments(environmentId, 1);
+    assertEquals("ACTIVE", deployments.get(0).get("status"), deployments.toString());
+    assertEquals(3, driver.pulled().size(), "two failed pulls and the one that worked");
+    assertEquals(1, driver.applied().size());
+  }
+
+  @Test
+  public void aPullThatAlwaysFailsFailsTheDeploymentAfterFourAttempts() {
+    driver.scriptPull(snapshotRace());
+    String environmentId = createEnvironment("flow-pull-gives-up");
+    postRelease("repo-pull-gives-up", V_A);
+
+    List<Map<String, Object>> deployments = awaitDeployments(environmentId, 1);
+    assertEquals("FAILED", deployments.get(0).get("status"));
+    assertTrue(
+        ((String) deployments.get(0).get("detail")).startsWith("failed to cleanup"),
+        "the error, not a progress line: " + deployments.get(0).get("detail"));
+    assertEquals(4, driver.pulled().size(), "one pull and three retries");
+    assertEquals(List.of(), driver.applied());
+  }
+
+  @Test
+  public void aMissingImageIsNotTriedAgain() {
+    driver.scriptPull(
+        new DeploymentDriver.PullResult(
+            DeploymentDriver.PullOutcome.IMAGE_MISSING, "manifest unknown"));
+    String environmentId = createEnvironment("flow-pull-missing-once");
+    postRelease("repo-pull-missing-once", V_A);
+
+    awaitDeployments(environmentId, 1);
+    assertEquals(1, driver.pulled().size(), "an answer, not an outage");
+  }
+
+  @Test
+  public void aVersionWhoseDeploymentFailedDeploysWhenItIsReleasedAgain() {
+    // The existing way to run a FAILED new version again: qits-projects' DEPLOY rerun (`qits
+    // release-request rerun <request> DEPLOY`) posts the same version to this intake, which
+    // queues it again with no newest-only guard.
+    driver.scriptPull(snapshotRace());
+    String environmentId = createEnvironment("flow-pull-again");
+    postRelease("repo-pull-again", V_A);
+    assertEquals("FAILED", awaitDeployments(environmentId, 1).get(0).get("status"));
+
+    driver.scriptPull(new DeploymentDriver.PullResult(DeploymentDriver.PullOutcome.OK, null));
+    postRelease("run-2", "repo-pull-again", V_A);
+
+    List<Map<String, Object>> deployments = awaitDeployments(environmentId, 2);
+    assertTrue(
+        deployments.stream().anyMatch(d -> "ACTIVE".equals(d.get("status"))
+            && V_A.equals(d.get("version"))),
+        "the same version is deployed the second time: " + deployments);
+  }
+
   @Test
   public void aMissingImageIsNeverDeployedFromTheLocalStore() {
     driver.scriptPull(

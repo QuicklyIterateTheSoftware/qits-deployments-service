@@ -114,7 +114,6 @@
         <qits.idp-golden-masters.version>2026.1208.153828</qits.idp-golden-masters.version>
         <qits.githost-golden-masters.version>2026.1208.101250</qits.githost-golden-masters.version>
         <qits.artifacts-golden-masters.version>2026.1207.63116</qits.artifacts-golden-masters.version>
-        <qits.edge-golden-masters.version>2026.1207.2839</qits.edge-golden-masters.version>
         <qits.egress-golden-masters.version>2026.1130.155946</qits.egress-golden-masters.version>
         <qits.certificates-golden-masters.version>2026.1207.165839</qits.certificates-golden-masters.version>
         <qits.projects-golden-masters.version>2026.1208.165518</qits.projects-golden-masters.version>
@@ -357,13 +356,6 @@
                 <groupId>${project.groupId}</groupId>
                 <artifactId>qits-artifacts-golden-masters</artifactId>
                 <version>${qits.artifacts-golden-masters.version}</version>
-            </dependency>
-            <dependency>
-                <!-- qits-edge's recorded answers (the route-table door the deployer pushes to, epic
-                     qits-2174). Test scope: recordings, never code. -->
-                <groupId>${project.groupId}</groupId>
-                <artifactId>qits-edge-golden-masters</artifactId>
-                <version>${qits.edge-golden-masters.version}</version>
             </dependency>
             <dependency>
                 <!-- qits-egress's recorded answers (the grant-table door the deployer pushes to,

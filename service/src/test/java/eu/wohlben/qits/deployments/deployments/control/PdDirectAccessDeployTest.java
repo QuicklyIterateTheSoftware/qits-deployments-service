@@ -207,14 +207,14 @@ public class PdDirectAccessDeployTest {
   }
 
   @Test
-  public void aPrivateEdgeRestoreKeepsTheDirectAccessKeys() {
-    // The restore after a failed recreate of the private edge built its spec without the keys, so
-    // the update took the certificate mount and the labels off and published a port the gateway
-    // had taken back onto the edge (qits-3260 review).
+  public void aResolverRestoreKeepsTheDirectAccessKeys() {
+    // The restore after a failed recreate (then of the private edge, now of the resolver qits-dns)
+    // built its spec without the keys, so the update took the certificate and the labels off
+    // (qits-3260 review).
     String environmentId = createEnvironment("restore-keys");
     script(
         "repo-restore-keys",
-        "application: qits-edge-private\nroutes: /edge\nhost: edge\ntls: wildcard\n");
+        "application: qits-dns\nroutes: /edge\nhost: edge\ntls: wildcard\n");
     postRelease("run-restore-1", "repo-restore-keys", "2026.1207.100003");
     awaitSettled(environmentId, 1, "ACTIVE");
 
@@ -238,7 +238,7 @@ public class PdDirectAccessDeployTest {
     certificates.hold(HELD);
     script(
         "repo-restore-cert",
-        "application: qits-edge-private\nroutes: /edge\nhost: edge\ntls: wildcard\n"
+        "application: qits-dns\nroutes: /edge\nhost: edge\ntls: wildcard\n"
             + "certificate_reload: restart\n");
     postRelease("run-restore-cert-1", "repo-restore-cert", "2026.1208.100000");
     awaitSettled(environmentId, 1, "ACTIVE");

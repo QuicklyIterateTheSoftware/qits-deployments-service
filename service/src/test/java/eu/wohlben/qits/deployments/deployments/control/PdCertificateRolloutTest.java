@@ -184,4 +184,27 @@ public class PdCertificateRolloutTest {
             "aa", null, List.of("*.qits.wohlben.eu"), List.of(), List.of(), false));
     assertEquals(List.of("cold"), redeployed);
   }
+
+  @Test
+  public void aMemoryServiceIsNotRedeployedOnANewSerial() {
+    // qits-3258: `certificate_reload: memory` swaps the new certificate itself.
+    driver.scriptLabelledServices(
+        List.of(
+            service("swaps", "memory", "aa", "swaps.qits.wohlben.eu", true),
+            service("unlabelled", null, "aa", "unlabelled.qits.wohlben.eu", true)));
+    rollout.issued(
+        new CertificateRollout.Issued(
+            "bb", "aa", List.of("*.qits.wohlben.eu"), List.of(), List.of(), false));
+    assertEquals(List.of("unlabelled"), redeployed);
+  }
+
+  @Test
+  public void aMemoryServiceIsNotRedeployedForAnExpiringSerial() {
+    driver.scriptLabelledServices(
+        List.of(
+            service("swaps", "memory", "aa", "swaps.qits.wohlben.eu", true),
+            service("restarts", "restart", "aa", "restarts.qits.wohlben.eu", true)));
+    rollout.expiring(new CertificateRollout.Expiring("application:qits-deployments", "aa", "bb"));
+    assertEquals(List.of("restarts"), redeployed);
+  }
 }

@@ -41,7 +41,6 @@ class PdSplitCheckTest {
   @Inject SplitCheck check;
   @Inject EdgeRouteTables tables;
   @Inject FakeDeploymentDriver driver;
-  @Inject FakeEdgeRouteClient edges;
   @Inject DeployService deployService;
 
   @org.eclipse.microprofile.config.inject.ConfigProperty(name = "qits.deployments.split-check.every")
@@ -51,7 +50,6 @@ class PdSplitCheckTest {
   void reset() throws Exception {
     deployService.awaitIdle();
     driver.reset();
-    edges.reset();
     check.forget();
     QuarkusTransaction.requiringNew().run(() -> PdEdgeRouteTable.deleteAll());
   }
@@ -98,7 +96,6 @@ class PdSplitCheckTest {
     assertTrue(result.ok(), result.toString());
     assertEquals(T1.toString(), result.checkedAt());
     assertEquals(List.of(), result.privateApps(), "no private app is probed on a public edge");
-    assertEquals(List.of(), edges.pushesTo(EdgeRouteTables.PUBLIC));
   }
 
   @Test
@@ -150,7 +147,7 @@ class PdSplitCheckTest {
 
     check.afterDeploy("qits-sc-web");
     assertEquals(first, check.last().orElseThrow().checkedAt(), "not an edge");
-    check.afterDeploy(EdgeRouteTables.PRIVATE_EDGE_APPLICATION);
+    check.afterDeploy("qits-edge-private");
     assertTrue(check.last().orElseThrow().checkedAt().compareTo(first) > 0, "an edge deploy checks");
   }
 

@@ -505,15 +505,6 @@ class GoldenMasterRecordingTest {
               200,
               null,
               null),
-          // qits-3186: whether each push target holds the route table it was sent.
-          new Interaction(
-              ProviderStates.TWO_EDGES_HOLDING_THEIR_ROUTE_TABLES,
-              "getEdgeRouteStatus",
-              "GET",
-              "/deployments/api/edge-routes",
-              200,
-              null,
-              null),
           // qits-2523: the egress grant table qits-egress polls, with one route and empty.
           new Interaction(
               ProviderStates.AN_EGRESS_GRANT_TABLE_WITH_ONE_ROUTE,

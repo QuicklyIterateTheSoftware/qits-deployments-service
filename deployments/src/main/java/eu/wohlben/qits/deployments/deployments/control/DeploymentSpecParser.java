@@ -215,7 +215,10 @@ import java.util.regex.Pattern;
  * both}, which joined the two and so made a bridge between them, is refused with a sentence of its
  * own rather than as a typo. The wire alias is set on the one network, and the class rides {@code
  * DeploymentActive.exposure}, which is what each edge filters its routes on. The values are
- * case-sensitive and anything else is refused, naming the two. A change of class on a live service
+ * case-sensitive and anything else is refused, naming them. {@code isolated} (qits-3523) joins NO
+ * overlay network: the service is reached only on its published port, and it takes no {@code
+ * routes}, {@code aliases}, {@code resources}, {@code ingress: direct} or {@code dns_resolver}. A
+ * change of class on a live service
  * is a {@code service rm} and a create — swarm restates no network on an update — so the deployer
  * recreates a service whose live networks lack its placement, once, and never its own.
  *
@@ -766,7 +769,7 @@ public final class DeploymentSpecParser {
     boolean publicName = false;
     boolean dnsResolver = false;
     String takesOverPublishesFrom = null;
-    AccessShape.CertificateReload certificateReload = AccessShape.CertificateReload.MEMORY;
+    AccessShape.CertificateReload certificateReload = AccessShape.CertificateReload.UNSET;
     int ingressLine = 0;
     int certificateReloadLine = 0;
     Set<String> seen = new HashSet<>();
@@ -958,6 +961,31 @@ public final class DeploymentSpecParser {
               + TLS_WILDCARD
               + "` — only such a service is handed the certificate (qits-3258)");
     }
+    if (exposure == DeploymentDriver.Exposure.ISOLATED) {
+      // On no overlay network (qits-3523): nothing in the platform reaches it and it reaches
+      // nothing, so every key that is a statement about the networks is refused.
+      String needsANetwork =
+          !routes.isEmpty()
+              ? ROUTES + "` (no edge reaches it)"
+              : !aliases.isEmpty()
+                  ? ALIASES + "` (it is on no network to be named on)"
+                  : !resources.isEmpty()
+                      ? RESOURCES + "` (it can reach no database and no idp)"
+                      : ingress != AccessShape.Ingress.EDGE
+                          ? INGRESS + "` (it has no address for qits-dns to answer)"
+                          : dnsResolver ? DNS_RESOLVER + "` (no service can reach it)" : null;
+      if (needsANetwork != null) {
+        throw new SpecException(
+            source
+                + ": `"
+                + EXPOSURE
+                + ": "
+                + DeploymentDriver.Exposure.ISOLATED.wire()
+                + "` is attached to no network, so it takes no `"
+                + needsANetwork
+                + " (qits-3523)");
+      }
+    }
     if (takesOverPublishesFrom != null && publishes.isEmpty()) {
       throw new SpecException(
           source
@@ -1066,7 +1094,9 @@ public final class DeploymentSpecParser {
               + ROUTES
               + "` entry — navigation has to lead to a published route");
     }
-    if (host != null && routes.isEmpty()) {
+    // A public name needs no route (qits-3523): qits-dns writes it, and the service itself answers
+    // on its published port.
+    if (host != null && routes.isEmpty() && !publicName) {
       throw new SpecException(
           source
               + ": `"
@@ -1984,8 +2014,10 @@ public final class DeploymentSpecParser {
             + EXPOSURE
             + "` must be `"
             + DeploymentDriver.Exposure.PUBLIC.wire()
-            + "` or `"
+            + "`, `"
             + DeploymentDriver.Exposure.PRIVATE.wire()
+            + "` or `"
+            + DeploymentDriver.Exposure.ISOLATED.wire()
             + "`, got: "
             + value);
   }

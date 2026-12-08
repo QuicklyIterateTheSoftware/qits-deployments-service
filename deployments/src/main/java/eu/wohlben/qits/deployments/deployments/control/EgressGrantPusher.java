@@ -11,8 +11,7 @@ import org.jboss.logging.Logger;
  * <b>Carries the egress grant table to qits-egress</b> (epic qits-2523): {@code PUT
  * {url}/grant-table} through {@link EgressGrantClient}, with this component's own {@code
  * qits:system} bearer. qits-egress is public and this service is private, so qits-egress cannot
- * pull {@code GET /deployments/api/egress-grants}; this side pushes, as {@link EdgeRoutePusher}
- * does for the edges' route tables.
+ * pull {@code GET /deployments/api/egress-grants}; this side pushes.
  *
  * <p><b>When</b>: on each observation pass and once at boot ({@link #reconcile}), and right after a
  * deployment reaches {@code ACTIVE} — a cutover or a rollback's restore — ({@link #afterDeploy}).
