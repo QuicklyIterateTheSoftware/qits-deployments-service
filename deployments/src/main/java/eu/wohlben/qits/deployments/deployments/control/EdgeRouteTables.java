@@ -197,11 +197,11 @@ public class EdgeRouteTables {
     }
     after.add(labelled(deploying));
     Map<String, String> names = QuarkusTransaction.requiringNew().call(this::environmentNames);
-    List<String> added = problems(contentsOf(after, names), names.values(), application);
+    List<String> added = problems(hostClaims(after, names), names.values(), application);
     if (added.isEmpty()) {
       return null;
     }
-    List<String> already = problems(contentsOf(read.get(), names), names.values(), application);
+    List<String> already = problems(hostClaims(read.get(), names), names.values(), application);
     for (String problem : added) {
       if (already.contains(problem)) {
         LOG.warnf("%s, with or without this deployment of %s", problem, deploying.service());
@@ -213,9 +213,36 @@ public class EdgeRouteTables {
     return null;
   }
 
-  /** The host problems of {@code tables} that name {@code application}, in table order. */
+  /** One application's host in one environment: what qits-dns composes a name from. */
+  record HostClaim(String environment, String application, String host) {}
+
+  /**
+   * Every host the services claim, one per (environment, application), in the order the tables
+   * settle twins. Not only the routed ones in a table: a {@code public_name} host needs no route
+   * (qits-3523, qits-public), and qits-dns still answers it, so it is still one application's. The
+   * edges and a service whose environment is unknown claim nothing.
+   */
+  static List<HostClaim> hostClaims(
+      List<DeploymentDriver.LabelledService> services, Map<String, String> environmentNames) {
+    Map<String, HostClaim> claims = new LinkedHashMap<>();
+    for (DeploymentDriver.LabelledService service : ordered(services, environmentNames)) {
+      String app = service.label(DeploymentDriver.APP_NAME_LABEL);
+      if (app == null || isEdgeApplication(app)) {
+        continue;
+      }
+      List<String> hosts = split(service.label(DeploymentDriver.HOSTS_LABEL));
+      String environment = environmentOf(service, app, environmentNames);
+      if (hosts.isEmpty() || environment == null) {
+        continue;
+      }
+      claims.putIfAbsent(environment + "\n" + app, new HostClaim(environment, app, hosts.get(0)));
+    }
+    return List.copyOf(claims.values());
+  }
+
+  /** The host problems of {@code claims} that name {@code application}, by application. */
   static List<String> problems(
-      Map<String, Content> tables,
+      List<HostClaim> claims,
       java.util.Collection<String> environmentNames,
       String application) {
     java.util.Set<String> environments = new java.util.HashSet<>();
@@ -224,15 +251,12 @@ public class EdgeRouteTables {
         environments.add(name.strip().toLowerCase(java.util.Locale.ROOT));
       }
     }
-    List<EdgeRouteTableDto.Application> all = new ArrayList<>();
-    for (String table : TABLES) {
-      all.addAll(tables.get(table).applications());
-    }
-    all.sort(Comparator.comparing(EdgeRouteTableDto.Application::application));
+    List<HostClaim> all = new ArrayList<>(claims);
+    all.sort(Comparator.comparing(HostClaim::application));
     Map<String, String> claimed = new LinkedHashMap<>();
     List<String> found = new ArrayList<>();
-    for (EdgeRouteTableDto.Application app : all) {
-      String raw = app.browserHost();
+    for (HostClaim app : all) {
+      String raw = app.host();
       if (raw == null || raw.isBlank()) {
         continue;
       }
@@ -248,7 +272,9 @@ public class EdgeRouteTables {
         found.add("the host `" + host + "` is " + owner + "'s platform name, and " + name + " claims it");
       }
       String incumbent = claimed.putIfAbsent(app.environment() + "\n" + host, name);
-      if (incumbent != null && (ours || incumbent.equals(application))) {
+      if (incumbent != null
+          && !incumbent.equals(name)
+          && (ours || incumbent.equals(application))) {
         found.add(
             "the "
                 + app.environment()
@@ -379,26 +405,7 @@ public class EdgeRouteTables {
     Map<String, EdgeRouteTableDto.Application> publicApps = new LinkedHashMap<>();
     Map<String, EdgeRouteTableDto.Application> privateApps = new LinkedHashMap<>();
     Map<String, EdgeRouteTableDto.Withdrawn> withdrawn = new LinkedHashMap<>();
-    // By name, so two services of one application (a seed-stack twin, a rename in flight) settle
-    // the same way every time: the one whose name is the wire alias wins, else the first by name.
-    List<DeploymentDriver.LabelledService> ordered = new ArrayList<>(services);
-    ordered.sort(Comparator.comparing(DeploymentDriver.LabelledService::service));
-    List<DeploymentDriver.LabelledService> byAlias = new ArrayList<>();
-    List<DeploymentDriver.LabelledService> others = new ArrayList<>();
-    for (DeploymentDriver.LabelledService service : ordered) {
-      String app = service.label(DeploymentDriver.APP_NAME_LABEL);
-      String environment = environmentOf(service, app, environmentNames);
-      if (app != null
-          && environment != null
-          && PdNetworks.alias(environment, app).equals(service.service())) {
-        byAlias.add(service);
-      } else {
-        others.add(service);
-      }
-    }
-    List<DeploymentDriver.LabelledService> candidates = new ArrayList<>(byAlias);
-    candidates.addAll(others);
-    for (DeploymentDriver.LabelledService service : candidates) {
+    for (DeploymentDriver.LabelledService service : ordered(services, environmentNames)) {
       String app = service.label(DeploymentDriver.APP_NAME_LABEL);
       if (isEdgeApplication(app)) {
         continue;
@@ -451,6 +458,33 @@ public class EdgeRouteTables {
     contents.put(PUBLIC, new Content(sorted(publicApps), sortedWithdrawn(withdrawn)));
     contents.put(PRIVATE, new Content(sorted(privateApps), List.of()));
     return contents;
+  }
+
+  /**
+   * {@code services} by name, so two services of one application (a seed-stack twin, a rename in
+   * flight) settle the same way every time: the one whose name is the wire alias first, else the
+   * first by name.
+   */
+  private static List<DeploymentDriver.LabelledService> ordered(
+      List<DeploymentDriver.LabelledService> services, Map<String, String> environmentNames) {
+    List<DeploymentDriver.LabelledService> ordered = new ArrayList<>(services);
+    ordered.sort(Comparator.comparing(DeploymentDriver.LabelledService::service));
+    List<DeploymentDriver.LabelledService> byAlias = new ArrayList<>();
+    List<DeploymentDriver.LabelledService> others = new ArrayList<>();
+    for (DeploymentDriver.LabelledService service : ordered) {
+      String app = service.label(DeploymentDriver.APP_NAME_LABEL);
+      String environment = environmentOf(service, app, environmentNames);
+      if (app != null
+          && environment != null
+          && PdNetworks.alias(environment, app).equals(service.service())) {
+        byAlias.add(service);
+      } else {
+        others.add(service);
+      }
+    }
+    List<DeploymentDriver.LabelledService> candidates = new ArrayList<>(byAlias);
+    candidates.addAll(others);
+    return candidates;
   }
 
   private static String environmentOf(
