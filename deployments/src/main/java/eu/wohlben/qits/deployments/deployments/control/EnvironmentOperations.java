@@ -39,7 +39,7 @@ public class EnvironmentOperations {
   @Inject EnvironmentService environments;
   @Inject DeployService deployService;
   @Inject DeploymentDriver driver;
-  @Inject EdgeRoutePusher edgeRoutes;
+  @Inject EdgeRouteTables edgeRoutes;
 
   /**
    * Where a tier's lifecycle leaves this component ({@link EnvironmentAnnouncer}). An {@code
@@ -198,7 +198,7 @@ public class EnvironmentOperations {
     if (removed > 0) {
       // The tier's services left the labels, so they leave the route tables (qits-2174) — on the
       // worker, where every rebuild runs, and never failing the teardown.
-      deployService.enqueue(edgeRoutes::refresh);
+      deployService.enqueue(edgeRoutes::rebuildQuietly);
     }
     driver.detachPlatformPlane(List.copyOf(networks));
     for (String network : networks) {

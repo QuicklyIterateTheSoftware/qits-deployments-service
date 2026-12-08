@@ -16,17 +16,17 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * The private edge's recreate rollback (epic qits-2174, task qits-2215), against {@link
- * FakeDeploymentDriver}: a {@code qits-edge-private} release that does not converge healthy, with
- * nothing swarm can revert to, has its last ACTIVE version re-applied by the deployer and is
+ * The resolver's recreate rollback (epic qits-2174, task qits-2215; qits-dns since qits-3261),
+ * against {@link FakeDeploymentDriver}: a {@code qits-dns} release that does not converge healthy,
+ * with nothing swarm can revert to, has its last ACTIVE version re-applied by the deployer and is
  * recorded FAILED saying so; a healthy one is left alone; and nothing else is ever restored this
- * way — not another application, and not an update swarm already rolled back. The overlay edge
- * (qits-2304), which private services resolve through, is covered the same way.
+ * way — not another application, not the edge variants, and not an update swarm already rolled
+ * back.
  */
 @QuarkusTest
-class PdPrivateEdgeRollbackTest {
+class PdResolverRollbackTest {
 
-  private static final String EDGE = "qits-edge-private";
+  private static final String RESOLVER = "qits-dns";
 
   private static final String V_OLD = "2026.1115.100000";
   private static final String V_NEW = "2026.1116.100000";
@@ -35,7 +35,6 @@ class PdPrivateEdgeRollbackTest {
   @Inject FakeSpecSource specs;
   @Inject FakeResourceProvisioner provisioner;
   @Inject FakeIdpClientProvisioner idpProvisioner;
-  @Inject FakeEdgeRouteClient edges;
   @Inject DeployService deployService;
 
   @BeforeEach
@@ -45,13 +44,12 @@ class PdPrivateEdgeRollbackTest {
     specs.reset();
     provisioner.reset();
     idpProvisioner.reset();
-    edges.reset();
   }
 
   @Test
   void aRecreateThatNeverGoesHealthyPutsThePreviousVersionBackAndFailsTheNewOne() {
     String environmentId = createEnvironment("pe-rollback");
-    List<Map<String, Object>> first = deploy(environmentId, EDGE, V_OLD, 1);
+    List<Map<String, Object>> first = deploy(environmentId, RESOLVER, V_OLD, 1);
     String previousId = (String) first.get(0).get("id");
     assertEquals("ACTIVE", first.get(0).get("status"));
     driver.reset();
@@ -59,18 +57,18 @@ class PdPrivateEdgeRollbackTest {
     // The recreate's verdict: not converged and nothing reverted (swarm had no previous spec),
     // then the restore's: healthy.
     driver.scriptConvergences(
-        DeploymentDriver.Convergence.failed("task exited: unhealthy (no route table)"),
+        DeploymentDriver.Convergence.failed("task exited: unhealthy (no upstream)"),
         DeploymentDriver.Convergence.converged(List.of()));
-    List<Map<String, Object>> rows = deploy(environmentId, EDGE, V_NEW, 2);
+    List<Map<String, Object>> rows = deploy(environmentId, RESOLVER, V_NEW, 2);
 
     Map<String, Object> failed = row(rows, V_NEW);
     Map<String, Object> previous = row(rows, V_OLD);
     assertEquals("FAILED", failed.get("status"));
     String detail = (String) failed.get("detail");
     assertTrue(detail.contains("rolled back"), detail);
-    assertTrue(detail.contains(EDGE + " " + V_NEW + " failed its health check"), detail);
+    assertTrue(detail.contains(RESOLVER + " " + V_NEW + " failed its health check"), detail);
     assertTrue(detail.contains(previousId + " (" + V_OLD + ")"), detail);
-    assertTrue(detail.contains("no route table"), "the cause is kept: " + detail);
+    assertTrue(detail.contains("no upstream"), "the cause is kept: " + detail);
     assertEquals("ACTIVE", previous.get("status"), "the previous deployment is still the live one");
 
     List<DeploymentDriver.ServiceSpec> applied = driver.applied();
@@ -85,37 +83,32 @@ class PdPrivateEdgeRollbackTest {
   }
 
   @Test
-  void theOverlayEdgesRecreateIsRolledBackTheSameWay() {
-    // qits-2304: every overlay client asks qits-edge-overlay first, so a recreate of it that never
-    // goes healthy is put back like the tunnel edge's.
-    String overlay = "qits-edge-overlay";
-    String environmentId = createEnvironment("pe-overlay-rollback");
-    List<Map<String, Object>> first = deploy(environmentId, overlay, V_OLD, 1);
-    String previousId = (String) first.get(0).get("id");
-    driver.reset();
-    driver.scriptConvergences(
-        DeploymentDriver.Convergence.failed("task exited: unhealthy (no route table)"),
-        DeploymentDriver.Convergence.converged(List.of()));
+  void theEdgeVariantsAreNoLongerRolledBack() {
+    // qits-3261: the private and overlay edges are no resolver any more; a recreate of one that
+    // never goes healthy fails like any other application's, and nothing is put back.
+    for (String variant : List.of("qits-edge-overlay", "qits-edge-private")) {
+      String environmentId = createEnvironment("pe-" + variant);
+      deploy(environmentId, variant, V_OLD, 1);
+      driver.reset();
+      driver.scriptConvergence(DeploymentDriver.Convergence.failed("unhealthy"));
 
-    List<Map<String, Object>> rows = deploy(environmentId, overlay, V_NEW, 2);
+      List<Map<String, Object>> rows = deploy(environmentId, variant, V_NEW, 2);
 
-    Map<String, Object> failed = row(rows, V_NEW);
-    assertEquals("FAILED", failed.get("status"));
-    String detail = (String) failed.get("detail");
-    assertTrue(detail.contains(overlay + " " + V_NEW + " failed its health check"), detail);
-    assertTrue(detail.contains(previousId + " (" + V_OLD + ")"), detail);
-    assertEquals("ACTIVE", row(rows, V_OLD).get("status"));
-    assertEquals(2, driver.applied().size(), driver.applied().toString());
-    assertEquals(V_OLD, driver.applied().get(1).version());
+      Map<String, Object> failed = row(rows, V_NEW);
+      assertEquals("FAILED", failed.get("status"));
+      String detail = (String) failed.get("detail");
+      assertTrue(!detail.contains("rolled back"), detail);
+      assertEquals(1, driver.applied().size(), variant + ": no restore");
+    }
   }
 
   @Test
   void aHealthyRecreateRestoresNothing() {
     String environmentId = createEnvironment("pe-healthy");
-    deploy(environmentId, EDGE, V_OLD, 1);
+    deploy(environmentId, RESOLVER, V_OLD, 1);
     driver.reset();
 
-    List<Map<String, Object>> rows = deploy(environmentId, EDGE, V_NEW, 2);
+    List<Map<String, Object>> rows = deploy(environmentId, RESOLVER, V_NEW, 2);
 
     assertEquals("ACTIVE", row(rows, V_NEW).get("status"));
     assertEquals("DECOMMISSIONED", row(rows, V_OLD).get("status"));
@@ -126,11 +119,11 @@ class PdPrivateEdgeRollbackTest {
   @Test
   void anUpdateSwarmRolledBackIsNotRestoredAgain() {
     String environmentId = createEnvironment("pe-swarm-rollback");
-    deploy(environmentId, EDGE, V_OLD, 1);
+    deploy(environmentId, RESOLVER, V_OLD, 1);
     driver.reset();
     driver.scriptConvergence(DeploymentDriver.Convergence.rolledBack("update rolled back"));
 
-    List<Map<String, Object>> rows = deploy(environmentId, EDGE, V_NEW, 2);
+    List<Map<String, Object>> rows = deploy(environmentId, RESOLVER, V_NEW, 2);
 
     assertEquals("ROLLED_BACK", row(rows, V_NEW).get("status"));
     assertEquals("ACTIVE", row(rows, V_OLD).get("status"));
@@ -149,15 +142,15 @@ class PdPrivateEdgeRollbackTest {
     Map<String, Object> failed = row(rows, V_NEW);
     assertEquals("FAILED", failed.get("status"));
     assertTrue(!((String) failed.get("detail")).contains("rolled back"), (String) failed.get("detail"));
-    assertEquals(1, driver.applied().size(), "only the private edge is rolled back this way");
+    assertEquals(1, driver.applied().size(), "only a resolver is rolled back this way");
   }
 
   @Test
-  void aFirstPrivateEdgeThatNeverGoesHealthyHasNothingToRollBackTo() {
+  void aFirstResolverThatNeverGoesHealthyHasNothingToRollBackTo() {
     String environmentId = createEnvironment("pe-first");
     driver.scriptConvergence(DeploymentDriver.Convergence.failed("unhealthy"));
 
-    List<Map<String, Object>> rows = deploy(environmentId, EDGE, V_NEW, 1);
+    List<Map<String, Object>> rows = deploy(environmentId, RESOLVER, V_NEW, 1);
 
     assertEquals("FAILED", rows.get(0).get("status"));
     String detail = (String) rows.get(0).get("detail");

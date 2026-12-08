@@ -228,11 +228,11 @@ public class DeployService implements ReleaseAnnouncements {
   @Inject DatabaseMoves databaseMoves;
 
   /**
-   * The route tables each edge serves (epic qits-2174): rebuilt from the services' labels after
-   * every apply, retirement and teardown, and on each observation pass, and pushed when they move.
-   * Never fails what calls it.
+   * The route tables (epic qits-2174): rebuilt from the services' labels after every apply,
+   * retirement and teardown, and on each observation pass. Nothing is pushed (qits-3261): the
+   * private edge reads its table at its start.
    */
-  @Inject EdgeRoutePusher edgeRoutes;
+  @Inject EdgeRouteTables edgeRoutes;
 
   @Inject EgressGrantPusher egressGrants;
 
@@ -243,16 +243,9 @@ public class DeployService implements ReleaseAnnouncements {
    */
   @Inject SplitCheck splitCheck;
 
-  @Inject EdgeRouteCheck edgeRouteCheck;
-
-  /** The private edge's application: the one the recreate rollback covers (qits-2215). */
-  @ConfigProperty(name = "qits.deployments.swarm.private-edge.application")
-  String privateEdgeApplication;
-
   /**
-   * The edges private services resolve through (qits-2304) — {@code qits-edge-overlay} beside the
-   * private edge: their recreate is rolled back the same way, since losing one cuts every service
-   * that asks it first.
+   * The resolvers private services ask first (qits-2304), {@code qits-dns} since qits-3261: a failed
+   * recreate of one is rolled back by the deployer, since losing it cuts every service that asks it.
    */
   @ConfigProperty(name = "qits.deployments.swarm.private-edge.resolver-applications")
   Optional<List<String>> resolverApplications;
@@ -489,7 +482,7 @@ public class DeployService implements ReleaseAnnouncements {
           removeRetiredVolumes();
           // The route tables (qits-2174), once the labels are on: the private edge fetches its
           // table from this process at its own start, and answers nothing until one is built.
-          edgeRoutes.observe();
+          edgeRoutes.rebuildQuietly();
           // The egress grant table (qits-2523): qits-egress cannot reach this private service,
           // so it holds nothing until it is pushed one.
           egressGrants.reconcile();
@@ -656,9 +649,8 @@ public class DeployService implements ReleaseAnnouncements {
           // The leftover qits-platform overlay (qits-2174): one inspect on a tick, and gone once
           // the last service left it.
           removeLeftoverPlatformNetwork();
-          // Last, the route tables (qits-2174): rebuilt off the labels, pushed when they moved, and
-          // pushed again to an edge that reports an older version than the stored one.
-          edgeRoutes.observe();
+          // Last, the route tables (qits-2174), rebuilt off the labels; the split check reads them.
+          edgeRoutes.rebuildQuietly();
           // ...and the egress grant table (qits-2523): built, compared with the version
           // qits-egress holds, and pushed when the two differ. Never throws.
           egressGrants.reconcile();
@@ -4223,23 +4215,6 @@ public class DeployService implements ReleaseAnnouncements {
     // the reference, so everything that reads the version off the running image still can.
     imageRef = heldLocally != null ? heldLocally : pinnedForStopFirst(plan, imageRef);
 
-    // The route tables (qits-3186): a deployment that would make an edge refuse the table it
-    // changes fails here, with the edge's reason, while nothing has been stopped or applied. Asked
-    // after the pull, so a missing image is still IMAGE_MISSING, and before any move stops anything.
-    String routeRefusal =
-        edgeRouteCheck.refusal(
-            new EdgeRouteTables.Deploying(
-                plan.wireAlias(),
-                plan.environmentId(),
-                plan.applicationName(),
-                plan.exposure(),
-                plan.routeLabels(),
-                plan.renamedFrom()));
-    if (routeRefusal != null) {
-      finish(deploymentId, target, PdDeploymentStatus.FAILED, routeRefusal);
-      return;
-    }
-
     // The certificate of a `tls: wildcard` service (qits-3261), fetched before anything stops: a
     // deployment that cannot have one fails here and the running service is untouched. There is
     // no volume to fall back on. See PublicCertificates.forDeploy for the cases that go on.
@@ -4497,14 +4472,14 @@ public class DeployService implements ReleaseAnnouncements {
       }
       if (rollback == null
           && converged.outcome() == DeploymentDriver.ConvergenceOutcome.FAILED
-          && isPrivateEdge(plan)) {
-        // Nothing serves the private edge's place and swarm has nothing to revert to — a recreate
+          && isResolver(plan)) {
+        // Nothing serves the resolver's place and swarm has nothing to revert to — a recreate
         // (qits-2215): the deployer puts the last ACTIVE version back itself.
         finish(
             deploymentId,
             target,
             PdDeploymentStatus.FAILED,
-            rollBackPrivateEdge(plan, spec, resolvedRegistryHost, name, safe(converged.detail())));
+            rollBackResolver(plan, spec, resolvedRegistryHost, name, safe(converged.detail())));
         return;
       }
       finish(
@@ -4597,9 +4572,9 @@ public class DeployService implements ReleaseAnnouncements {
     // ...and last the settings this image now ships as its own defaults — only here, past the
     // cutover, so a FAILED, ROLLED_BACK or unconverged deployment returned above and retires none.
     retireImageDefaults(plan);
-    // ...and the route tables (qits-2174): this service's labels just changed, and an edge that
-    // just went healthy may hold nothing yet. Never fails the deployment, which is live.
-    edgeRoutes.afterDeploy(plan.applicationName());
+    // ...and the route tables (qits-2174): this service's labels just changed. Never fails the
+    // deployment, which is live.
+    edgeRoutes.rebuildQuietly();
     // ...and the egress grant table (qits-2523): this version's egress.yml grants are in force now.
     egressGrants.afterDeploy();
     // ...and, for either edge, the split check at once rather than on its cadence (qits-2215).
@@ -5155,7 +5130,7 @@ public class DeployService implements ReleaseAnnouncements {
       owedRetirements.remove(retirement.key());
     }
     // The retired service is gone from the labels, so from the route tables too (qits-2174).
-    edgeRoutes.refresh();
+    edgeRoutes.rebuildQuietly();
   }
 
   /**
@@ -6111,7 +6086,7 @@ public class DeployService implements ReleaseAnnouncements {
     LOG.errorf(
         "%s %s failed after its take-over; %s restored",
         plan.applicationName(), plan.version(), restored.row());
-    edgeRoutes.afterDeploy(plan.applicationName());
+    edgeRoutes.rebuildQuietly();
     return head
         + "; its last ACTIVE deployment "
         + restored.row()
@@ -6122,41 +6097,31 @@ public class DeployService implements ReleaseAnnouncements {
   }
 
   /**
-   * Whether {@code plan} deploys a private-kind edge — the private edge, or one of the resolver
-   * edges (qits-2304: qits-edge-overlay) — the applications the recreate rollback covers.
+   * Whether {@code plan} deploys a resolver ({@code resolver-applications}, qits-dns): the
+   * applications the recreate rollback covers.
    */
-  private boolean isPrivateEdge(Plan plan) {
+  private boolean isResolver(Plan plan) {
     String application = plan.applicationName();
-    if (application == null) {
-      return false;
-    }
-    if (privateEdgeApplication != null && privateEdgeApplication.strip().equals(application)) {
-      return true;
-    }
-    return resolverApplications != null
+    return application != null
+        && resolverApplications != null
         && resolverApplications.orElse(List.of()).stream()
             .anyMatch(listed -> listed != null && listed.strip().equals(application));
   }
 
   /**
-   * <b>The private edge's recreate rollback</b> (epic qits-2174, task qits-2215). A recreate — the
-   * driver's {@code service rm} and create, for drift in networks, resolvers or exposure — leaves
-   * swarm nothing to roll back to, so a {@code qits-edge-private} that does not converge healthy
-   * within {@link #convergenceTimeout} would leave every private application without its edge. The
-   * deployer puts the place's last {@code ACTIVE} version back instead ({@link
-   * #restoreLastActive}, the qits-2249 machinery) and the new deployment is recorded {@code FAILED},
-   * saying so. Returns the sentence the row is failed with.
+   * <b>The resolver's recreate rollback</b> (epic qits-2174, task qits-2215; qits-dns since
+   * qits-3261). A recreate — the driver's {@code service rm} and create, for drift in networks,
+   * resolvers or exposure — leaves swarm nothing to roll back to, so a resolver that does not
+   * converge healthy within {@link #convergenceTimeout} would leave every private service with a
+   * dead first resolver. The deployer puts the place's last {@code ACTIVE} version back instead
+   * ({@link #restoreLastActive}, the qits-2249 machinery) and the new deployment is recorded {@code
+   * FAILED}, saying so. Returns the sentence the row is failed with.
    *
-   * <p>Only the private-kind edges: the private edge ({@code
-   * qits.deployments.swarm.private-edge.application}) and the edges private services resolve
-   * through ({@code qits.deployments.swarm.private-edge.resolver-applications}, so qits-edge-overlay
-   * since qits-2304 — every overlay client asks it first, and a recreate that never goes healthy
-   * would leave each of them with a dead first resolver). Widening it to every stop-first service is
-   * a follow-up. An update that swarm itself rolled back never gets
-   * here: it converges {@code ROLLED_BACK}, and the update path's {@code --update-failure-action
-   * rollback} with a monitor of at least the start period is what reverted it.
+   * <p>Only the applications in {@code qits.deployments.swarm.private-edge.resolver-applications}.
+   * An update that swarm itself rolled back never gets here: it converges {@code ROLLED_BACK}, and
+   * the update path's {@code --update-failure-action rollback} is what reverted it.
    */
-  private String rollBackPrivateEdge(
+  private String rollBackResolver(
       Plan plan, DeploymentDriver.ServiceSpec failed, String registryHost, String service, String cause) {
     Restored restored =
         restoreLastActive(plan, failed, registryHost, service, java.util.OptionalInt.empty());
@@ -6164,7 +6129,7 @@ public class DeployService implements ReleaseAnnouncements {
       LOG.errorf(
           "%s %s failed its health check and there is no ACTIVE version to roll back to: %s",
           plan.applicationName(), plan.version(), firstLine(cause));
-      return "[the private edge failed its health check and there is no ACTIVE version to roll back"
+      return "[the resolver failed its health check and there is no ACTIVE version to roll back"
           + " to]\n"
           + cause;
     }
@@ -6172,7 +6137,7 @@ public class DeployService implements ReleaseAnnouncements {
       LOG.errorf(
           "%s %s failed its health check, and rolling back to %s was refused: %s",
           plan.applicationName(), plan.version(), restored.version(), safe(restored.detail()));
-      return "[the private edge failed its health check, and rolling back to "
+      return "[the resolver failed its health check, and rolling back to "
           + restored.row()
           + " was refused: "
           + safe(restored.detail())
@@ -6183,7 +6148,7 @@ public class DeployService implements ReleaseAnnouncements {
         "%s %s failed its health check; rolled back to %s",
         plan.applicationName(), plan.version(), restored.version());
     // The restored version's labels are on the service again: the route tables follow them.
-    edgeRoutes.afterDeploy(plan.applicationName());
+    edgeRoutes.rebuildQuietly();
     // ...and its egress grants are the ones in force again (qits-2523).
     egressGrants.afterDeploy();
     return "[rolled back: "

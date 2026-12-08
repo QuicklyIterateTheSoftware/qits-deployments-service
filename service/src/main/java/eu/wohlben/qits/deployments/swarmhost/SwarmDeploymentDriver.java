@@ -347,9 +347,9 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
   static final String EXT_SERVERS = "# ExtServers:";
 
   /**
-   * The public edge's application name. With {@link #privateEdgeApplication} it is the pair that
-   * never gets the private edge as resolver: the private edge would resolve through itself, and
-   * the public one resolves the world for the world.
+   * The public edge's application name. It and its variants ({@code qits-edge-<variant>}) never
+   * get resolvers: the edge resolves the world for the world, and its variants resolve for
+   * themselves until they are retired (qits-3261).
    */
   static final String PUBLIC_EDGE_APPLICATION = "qits-edge";
 
@@ -633,24 +633,14 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
   String privateNetworkSubnet;
 
   /**
-   * The private edge's application name (qits-2117) — the WireGuard tunnel edge, {@code
-   * qits-edge-private} shipped. Since qits-2304 it names the edge's IDENTITY — an edge, so never
-   * handed resolvers; its {@link #updateMonitor} floor; its VIP-move re-apply — and no longer decides
-   * whose VIP a private service asks first: that is {@link #resolverApplications}' answer, which
-   * lists this application last, as the fallback.
-   */
-  @ConfigProperty(name = "qits.deployments.swarm.private-edge.application")
-  String privateEdgeApplication;
-
-  /**
    * The applications a private service may resolve through, in order of preference (qits-2304) —
-   * {@code qits-edge-overlay,qits-edge-private} shipped. The first that has a swarm service labelled
+   * {@code qits-dns} shipped (qits-3261). The first that has a swarm service labelled
    * {@link DeploymentDriver#APP_NAME_LABEL}{@code =<it>} with a VIP on {@link #privateNetwork} is the
    * private service's first resolver ({@link #resolverVip}); an application with no such service is
    * skipped. qits-containers' {@code PrivateEdgeResolver} and the runner's {@code PrivateEdge} must
-   * look in the same order. Every one of them is an edge: never handed resolvers, its VIP move
-   * re-applies the services behind it, its monitor is floored at its start period. Empty: {@link
-   * #privateEdgeApplication} alone, the qits-2117 behaviour.
+   * look in the same order. Every one of them is a resolver: never handed resolvers, its VIP move
+   * re-applies the services behind it, its monitor is floored at its start period. Empty: no
+   * resolver, and no {@code --dns}.
    */
   @ConfigProperty(name = "qits.deployments.swarm.private-edge.resolver-applications")
   Optional<List<String>> resolverApplications;
@@ -3307,9 +3297,14 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
   }
 
   private boolean isEdge(ServiceSpec spec) {
-    return PUBLIC_EDGE_APPLICATION.equals(spec.applicationName())
-        || isPrivateEdge(spec)
-        || isResolverEdge(spec);
+    return isEdgeApplication(spec.applicationName()) || isResolverEdge(spec);
+  }
+
+  /** {@code qits-edge} or one of its variants, {@code qits-edge-<variant>}. */
+  static boolean isEdgeApplication(String application) {
+    return application != null
+        && (application.equals(PUBLIC_EDGE_APPLICATION)
+            || application.startsWith(PUBLIC_EDGE_APPLICATION + "-"));
   }
 
   /**
@@ -3321,26 +3316,18 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     return spec.access().dnsResolver();
   }
 
-  private boolean isPrivateEdge(ServiceSpec spec) {
-    return privateEdgeApplication != null
-        && !privateEdgeApplication.isBlank()
-        && privateEdgeApplication.strip().equals(spec.applicationName());
-  }
-
   /**
-   * Whether this spec deploys an edge private services resolve through — the private edge or any
-   * of {@link #resolverApplications} (qits-2304): the ones whose VIP move re-applies the services
-   * behind them, and whose monitor is floored at their start period.
+   * Whether this spec deploys a resolver private services ask — one of {@link
+   * #resolverApplications} (qits-2304) or a {@code dns_resolver: true} service: the ones whose VIP
+   * move re-applies the services behind them, and whose monitor is floored at their start period.
    */
   private boolean isResolverEdge(ServiceSpec spec) {
-    return isPrivateEdge(spec)
-        || declaresResolver(spec)
+    return declaresResolver(spec)
         || resolverApplications().contains(spec.applicationName());
   }
 
   /**
-   * {@link #resolverApplications}, stripped and without blanks, in order — or {@link
-   * #privateEdgeApplication} alone when it names none.
+   * {@link #resolverApplications}, stripped and without blanks, in order.
    */
   List<String> resolverApplications() {
     List<String> listed = new ArrayList<>();
@@ -3350,9 +3337,6 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
       if (application != null && !application.isBlank() && !listed.contains(application.strip())) {
         listed.add(application.strip());
       }
-    }
-    if (listed.isEmpty() && privateEdgeApplication != null && !privateEdgeApplication.isBlank()) {
-      listed.add(privateEdgeApplication.strip());
     }
     return List.copyOf(listed);
   }
@@ -3434,10 +3418,6 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
               List.of()));
     }
     Set<String> edges = new HashSet<>(resolverApplications());
-    edges.add(PUBLIC_EDGE_APPLICATION);
-    if (privateEdgeApplication != null && !privateEdgeApplication.isBlank()) {
-      edges.add(privateEdgeApplication.strip());
-    }
     List<LabelledService> ordered = new ArrayList<>(services.get());
     ordered.sort(java.util.Comparator.comparing(LabelledService::service));
     List<eu.wohlben.qits.deployments.deployments.dto.ResolverDriftDto.DriftedService> rows =
@@ -3446,6 +3426,7 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
       String application = service.label(APP_NAME_LABEL);
       if (application == null
           || edges.contains(application)
+          || isEdgeApplication(application)
           || Exposure.PUBLIC.wire().equals(service.label(EXPOSURE_LABEL))) {
         continue;
       }
@@ -3545,8 +3526,7 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     if (applications.isEmpty()) {
       return new EdgeVip(
           null,
-          "neither qits.deployments.swarm.private-edge.resolver-applications nor"
-              + " qits.deployments.swarm.private-edge.application names anything");
+          "qits.deployments.swarm.private-edge.resolver-applications names nothing");
     }
     String network = privateNetwork.strip();
     ContainerProcess.Result inspected =
@@ -4422,9 +4402,8 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     // An edge owns the volume: never touched here, whatever a snapshot read says.
     String application = spec.applicationName();
     if (application == null
-        || application.startsWith(PUBLIC_EDGE_APPLICATION)
-        || resolverApplications().contains(application)
-        || (privateEdgeApplication != null && application.equals(privateEdgeApplication.strip()))) {
+        || isEdgeApplication(application)
+        || resolverApplications().contains(application)) {
       return found;
     }
     for (String line : live) {
@@ -4798,12 +4777,10 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
 
   /**
    * The {@code --update-monitor} of a spec's service: {@code qits.deployments.swarm.update-monitor-seconds},
-   * and for the private edge ({@link #privateEdgeApplication}) and every other resolver edge ({@link
-   * #resolverApplications}, so qits-edge-overlay, qits-2304) never less than its health start
-   * period (qits-2215). The private edge is healthy only once it holds a route table, so a release
-   * that cannot load one must still be inside the monitor when its health check gives up — or
-   * swarm calls the update complete before the task is ever judged, and {@code
-   * --update-failure-action rollback} never fires.
+   * and for a resolver ({@link #resolverApplications}, qits-dns) never less than its health start
+   * period (qits-2215): a release that cannot start must still be inside the monitor when its
+   * health check gives up — or swarm calls the update complete before the task is ever judged, and
+   * {@code --update-failure-action rollback} never fires.
    */
   Duration updateMonitor(ServiceSpec spec) {
     Duration monitor = Duration.ofSeconds(updateMonitorSeconds);

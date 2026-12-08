@@ -282,12 +282,6 @@
             <scope>test</scope>
         </dependency>
         <dependency>
-            <!-- qits-edge's golden masters, for the route-table push and read (epic qits-2174). -->
-            <groupId>${project.groupId}</groupId>
-            <artifactId>qits-edge-golden-masters</artifactId>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
             <!-- qits-egress's golden masters, for the grant-table push and read (epic qits-2523). -->
             <groupId>${project.groupId}</groupId>
             <artifactId>qits-egress-golden-masters</artifactId>

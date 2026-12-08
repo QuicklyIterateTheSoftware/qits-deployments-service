@@ -318,9 +318,9 @@ public final class StorySwarm {
 
   /**
    * The route tables' read after a deployment went live (qits-2174, task qits-2198,
-   * EdgeRoutePusher.afterDeploy): `service ls` of every service carrying the app-name label, and
+   * EdgeRouteTables.rebuild): `service ls` of every service carrying the app-name label, and
    * ONE `service inspect` of the ids it names. The stand-in answers that listing with no ids, so
-   * the inspect is never asked and the push has nothing new to carry — this one call, every time.
+   * the inspect is never asked — this one call, every time.
    */
   static final String ROUTE_TABLE_READ = label("service ls", "0");
 

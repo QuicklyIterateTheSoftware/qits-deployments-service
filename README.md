@@ -564,8 +564,8 @@ qits-private` and `--network-rm qits-net`, never two with a bridged state betwee
 
 **The split is checked continuously, as the runtime shows it** (qits-2174, task
 qits-2215; `deployments/control/SplitCheck`). On the observation pass at most every
-`qits.deployments.split-check.every` (`10m`), and once after each deploy of `qits-edge`,
-`qits-edge-private` or `qits-edge-overlay` reaches healthy:
+`qits.deployments.split-check.every` (`10m`), and once after each deploy of `qits-edge` or one of
+its variants reaches healthy:
 
 - **Networks** (`NetworkCheck`): every labelled service's attached networks (all but `ingress`,
   read like the drift check), off the same `service ls` the route tables were just built from.
@@ -588,74 +588,37 @@ the first one; roles `qits:admin`, `qits:admin-agent`, `qits:desk-admin`, `qits:
 `ok` is true when nothing is bridged or misplaced and every private app answered 404 or 421. A pass
 whose label read failed checks nothing and keeps the last result.
 
-**A failing private-edge release is rolled back.** The private edge is healthy only once it holds a
-route table, so a release that cannot load one must not stay:
+**A failing resolver release is rolled back.** A resolver (`qits-dns`) that does not start would
+leave every private service with a dead first resolver, so it must not stay:
 
 - **Update path** — swarm reverts it (`--update-failure-action rollback`, as for every service); for
-  `qits-edge-private` (`qits.deployments.swarm.private-edge.application`) `--update-monitor` is never
-  below its `--health-start-period`, so the verdict lands inside the monitor. The row is
+  every application in `qits.deployments.swarm.private-edge.resolver-applications` `--update-monitor`
+  is never below its `--health-start-period`, so the verdict lands inside the monitor. The row is
   `ROLLED_BACK`.
 - **Recreate path** — drift in networks, resolvers or exposure removes the service and creates it,
   leaving swarm nothing to revert to. When that recreate does not converge healthy within the
   convergence timeout, the deployer re-applies the place's last `ACTIVE` deployment over it — the
   qits-2249 restore (`restoreLastActive`): that row's image under the failed spec's shape — marks the
-  new deployment `FAILED` and logs ERROR `qits-edge-private <new> failed its health check; rolled
-  back to <prev>`. The previous row stays `ACTIVE`. Only the private-kind edges — `qits-edge-private`
-  and every application in `qits.deployments.swarm.private-edge.resolver-applications`, so
-  `qits-edge-overlay` too (qits-2304), whose loss would leave every overlay client with a dead first
-  resolver; every other application keeps the plain `FAILED`. The update path's monitor floor
-  covers the same set.
+  new deployment `FAILED` and logs ERROR `qits-dns <new> failed its health check; rolled back to
+  <prev>`. The previous row stays `ACTIVE`. Every other application, the edge variants included
+  since qits-3261, keeps the plain `FAILED`.
 
-## Three edges, two route tables, one resolver preference
+## Route tables and the resolver preference
 
-**There are three edges, all one image** (`qits/qits-edge`), each an application of its own:
-
-| application | variant | serves | networks | update |
-|---|---|---|---|---|
-| `qits-edge` | main | the public route table, to the internet | `qits-net`, ingress-published ports | start-first |
-| `qits-edge-private` | `private` | the private table, to WireGuard peers AND the overlay | `qits-private`, a host-mode UDP port | stop-first |
-| `qits-edge-overlay` | `overlay` (qits-2304) | the private table, to the overlay alone (HTTP + DNS) | `qits-private`, no host port | start-first |
-
-The tunnel edge's host-mode UDP port has one binder per node, so every redeploy of
-`qits-edge-private` (8x a day, 90–180 s) left the overlay's containers with no private-aware
-resolver: docker's resolver fell through to public DNS, which answers a private name with the
-unroutable `100.96.0.1`. `qits-edge-overlay` carries only the second job and publishes nothing, so
-it updates start-first and never leaves that gap. Tunnel peers keep using `qits-edge-private`.
-
-**Two tables are built and stored, two targets are pushed** (`EdgeRouteTables`, `EdgeRoutePusher`).
-The public table is still built and answered, but it is pushed to nobody: the public edge is
-stripped of its route table (qits-3262), so nothing dials `node.<domain>` any more.
-A *table* is a `pd_edge_route_table` row (`public`, `private`) and the name `GET
-/deployments/api/edge-routes/{edge}` answers; a *push target* is an edge the table is carried to:
-
-| target | table it carries | url key (default) |
-|---|---|---|
-| `private` | `private` | `qits.deployments.edges.private-url` (`http://<env>-qits-edge-private:80`) |
-| `overlay` | `private` | `qits.deployments.edges.overlay-url` (`http://<env>-qits-edge-overlay:80`) |
-
-A new private version is pushed to both private-kind targets, the same body (`"edge":"private"`, the
-table the overlay edge holds); the observation pass asks each target what it holds and pushes when
-that is below the stored version, and a deploy of an edge reaching healthy pushes that edge alone.
-Each target fails on its own: the overlay edge before its first deployment is one WARN `route table
-push to overlay failed: …` per outage and costs the other two nothing. The overlay edge fetches
-`GET /deployments/api/edge-routes/private` at start like the tunnel edge. None of the three is ever
-in a table.
-
-**A deployment the edges would refuse a table for fails before its apply** (qits-3186). After the
-pull and before any move stops anything, `EdgeRouteCheck` builds every table the deployment would
-change (`EdgeRouteTables.prospective`: a fresh label read with this service's labels substituted and a
-renamed predecessor left out) and asks each target carrying it `POST /edge-route-table/check`, the
-edge's dry run of a push, by the edge's own rules and config. A refusal fails the deployment with
-`[the <target> edge would refuse the <table> route table this deployment makes: <reason>]`. It goes
-ahead when the edge cannot be asked (unreachable, or an edge without the door), when the stored table
-is refused for the same reason (the clash is not this deployment's), and always for an edge's own
-deployment. `GET /deployments/api/edge-routes` reports per target what it holds against the stored
-version: `BEHIND` (older or none) and `REFUSED` are unhealthy, and a refused push is an ERROR.
+**Two tables are built and stored, and nothing is pushed** (`EdgeRouteTables`, qits-3261). A table
+is a `pd_edge_route_table` row (`public`, `private`), rebuilt from the services' labels after every
+apply, retirement, teardown and restore and on each observation pass, and answered by `GET
+/deployments/api/edge-routes/{edge}`. The private edge reads its table there at its own start. The
+deployer no longer pushes a table to `qits-edge-private` or `qits-edge-overlay`, no longer asks them
+about a table before an apply, and no longer reports what they hold (`GET
+/deployments/api/edge-routes` is gone). While the variants still run, their table is the one they
+read at their last start. `qits-edge` and every `qits-edge-<variant>` are edges by name: never handed
+resolvers, never in a table, and a deploy of one runs the split check.
 
 **Whose VIP a private service asks first is a preference list** (qits-2117, qits-2304). A
 `private` service is created with `--dns <vip> --dns <upstream>...`: the VIP on `qits-private` of the
 first application in `qits.deployments.swarm.private-edge.resolver-applications`
-(`qits-dns,qits-edge-overlay,qits-edge-private` since qits-3270) that has exactly one swarm service with one, then this
+(`qits-dns` alone since qits-3261) that has exactly one swarm service with one, then this
 process's own upstreams — or, when its resolv.conf names none besides the VIP, the upstreams
 derived from a running resolver edge's own `/etc/resolv.conf` (read with `docker cp`; no edge is
 handed `--dns`, so it holds what the daemon gives a container), cached for a minute per VIP. All or
@@ -671,26 +634,18 @@ what once left it with the VIP alone (qits-2586). The edge's task is found by
 holds the full one. When no upstream can be found, one WARN names each resolver edge with the
 reason it gave nothing: `gets no private-edge resolver: …; resolver edges: [<edge>: <why>, …]`.
 
-- **Fallback.** An application with *no* swarm service is skipped, so until `qits-edge-overlay` is
-  deployed every private service keeps `qits-edge-private`'s VIP and nothing changes. **Any other
-  failure stops the walk with no VIP** — an inspect that does not answer, two services, no VIP on the
-  network — rather than falling through, because a hiccup that handed out the fallback would have the
-  resolver drift recreate each service onto it and back again. No VIP means no drift and a create
-  with no `--dns` and one WARN, the qits-2117 fail-safe.
-- **The move.** Once the overlay edge exists, a private service's live resolvers no longer match the
-  wanted list and its next deployment is a recreate onto the overlay VIP (the qits-2117 resolver
-  drift). The overlay edge's own deployment does it at once for every service this process deployed
-  since it started: before applying any resolver edge the deployer notes the resolver VIP, and when
-  that edge converges with a different one it re-applies those services. A `qits-edge-private`
-  recreate behind a live overlay edge moves nothing, since nobody asks it first. The deployer itself
-  is never recreated: its self-update `--dns-rm`s only the live servers not wanted and `--dns-add`s
-  only the wanted ones not live (docker applies the additions, then the removals, then sorts), and
-  WARNs when the VIP is not first afterwards. A retired overlay edge is not followed: services keep its dead VIP until their
-  next deployment drifts them back onto `qits-edge-private`'s.
-- **Identity is a separate key.** `qits.deployments.swarm.private-edge.application`
-  (`qits-edge-private`) still names the tunnel edge. Every application in either key is an edge:
-  never handed these resolvers, its VIP move re-applies the services behind it, its
-  `--update-monitor` is floored at its start period, and its failed recreate is rolled back.
+- **No fallback.** An application with *no* swarm service is skipped. **Any other failure stops the
+  walk with no VIP** — an inspect that does not answer, two services, no VIP on the network — rather
+  than falling through. No VIP means no drift and a create with no `--dns` and one WARN, the
+  qits-2117 fail-safe.
+- **The move.** Before applying a resolver the deployer notes the resolver VIP (none counts), and
+  when that resolver converges with a different one it re-applies every service this process
+  deployed since it started. The deployer itself is never recreated: its self-update `--dns-rm`s
+  only the live servers not wanted and `--dns-add`s only the wanted ones not live (docker applies
+  the additions, then the removals, then sorts), and WARNs when the VIP is not first afterwards.
+- **Every application in the list is a resolver:** never handed these resolvers, its VIP move
+  re-applies the services behind it, its `--update-monitor` is floored at its start period, and its
+  failed recreate is rolled back.
 - **A changed list moves nothing at once.** The setting is read when the deployer starts, so a
   change takes effect with the deployer's own next deployment, and the deployer's own `--dns` with
   the self-update after that. A running service keeps the `--dns` it has until its own next
@@ -698,9 +653,9 @@ reason it gave nothing: `gets no private-edge resolver: …; resolver edges: [<e
   recreate. A resolver's own deployment that moves the resolver VIP re-applies the services this
   process deployed since it started, and then aligns every other one (below).
 - **qits-dns first (qits-3270).** qits-dns declares `dns_resolver: true`, so it is never handed
-  `--dns`, and it heads the shipped list, so every private service resolves at its VIP and the
-  overlay edge leaves the DNS path. A cold boot before qits-dns exists skips it, as any absent
-  application, and resolves through the overlay edge. A VIP is not fixed: it stays across `service
+  `--dns`, and it is the shipped list. A service created before qits-dns exists (a cold boot) gets
+  no `--dns` and one WARN; qits-dns' first deployment then re-applies the services this process
+  deployed, and `POST /deployments/api/resolver-drift/align` moves the rest. A VIP is not fixed: it stays across `service
   update` and changes only when the service is removed and created. That move is repaired, not
   prevented — swarm cannot pin a service VIP, and `--dns` takes an address, not a name.
 - **`POST /deployments/api/resolver-drift/align`** (qits:admin, the desk, qits:system) moves every

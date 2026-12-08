@@ -8,7 +8,6 @@ import eu.wohlben.qits.deployments.deployments.control.DeployService;
 import eu.wohlben.qits.deployments.deployments.control.DeploymentDriver;
 import eu.wohlben.qits.deployments.deployments.control.EdgeRouteTables;
 import eu.wohlben.qits.deployments.deployments.control.FakeDeploymentDriver;
-import eu.wohlben.qits.deployments.deployments.control.FakeEdgeRouteClient;
 import eu.wohlben.qits.deployments.deployments.entity.PdEdgeRouteTable;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import io.quarkus.test.junit.QuarkusTest;
@@ -30,7 +29,6 @@ class PdEdgeRouteApiTest {
   private static final String PATH = "/deployments/api/edge-routes/";
 
   @Inject FakeDeploymentDriver driver;
-  @Inject FakeEdgeRouteClient edges;
   @Inject EdgeRouteTables tables;
   @Inject DeployService deployService;
 
@@ -38,7 +36,6 @@ class PdEdgeRouteApiTest {
   void reset() throws Exception {
     deployService.awaitIdle();
     driver.reset();
-    edges.reset();
     QuarkusTransaction.requiringNew().run(() -> PdEdgeRouteTable.deleteAll());
   }
 

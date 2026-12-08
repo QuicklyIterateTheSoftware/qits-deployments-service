@@ -25,13 +25,13 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import org.jboss.logging.Logger;
 
 /**
  * <b>The route table of each edge, built from the services' own labels</b> (epic qits-2174, task
- * qits-2198) and kept in {@code pd_edge_route_table}. {@link EdgeRoutePusher} carries a new version
- * to its edge; {@code GET /deployments/api/edge-routes/{edge}} answers the stored one.
+ * qits-2198) and kept in {@code pd_edge_route_table}. {@code GET /deployments/api/edge-routes/{edge}}
+ * answers the stored one; the private edge reads it at its own start. Nothing is pushed to an edge
+ * any more (qits-3261).
  *
  * <p><b>The input is the runtime's, never {@code pd_deployment}.</b> One {@link
  * DeploymentDriver#labelledServices()} — a {@code service ls} and one {@code service inspect} of all
@@ -50,15 +50,6 @@ import org.jboss.logging.Logger;
  *   <li><b>Never in a table:</b> the edges themselves, and services with no routes.
  * </ul>
  *
- * <p><b>Two tables, three push targets</b> (qits-2304). A table is what is built and stored — one
- * {@code pd_edge_route_table} row each, {@link #TABLES}. A target is an edge it is pushed to,
- * {@link #TARGETS}: {@code public} carries the public table, and both private-kind edges carry the
- * private one — {@code private}, the WireGuard tunnel edge, and {@code overlay}, the edge that
- * serves {@code qits-private} alone and never leaves a gap on redeploy ({@link #tableOf}). The
- * overlay edge holds the same table the private edge does, row, version and body, so a new private
- * version is pushed to both and each is asked separately what it holds; one being unreachable (the
- * overlay edge before its first deployment) costs the other nothing.
- *
  * <p><b>The version only goes up and survives a lost database.</b> A changed content hash gives
  * {@code max(stored + 1, epoch millis now)} ({@link #nextVersion}); an unchanged one keeps it. The
  * millis floor is what makes a deployer whose table row is gone still answer above whatever an edge
@@ -70,40 +61,17 @@ public class EdgeRouteTables {
 
   private static final Logger LOG = Logger.getLogger(EdgeRouteTables.class);
 
-  /** The public table, and the push target that carries it: qits-edge. */
+  /** The public table: qits-edge. */
   public static final String PUBLIC = "public";
 
-  /** The private table, and the push target that carries it to qits-edge-private. */
+  /** The private table, which the private edge reads at its start. */
   public static final String PRIVATE = "private";
 
-  /**
-   * The push target qits-edge-overlay (qits-2304). It is no table: it carries {@link #PRIVATE}'s.
-   */
-  public static final String OVERLAY = "overlay";
-
-  /** The tables that are built and stored, one row each, in push order — and the door's names. */
+  /** The tables that are built and stored, one row each — and the door's names. */
   public static final List<String> TABLES = List.of(PUBLIC, PRIVATE);
-
-  /** The edges a table is pushed to, in push order; {@link #tableOf} names what each carries. */
-  public static final List<String> TARGETS = List.of(PUBLIC, PRIVATE, OVERLAY);
-
-  /**
-   * The targets {@link EdgeRoutePusher} pushes and reads (qits-3262 T8): the private and overlay
-   * edges. The public edge is stripped of its route table and dialled no more.
-   */
-  public static final List<String> PUSH_TARGETS = List.of(PRIVATE, OVERLAY);
 
   /** The public edge's application, which is in no table. */
   public static final String PUBLIC_EDGE_APPLICATION = "qits-edge";
-
-  /** The private edge's application — the WireGuard tunnel edge — which is in no table. */
-  public static final String PRIVATE_EDGE_APPLICATION = "qits-edge-private";
-
-  /** The overlay edge's application (qits-2304), which is in no table. */
-  public static final String OVERLAY_EDGE_APPLICATION = "qits-edge-overlay";
-
-  private static final Set<String> EDGE_APPLICATIONS =
-      Set.of(PUBLIC_EDGE_APPLICATION, PRIVATE_EDGE_APPLICATION, OVERLAY_EDGE_APPLICATION);
 
   /**
    * The hash and the body: a plain mapper, so the bytes do not depend on the application's Jackson
@@ -118,37 +86,11 @@ public class EdgeRouteTables {
   /** What the last {@link #rebuild} read off the runtime; null before the first and after a failure. */
   private volatile List<DeploymentDriver.LabelledService> lastRead;
 
-  /** The push target an application's deploy reaching healthy must push its table to, or null. */
-  public static String edgeOf(String application) {
-    if (PUBLIC_EDGE_APPLICATION.equals(application)) {
-      return PUBLIC;
-    }
-    if (PRIVATE_EDGE_APPLICATION.equals(application)) {
-      return PRIVATE;
-    }
-    if (OVERLAY_EDGE_APPLICATION.equals(application)) {
-      return OVERLAY;
-    }
-    return null;
-  }
-
-  /** Whether {@code application} is one of the three edges, which no table ever routes. */
+  /** Whether {@code application} is {@code qits-edge} or a variant of it, which no table routes. */
   public static boolean isEdgeApplication(String application) {
-    return application != null && EDGE_APPLICATIONS.contains(application);
-  }
-
-  /** The table a push target carries: {@code overlay} carries the private one. */
-  public static String tableOf(String target) {
-    return switch (target) {
-      case PUBLIC -> PUBLIC;
-      case PRIVATE, OVERLAY -> PRIVATE;
-      default -> throw new IllegalArgumentException("there is no `" + target + "` edge");
-    };
-  }
-
-  /** The push targets that carry {@code table}, in {@link #TARGETS} order. */
-  public static List<String> targetsOf(String table) {
-    return TARGETS.stream().filter(target -> tableOf(target).equals(table)).toList();
+    return application != null
+        && (application.equals(PUBLIC_EDGE_APPLICATION)
+            || application.startsWith(PUBLIC_EDGE_APPLICATION + "-"));
   }
 
   /** What one table holds, without its version: what the content hash is over. */
@@ -160,9 +102,18 @@ public class EdgeRouteTables {
     return rebuild(Instant.now());
   }
 
+  /** {@link #rebuild()}, with a failure logged rather than thrown. */
+  public void rebuildQuietly() {
+    try {
+      rebuild();
+    } catch (RuntimeException e) {
+      LOG.warnf(e, "Could not rebuild the route tables; the next pass tries again");
+    }
+  }
+
   /**
    * Build both tables from the labels and store each whose content changed, as a new version.
-   * Returns the TABLES whose version moved, in {@link #TABLES} order — never a push target; empty when nothing changed or
+   * Returns the tables whose version moved, in {@link #TABLES} order; empty when nothing changed or
    * the runtime could not be read. Public, with the instant as an argument, so the suite and the
    * golden-master state can pin the version.
    */
@@ -186,103 +137,6 @@ public class EdgeRouteTables {
               }
               return List.copyOf(moved);
             });
-  }
-
-  /**
-   * One table as a deployment's apply would leave it (qits-3186): {@code body} the JSON it would be
-   * pushed as, with the version it would get; {@code storedBody} the table stored now, or null.
-   */
-  public record Prospect(String table, String body, String storedBody) {}
-
-  /**
-   * What a deployment is about to put on the runtime, as far as the tables care (qits-3186): the
-   * service it applies to (its wire alias, which is the swarm service's name), its place, its
-   * exposure and routing labels, and the predecessor a rename retires, or null.
-   */
-  public record Deploying(
-      String service,
-      String environmentId,
-      String applicationName,
-      DeploymentDriver.Exposure exposure,
-      DeploymentDriver.RouteLabels routing,
-      String renamedFrom) {
-
-    public Deploying {
-      exposure = exposure == null ? DeploymentDriver.Exposure.PUBLIC : exposure;
-      routing = routing == null ? DeploymentDriver.RouteLabels.NONE : routing;
-    }
-  }
-
-  /**
-   * The tables whose content applying {@code deploying} would change, each as it
-   * would then be (qits-3186) — what {@link EdgeRouteCheck} asks the edges about before the apply.
-   * The input is a fresh label read with {@code service} carrying the spec's labels instead of its
-   * own, and a renamed predecessor ({@code renamedFrom}, in the same environment) left
-   * out, because the cutover retires it before the tables are rebuilt. Stores nothing. Empty when the
-   * runtime could not be read: nothing can be said then.
-   */
-  public Optional<List<Prospect>> prospective(Deploying deploying, Instant now) {
-    Optional<List<DeploymentDriver.LabelledService>> read = driver.labelledServices();
-    if (read.isEmpty()) {
-      return Optional.empty();
-    }
-    List<DeploymentDriver.LabelledService> services = new ArrayList<>();
-    for (DeploymentDriver.LabelledService other : read.get()) {
-      if (other.service().equals(deploying.service()) || isRetiredBy(other, deploying)) {
-        continue;
-      }
-      services.add(other);
-    }
-    services.add(labelled(deploying));
-    Instant builtAt = now.truncatedTo(ChronoUnit.MILLIS);
-    return Optional.of(
-        QuarkusTransaction.requiringNew()
-            .call(
-                () -> {
-                  Map<String, Content> tables = contentsOf(services, environmentNames());
-                  List<Prospect> changed = new ArrayList<>();
-                  for (String edge : TABLES) {
-                    Content content = tables.get(edge);
-                    PdEdgeRouteTable row = PdEdgeRouteTable.findById(edge);
-                    if (row != null && hash(content).equals(row.contentHash)) {
-                      continue;
-                    }
-                    EdgeRouteTableDto table =
-                        new EdgeRouteTableDto(
-                            edge,
-                            nextVersion(row == null ? null : row.version, builtAt),
-                            builtAt.toString(),
-                            content.applications(),
-                            content.withdrawn());
-                    changed.add(new Prospect(edge, json(table), row == null ? null : row.body));
-                  }
-                  return List.copyOf(changed);
-                }));
-  }
-
-  /** Whether {@code other} is the predecessor the cutover retires: renamed from, same place. */
-  private static boolean isRetiredBy(DeploymentDriver.LabelledService other, Deploying deploying) {
-    String predecessor = deploying.renamedFrom();
-    return predecessor != null
-        && !predecessor.isBlank()
-        && predecessor.equals(other.label(DeploymentDriver.APP_NAME_LABEL))
-        && java.util.Objects.equals(
-            deploying.environmentId(), other.label(DeploymentDriver.ENVIRONMENT_LABEL));
-  }
-
-  /** The labels the apply writes on the service, as {@link #contentsOf} reads them. */
-  static DeploymentDriver.LabelledService labelled(Deploying deploying) {
-    Map<String, String> labels = new HashMap<>();
-    if (deploying.environmentId() != null) {
-      labels.put(DeploymentDriver.ENVIRONMENT_LABEL, deploying.environmentId());
-    }
-    labels.put(DeploymentDriver.APP_NAME_LABEL, deploying.applicationName());
-    labels.put(DeploymentDriver.EXPOSURE_LABEL, deploying.exposure().wire());
-    for (String label : deploying.routing().labels()) {
-      int equals = label.indexOf('=');
-      labels.put(label.substring(0, equals), label.substring(equals + 1));
-    }
-    return new DeploymentDriver.LabelledService(deploying.service(), labels);
   }
 
   /**
@@ -397,7 +251,7 @@ public class EdgeRouteTables {
     candidates.addAll(others);
     for (DeploymentDriver.LabelledService service : candidates) {
       String app = service.label(DeploymentDriver.APP_NAME_LABEL);
-      if (app == null || EDGE_APPLICATIONS.contains(app)) {
+      if (isEdgeApplication(app)) {
         continue;
       }
       List<String> routes = split(service.label(DeploymentDriver.ROUTES_LABEL));

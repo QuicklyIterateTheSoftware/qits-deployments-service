@@ -133,12 +133,12 @@ class SwarmDeploymentDriverTest {
     driver.platformDomain = Optional.empty();
     // The shipped `qits.deployments.qits-port`: what ${QITS_PORT} in a declared publish becomes.
     driver.qitsPort = 8080;
-    // The shipped private-edge keys (qits-2117). The resolv.conf is the suite's own: no lookup ever
-    // gets that far unless a test scripts the private edge, so every other argv is unchanged.
-    driver.privateEdgeApplication = "qits-edge-private";
-    // The shipped preference (qits-2304): the overlay edge first, the private edge as fallback. No
-    // test scripts the overlay edge unless it is about it, so its `service ls` answers nothing and
-    // every lookup falls through to qits-edge-private exactly as before.
+    // The resolver preference (qits-2304). Shipped it is qits-dns alone (qits-3261); the suite
+    // keeps two names so the walk past an absent first one stays tested. The names are only
+    // configuration here. No test scripts the first one unless it is about it, so its `service ls`
+    // answers nothing and every lookup falls through to the second. The resolv.conf is the suite's
+    // own: no lookup gets that far unless a test scripts a resolver, so every other argv is
+    // unchanged.
     driver.resolverApplications = Optional.of(List.of("qits-edge-overlay", "qits-edge-private"));
     driver.resolvConf = resolvConf("nameserver 127.0.0.11\n").toString();
     cli = new ScriptedCli();
@@ -4864,6 +4864,28 @@ class SwarmDeploymentDriverTest {
     }
   }
 
+  @Test
+  void theEdgeVariantsGetNoResolverOnceTheyAreNoResolver() {
+    // qits-3261: shipped, only qits-dns is a resolver; a variant still running is an edge by its
+    // name and must not be handed qits-dns, which would be a change of its own resolvers.
+    SwarmDeploymentDriver driver = dnsFirstDriver();
+    driver.resolverApplications = Optional.of(List.of("qits-dns"));
+    scriptQitsDns("10.231.0.12");
+    // The network's id; the private edge's own answers are never asked.
+    scriptPrivateEdge("10.231.0.5");
+
+    for (String variant : List.of("qits-edge-private", "qits-edge-overlay", "qits-edge-next")) {
+      DeploymentDriver.ServiceSpec edge =
+          shaped(variant, "dev-" + variant, DeploymentDriver.Exposure.PRIVATE);
+      List<String> argv = driver.buildCreateArgv(edge, edge.wireAlias(), driver.collapse(edge));
+      assertEquals(List.of(), dnsArguments(argv, "--dns"), variant);
+      assertFalse(driver.wantsPrivateEdgeResolvers(edge), variant);
+    }
+    DeploymentDriver.ServiceSpec other = exposed(DeploymentDriver.Exposure.PRIVATE);
+    List<String> argv = driver.buildCreateArgv(other, "dev-qits-gateway", driver.collapse(other));
+    assertEquals("10.231.0.12", dnsArguments(argv, "--dns").get(0), argv.toString());
+  }
+
   // --- qits-2304: the overlay edge is the preferred resolver -----------------------------------
 
   private static final String OVERLAY_LS =
@@ -5009,10 +5031,15 @@ class SwarmDeploymentDriverTest {
   }
 
   @Test
-  void anEmptyPreferenceListIsThePrivateEdgeAlone() {
+  void anEmptyPreferenceListIsNoResolver() {
+    // qits-3261: no private edge stands in for an empty list any more.
     SwarmDeploymentDriver driver = driverWithUpstreams();
+    scriptPrivateEdge("10.231.0.5");
     driver.resolverApplications = Optional.empty();
-    assertEquals(List.of("qits-edge-private"), driver.resolverApplications());
+    assertEquals(List.of(), driver.resolverApplications());
+    DeploymentDriver.ServiceSpec spec = exposed(DeploymentDriver.Exposure.PRIVATE);
+    List<String> argv = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+    assertEquals(List.of(), dnsArguments(argv, "--dns"), argv.toString());
     driver.resolverApplications = Optional.of(List.of(" qits-edge-overlay ", "", "qits-edge-private"));
     assertEquals(List.of("qits-edge-overlay", "qits-edge-private"), driver.resolverApplications());
   }
@@ -6780,7 +6807,8 @@ class SwarmDeploymentDriverTest {
         found.add(shipped.getProperty(key));
       }
     }
-    assertEquals(List.of("qits-dns,qits-edge-overlay,qits-edge-private"), found);
+    // qits-3261: the edge variants are no fallback any more.
+    assertEquals(List.of("qits-dns"), found);
   }
 
   @Test

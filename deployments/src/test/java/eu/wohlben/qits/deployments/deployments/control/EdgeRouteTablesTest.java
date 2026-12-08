@@ -187,25 +187,17 @@ class EdgeRouteTablesTest {
   }
 
   @Test
-  void anApplicationIsTheEdgeOfItsOwnDeployOnlyWhenItIsAnEdge() {
-    assertEquals(EdgeRouteTables.PUBLIC, EdgeRouteTables.edgeOf("qits-edge"));
-    assertEquals(EdgeRouteTables.PRIVATE, EdgeRouteTables.edgeOf("qits-edge-private"));
-    assertEquals(EdgeRouteTables.OVERLAY, EdgeRouteTables.edgeOf("qits-edge-overlay"));
-    assertNull(EdgeRouteTables.edgeOf("qits-ci"));
+  void theEdgeAndItsVariantsAreEdges() {
+    assertTrue(EdgeRouteTables.isEdgeApplication("qits-edge"));
+    assertTrue(EdgeRouteTables.isEdgeApplication("qits-edge-private"));
     assertTrue(EdgeRouteTables.isEdgeApplication("qits-edge-overlay"));
+    assertTrue(EdgeRouteTables.isEdgeApplication("qits-edge-next"), "any variant, by its name");
+    assertFalse(EdgeRouteTables.isEdgeApplication("qits-edger"));
     assertFalse(EdgeRouteTables.isEdgeApplication("qits-ci"));
   }
 
   @Test
-  void twoTablesAreStoredAndThreeTargetsCarryThem() {
-    // qits-2304: the overlay edge is a push target, never a table of its own.
+  void twoTablesAreStored() {
     assertEquals(List.of("public", "private"), EdgeRouteTables.TABLES);
-    assertEquals(List.of("public", "private", "overlay"), EdgeRouteTables.TARGETS);
-    assertEquals(EdgeRouteTables.PUBLIC, EdgeRouteTables.tableOf(EdgeRouteTables.PUBLIC));
-    assertEquals(EdgeRouteTables.PRIVATE, EdgeRouteTables.tableOf(EdgeRouteTables.PRIVATE));
-    assertEquals(EdgeRouteTables.PRIVATE, EdgeRouteTables.tableOf(EdgeRouteTables.OVERLAY));
-    assertEquals(List.of("public"), EdgeRouteTables.targetsOf(EdgeRouteTables.PUBLIC));
-    assertEquals(List.of("private", "overlay"), EdgeRouteTables.targetsOf(EdgeRouteTables.PRIVATE));
-    assertThrows(IllegalArgumentException.class, () -> EdgeRouteTables.tableOf("nowhere"));
   }
 }

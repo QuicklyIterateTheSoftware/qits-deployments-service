@@ -5,7 +5,6 @@ import eu.wohlben.qits.deployments.deployments.control.EdgeRouteTables;
 import eu.wohlben.qits.deployments.deployments.control.EgressDeclarationParser;
 import eu.wohlben.qits.deployments.deployments.control.EgressGrantTables;
 import eu.wohlben.qits.deployments.deployments.control.PublicClaimTables;
-import eu.wohlben.qits.deployments.deployments.dto.EdgeRouteStatusDto;
 import eu.wohlben.qits.deployments.deployments.dto.EdgeRouteTableDto;
 import eu.wohlben.qits.deployments.deployments.dto.EgressGrantTableDto;
 import eu.wohlben.qits.deployments.deployments.dto.ResolverDriftDto;
@@ -85,8 +84,6 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
       PdSettingsPreviewDto.PreviewEntry.class,
       PdSettingsPreviewDto.PreviewChange.class,
       PdQualityGate.class,
-      EdgeRouteStatusDto.class,
-      EdgeRouteStatusDto.EdgeTarget.class,
       EdgeRouteTableDto.class,
       EdgeRouteTableDto.Application.class,
       EdgeRouteTableDto.Endpoint.class,

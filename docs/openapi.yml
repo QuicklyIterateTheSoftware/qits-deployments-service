@@ -114,15 +114,6 @@ components:
             type: string
         verdict:
           type: string
-    EdgeRouteStatusDto:
-      type: object
-      properties:
-        healthy:
-          type: boolean
-        targets:
-          type: array
-          items:
-            $ref: "#/components/schemas/EdgeTarget"
     EdgeRouteTableDto:
       type: object
       properties:
@@ -141,27 +132,6 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Withdrawn"
-    EdgeTarget:
-      type: object
-      properties:
-        target:
-          type: string
-        table:
-          type: string
-        version:
-          type: integer
-          format: int64
-        held:
-          type: integer
-          format: int64
-        state:
-          type: string
-        healthy:
-          type: boolean
-        reason:
-          type: string
-        checkedAt:
-          type: string
     EgressGrantTableDto:
       type: object
       properties:
@@ -1019,8 +989,8 @@ paths:
           type: string
       responses:
         "202":
-          description: Queued on the deploy worker; the new deployment and the
-            version it deploys again are named
+          description: Queued on the deploy worker; the new deployment and the version
+            it deploys again are named
         "400":
           description: Not an application id
         "404":
@@ -1596,30 +1566,6 @@ paths:
         - qits:desk-admin
         - qits:desk
         - qits:agent
-  /deployments/api/edge-routes:
-    get:
-      summary: "Whether each edge holds the route table this component sent it; an\
-        \ edge that holds an older table, or refused it, is unhealthy"
-      operationId: getEdgeRouteStatus
-      responses:
-        "200":
-          description: "Every push target, from the last push and read of each; no\
-            \ edge is asked"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/EdgeRouteStatusDto"
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Edge Route Controller
-      security:
-      - SecurityScheme:
-        - qits:system
-        - qits:admin
-        - qits:agent
   /deployments/api/edge-routes/{edge}:
     get:
       summary: "The route table built for one edge: `public` (qits-edge) or `private`"
@@ -1632,7 +1578,7 @@ paths:
           type: string
       responses:
         "200":
-          description: "The stored table, as it is pushed to the edge"
+          description: The stored table
           content:
             application/json:
               schema:
@@ -2270,4 +2216,4 @@ paths:
         - qits:agent
 info:
   title: qits-platform-deployments API
-  version: 2026.1207.31644
+  version: 2026.1208.124713
