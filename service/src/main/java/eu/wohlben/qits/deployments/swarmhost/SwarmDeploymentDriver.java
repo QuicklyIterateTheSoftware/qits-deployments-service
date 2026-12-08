@@ -574,6 +574,15 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
    *
    * <p>The narrowness rule is unchanged: anything neither list recognises is {@code ERROR}.
    */
+  /**
+   * What the node's own image store says when it failed while unpacking (qits-3261): a containerd
+   * snapshot race reads {@code failed to cleanup "extract-…": snapshot … does not exist: not found},
+   * which carries {@link #IMAGE_MISSING_MARKERS}' {@code not found} but is a transient ERROR of this
+   * node, not an answer of the registry. Read before that list.
+   */
+  private static final List<String> LOCAL_STORE_MARKERS =
+      List.of("failed to register layer", "failed to extract layer", "failed to cleanup", "snapshot");
+
   private static final List<String> AUTH_REFUSED_MARKERS =
       List.of(
           "pull access denied",
@@ -2909,11 +2918,54 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     }
     String output = safe(result.output());
     String lowered = output.toLowerCase(Locale.ROOT);
+    // The detail starts with the error, never with the first progress line (qits-3261): a row's
+    // detail is read by its first line, and `<tag>: Pulling from qits/<app>` says nothing.
+    String detail =
+        result.timedOut()
+            ? "docker pull timed out after " + pullTimeoutSeconds + "s\n" + output
+            : pullError(output);
     if (AUTH_REFUSED_MARKERS.stream().anyMatch(lowered::contains)) {
-      return new PullResult(PullOutcome.AUTH_REFUSED, output);
+      return new PullResult(PullOutcome.AUTH_REFUSED, detail);
     }
-    boolean missing = IMAGE_MISSING_MARKERS.stream().anyMatch(lowered::contains);
-    return new PullResult(missing ? PullOutcome.IMAGE_MISSING : PullOutcome.ERROR, output);
+    boolean missing =
+        LOCAL_STORE_MARKERS.stream().noneMatch(lowered::contains)
+            && IMAGE_MISSING_MARKERS.stream().anyMatch(lowered::contains);
+    return new PullResult(missing ? PullOutcome.IMAGE_MISSING : PullOutcome.ERROR, detail);
+  }
+
+  /** A line of {@code docker pull}'s progress: a layer's state, or the summary at the end. */
+  private static final java.util.regex.Pattern PULL_PROGRESS =
+      java.util.regex.Pattern.compile(
+          "^(?:\\S+: (?:Pulling from .*|Pulling fs layer|Waiting|Downloading.*|Verifying Checksum"
+              + "|Download complete|Extracting.*|Pull complete|Already exists|Retrying in .*)"
+              + "|Digest: .*|Status: .*)$");
+
+  /**
+   * What a failed {@code docker pull} printed, error first: the lines that are not progress, then
+   * the whole output for the record. The CLI prints the daemon's {@code errorDetail} as a line of
+   * its own; when no such line is there, the last line stands in for it. Package-private.
+   */
+  static String pullError(String output) {
+    List<String> errors = new ArrayList<>();
+    String last = null;
+    for (String line : output.split("\\R")) {
+      String stripped = line.strip();
+      if (stripped.isEmpty()) {
+        continue;
+      }
+      last = stripped;
+      if (!PULL_PROGRESS.matcher(stripped).matches()) {
+        errors.add(stripped);
+      }
+    }
+    if (errors.isEmpty()) {
+      if (last == null) {
+        return "docker pull failed and printed nothing";
+      }
+      errors.add(last);
+    }
+    String error = String.join("\n", errors);
+    return error.equals(output.strip()) ? error : error + "\n--- docker pull output ---\n" + output.strip();
   }
 
   /** The registry digests of a local image, one {@code <repo>@sha256:…} per line. */

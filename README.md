@@ -469,6 +469,20 @@ for an application that cannot be two processes at once: one binder per publishe
 per single-writer store. The pull happens first, so replacing the OCI registry's own application
 does not depend on it being up mid-cutover.
 
+**A pull that fails with an error is tried again** (qits-3261). A daemon's transient error — a
+containerd snapshot race, a registry that is being redeployed — used to fail a deployment within
+seconds. Now a pull that answers `ERROR` is tried again after each wait in
+`qits.deployments.pull-retry-delays` (`QITS_PLATFORM_DEPLOYMENTS_PULL_RETRY_DELAYS`, default
+`5s,15s,40s`: four attempts in about a minute), with one WARN per retry naming the error. A missing
+image and a refused credential are answers and are not retried. Nothing has stopped yet when this
+happens. A deployment that still fails is `FAILED`, and its detail starts with the error line
+`docker pull` printed, not its first progress line; the whole output follows.
+
+**A version whose deployment failed runs again through its release request**: `qits release-request
+rerun <request> DEPLOY` (qits-projects, while the request is `RELEASED`) posts the same version to
+`POST /deployments/api/events/software-released`, which queues it again with no newest-only guard.
+Approve (only for a held request) and rollback (only to a version that served) do not apply.
+
 `publish_mode: ingress` is how a published port stops being a reason to say `stop-first`: the port
 is held by swarm's routing mesh rather than by the task, so the successor can bind nothing and
 still be reachable while the predecessor serves. The default is `host`, which is the per-node bind

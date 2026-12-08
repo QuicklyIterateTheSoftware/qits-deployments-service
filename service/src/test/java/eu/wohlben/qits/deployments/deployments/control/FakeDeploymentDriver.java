@@ -180,6 +180,7 @@ public class FakeDeploymentDriver implements DeploymentDriver {
     declaredReplicas.clear();
     nextScale = new ScaleResult(ScaleOutcome.SCALED, null);
     nextPull = new PullResult(PullOutcome.OK, null);
+    queuedPulls.clear();
     digests.clear();
     nextApply = new ApplyResult(ApplyOutcome.APPLIED, null);
     nextConvergence = Convergence.converged(List.of());
@@ -306,6 +307,14 @@ public class FakeDeploymentDriver implements DeploymentDriver {
   public void scriptPull(PullResult result) {
     nextPull = result;
   }
+
+  /** Answers for the next pulls, one each, in order; {@link #scriptPull}'s answer after them. */
+  public void scriptPulls(PullResult... results) {
+    queuedPulls.addAll(List.of(results));
+  }
+
+  private final java.util.concurrent.ConcurrentLinkedQueue<PullResult> queuedPulls =
+      new java.util.concurrent.ConcurrentLinkedQueue<>();
 
   public void scriptApply(ApplyResult result) {
     nextApply = result;
@@ -498,7 +507,8 @@ public class FakeDeploymentDriver implements DeploymentDriver {
   public PullResult pull(String imageRef) {
     pulled.add(imageRef);
     calls.add("pull:" + imageRef);
-    return nextPull;
+    PullResult queued = queuedPulls.poll();
+    return queued != null ? queued : nextPull;
   }
 
   @Override

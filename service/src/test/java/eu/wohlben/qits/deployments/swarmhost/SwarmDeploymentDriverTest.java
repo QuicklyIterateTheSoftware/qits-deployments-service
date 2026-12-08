@@ -1661,6 +1661,42 @@ class SwarmDeploymentDriverTest {
   }
 
   @Test
+  void aFailedPullReportsTheErrorLineNotTheFirstProgressLine() {
+    // qits-3261: twice a deployment ended `FAILED: <version>: Pulling from qits/<app>`, which is
+    // the first progress line; the daemon's error was further down.
+    SwarmDeploymentDriver driver = driver();
+    String error =
+        "failed to register layer: failed to cleanup \"extract-123\": snapshot extract-123 does"
+            + " not exist: not found";
+    cli.script(
+        "pull",
+        result(
+            1,
+            "2026.1208.1: Pulling from qits/qits-ci\n"
+                + "a1b2c3: Pulling fs layer\n"
+                + "a1b2c3: Downloading  1.2MB/3.4MB\n"
+                + "a1b2c3: Download complete\n"
+                + "a1b2c3: Extracting  3.4MB/3.4MB\n"
+                + error
+                + "\n"));
+
+    DeploymentDriver.PullResult pulled = driver.pull(IMAGE);
+
+    assertEquals(DeploymentDriver.PullOutcome.ERROR, pulled.outcome());
+    assertEquals(error, pulled.detail().lines().findFirst().orElseThrow(), pulled.detail());
+    assertTrue(pulled.detail().contains("Pulling from qits/qits-ci"), "the output is kept below it");
+  }
+
+  @Test
+  void aPullThatPrintedOnlyProgressNamesItsLastLine() {
+    assertEquals(
+        "b: Waiting\n--- docker pull output ---\nv: Pulling from qits/x\nb: Waiting",
+        SwarmDeploymentDriver.pullError("v: Pulling from qits/x\nb: Waiting\n"));
+    assertEquals("docker pull failed and printed nothing", SwarmDeploymentDriver.pullError(""));
+    assertEquals("Error response from daemon: boom", SwarmDeploymentDriver.pullError("Error response from daemon: boom\n"));
+  }
+
+  @Test
   void everyExtraIsRenderedInSwarmsOwnSpelling() {
     // Nothing is translated out of a docker argv any more: config states mounts, publishes, groups
     // and environment, and this is what they are called on a service create.

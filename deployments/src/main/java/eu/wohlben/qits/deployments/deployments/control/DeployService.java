@@ -294,6 +294,10 @@ public class DeployService implements ReleaseAnnouncements {
   @ConfigProperty(name = "qits.deployments.health-timeout-seconds")
   long healthTimeoutSeconds;
 
+  /** The waits between pull attempts that failed with an ERROR; see {@link #pullWithRetries}. */
+  @ConfigProperty(name = "qits.deployments.pull-retry-delays")
+  List<java.time.Duration> pullRetryDelays;
+
   /** How often the observation pass is enqueued; {@code 0} switches the observer off entirely. */
   @ConfigProperty(name = "qits.deployments.observe-interval-seconds")
   long observeIntervalSeconds;
@@ -3993,6 +3997,39 @@ public class DeployService implements ReleaseAnnouncements {
   }
 
   /**
+   * {@link DeploymentDriver#pull}, again after each of {@link #pullRetryDelays} while it answers
+   * {@code ERROR} (qits-3261). A daemon's transient error — a containerd snapshot race, a registry
+   * being redeployed — failed a deployment for good twice, and nothing could run it again. Only the
+   * pull is retried, on the deploy worker, before anything has stopped. {@code IMAGE_MISSING} and
+   * {@code AUTH_REFUSED} are answers and return at once. Each retry is one WARN with the error.
+   */
+  private DeploymentDriver.PullResult pullWithRetries(Plan plan, String imageRef) {
+    DeploymentDriver.PullResult pulled = driver.pull(imageRef);
+    List<java.time.Duration> delays = pullRetryDelays == null ? List.of() : pullRetryDelays;
+    for (int retry = 0;
+        retry < delays.size() && pulled.outcome() == DeploymentDriver.PullOutcome.ERROR;
+        retry++) {
+      java.time.Duration delay = delays.get(retry);
+      LOG.warnf(
+          "The pull of %s for %s failed (attempt %d of %d), trying again in %ss: %s",
+          imageRef,
+          plan.wireAlias(),
+          retry + 1,
+          delays.size() + 1,
+          delay.toMillis() / 1000.0,
+          firstLine(pulled.detail()));
+      try {
+        Thread.sleep(delay.toMillis());
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        return pulled;
+      }
+      pulled = driver.pull(imageRef);
+    }
+    return pulled;
+  }
+
+  /**
    * Whether a deployment depends on the private edge alone (qits-3261): a private service with
    * routes and {@code ingress: edge}, which is not an edge itself. The private table is only read
    * by the private edge at its start, and qits-dns answers such a name with that edge's address.
@@ -4189,7 +4226,7 @@ public class DeployService implements ReleaseAnnouncements {
     // this application yet) and gets its own state rather than a generic failure. Pulled BEFORE any
     // move stops anything (qits-2249): the registry is reached through the edge, and an image that is
     // not there is no reason to have stopped a service.
-    DeploymentDriver.PullResult pulled = driver.pull(imageRef);
+    DeploymentDriver.PullResult pulled = pullWithRetries(plan, imageRef);
     // A registry that refused or could not be reached is no reason to fail a deployment whose image
     // this node already holds (qits-3363): the registry's credential is judged by qits-idp, so with
     // idp down every pull fails, the rollback that would fix idp included. A released tag never
