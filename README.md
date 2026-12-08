@@ -651,7 +651,7 @@ version: `BEHIND` (older or none) and `REFUSED` are unhealthy, and a refused pus
 **Whose VIP a private service asks first is a preference list** (qits-2117, qits-2304). A
 `private` service is created with `--dns <vip> --dns <upstream>...`: the VIP on `qits-private` of the
 first application in `qits.deployments.swarm.private-edge.resolver-applications`
-(`qits-edge-overlay,qits-edge-private`) that has exactly one swarm service with one, then this
+(`qits-dns,qits-edge-overlay,qits-edge-private` since qits-3270) that has exactly one swarm service with one, then this
 process's own upstreams — or, when its resolv.conf names none besides the VIP, the upstreams
 derived from a running resolver edge's own `/etc/resolv.conf` (read with `docker cp`; no edge is
 handed `--dns`, so it holds what the daemon gives a container), cached for a minute per VIP. All or
@@ -691,8 +691,20 @@ reason it gave nothing: `gets no private-edge resolver: …; resolver edges: [<e
   change takes effect with the deployer's own next deployment, and the deployer's own `--dns` with
   the self-update after that. A running service keeps the `--dns` it has until its own next
   deployment: a rolling `--dns-rm`/`--dns-add` when docker's sort keeps the VIP first, else a
-  recreate. Only a resolver edge's own deployment that moves the resolver VIP re-applies services at
-  once, and only those this process deployed since it started.
+  recreate. A resolver's own deployment that moves the resolver VIP re-applies the services this
+  process deployed since it started, and then aligns every other one (below).
+- **qits-dns first (qits-3270).** qits-dns declares `dns_resolver: true`, so it is never handed
+  `--dns`, and it heads the shipped list, so every private service resolves at its VIP and the
+  overlay edge leaves the DNS path. A cold boot before qits-dns exists skips it, as any absent
+  application, and resolves through the overlay edge. A VIP is not fixed: it stays across `service
+  update` and changes only when the service is removed and created. That move is repaired, not
+  prevented — swarm cannot pin a service VIP, and `--dns` takes an address, not a name.
+- **`POST /deployments/api/resolver-drift/align`** (qits:admin, the desk, qits:system) moves every
+  service the report marks `rolling` by a `--dns-rm`/`--dns-add` update and nothing else, so its VIP
+  stays. Queued on the deploy worker, so it never races a deployment; 202 with the report before the
+  move. `recreate`, `none`, `unreadable` and the deployer itself are left to their next deployment.
+  The same alignment runs on its own after a resolver's deployment moved the resolver VIP, so a
+  deployer that restarted (and forgot what it deployed) still moves every private service.
 - **`GET /deployments/api/resolver-drift`** (read-only; agents and the desk may read it) lists every
   private service that is not an edge, its live `--dns`, the list a deployment would hand it now,
   and the verdict for its next deployment: `match`, `rolling`, `recreate`, `none` (no `--dns` at

@@ -6794,6 +6794,214 @@ class SwarmDeploymentDriverTest {
     assertTrue(cli.matching("service update").isEmpty(), "read-only");
   }
 
+  // --- qits-dns is the resolver (qits-3270) --------------------------------------------------------
+
+  private static final String DNS_LS =
+      "service ls -q --filter label=qits.platform.deployments.app-name=qits-dns";
+
+  /** The shipped preference since qits-3270: qits-dns first, the edges as fallback. */
+  private SwarmDeploymentDriver dnsFirstDriver() {
+    SwarmDeploymentDriver driver = driver();
+    driver.resolverApplications =
+        Optional.of(List.of("qits-dns", "qits-edge-overlay", "qits-edge-private"));
+    driver.resolvConf =
+        resolvConf("nameserver 127.0.0.11\n# ExtServers: [185.12.64.1]\n").toString();
+    return driver;
+  }
+
+  /** Exactly one qits-dns service and its VIP. Call it BEFORE the edges' scripts. */
+  private void scriptQitsDns(String vip) {
+    cli.script(DNS_LS, result(0, "dnssvc0000001\n"));
+    cli.script(" dnssvc0000001", result(0, PRIVATE_NET_ID + " " + vip + "/20\n"));
+  }
+
+  @Test
+  void theShippedPreferenceAsksQitsDnsFirst() throws Exception {
+    String key = "qits.deployments.swarm.private-edge.resolver-applications";
+    List<String> found = new ArrayList<>();
+    var files = getClass().getClassLoader().getResources("META-INF/microprofile-config.properties");
+    while (files.hasMoreElements()) {
+      java.util.Properties shipped = new java.util.Properties();
+      try (var in = files.nextElement().openStream()) {
+        shipped.load(in);
+      }
+      if (shipped.getProperty(key) != null) {
+        found.add(shipped.getProperty(key));
+      }
+    }
+    assertEquals(List.of("qits-dns,qits-edge-overlay,qits-edge-private"), found);
+  }
+
+  @Test
+  void aPrivateServiceResolvesAtTheQitsDnsVip() {
+    SwarmDeploymentDriver driver = dnsFirstDriver();
+    scriptQitsDns("10.231.0.12");
+    scriptOverlayEdge("10.231.0.8");
+    scriptPrivateEdge("10.231.0.5");
+    DeploymentDriver.ServiceSpec spec = exposed(DeploymentDriver.Exposure.PRIVATE);
+
+    List<String> argv = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+
+    assertEquals(List.of("10.231.0.12", "185.12.64.1"), dnsArguments(argv, "--dns"), argv.toString());
+    assertEquals(0, cli.count(OVERLAY_LS), "the overlay edge is not on the path once qits-dns runs");
+  }
+
+  @Test
+  void qitsDnsItselfGetsNoResolver() {
+    SwarmDeploymentDriver driver = dnsFirstDriver();
+    scriptQitsDns("10.231.0.12");
+    scriptOverlayEdge("10.231.0.8");
+    scriptPrivateEdge("10.231.0.5");
+    DeploymentDriver.ServiceSpec dns =
+        shaped("qits-dns", "dev-qits-dns", DeploymentDriver.Exposure.PRIVATE)
+            .withAccess(AccessShape.NONE.withDnsResolver(true));
+
+    List<String> argv = driver.buildCreateArgv(dns, "dev-qits-dns", driver.collapse(dns));
+
+    assertEquals(List.of(), dnsArguments(argv, "--dns"), argv.toString());
+    assertFalse(driver.wantsPrivateEdgeResolvers(dns));
+  }
+
+  @Test
+  void aColdBootBeforeQitsDnsResolvesThroughTheOverlayEdge() {
+    SwarmDeploymentDriver driver = dnsFirstDriver();
+    cli.script(DNS_LS, result(0, ""));
+    scriptOverlayEdge("10.231.0.8");
+    scriptPrivateEdge("10.231.0.5");
+    DeploymentDriver.ServiceSpec spec = exposed(DeploymentDriver.Exposure.PRIVATE);
+
+    List<String> argv = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+
+    assertEquals(List.of("10.231.0.8", "185.12.64.1"), dnsArguments(argv, "--dns"));
+    assertEquals(1, cli.count(DNS_LS), "qits-dns was asked first and is skipped while absent");
+  }
+
+  /** Four private services and qits-dns, labelled; their live lists in this order. */
+  private void scriptPrivateServices(String... dnsAnswers) {
+    cli.script(
+        "service ls -q --filter label=qits.platform.deployments.app-name",
+        result(0, "id1\nid2\nid3\nid4\nid5\n"));
+    cli.script(
+        "service inspect --format " + SwarmDeploymentDriver.SERVICE_ALL_LABELS_FORMAT,
+        result(
+            0,
+            "dev-a\t{\"qits.platform.deployments.app-name\":\"a\","
+                + "\"qits.platform.deployments.exposure\":\"private\"}\n"
+                + "dev-b\t{\"qits.platform.deployments.app-name\":\"b\","
+                + "\"qits.platform.deployments.exposure\":\"private\"}\n"
+                + "dev-c\t{\"qits.platform.deployments.app-name\":\"c\","
+                + "\"qits.platform.deployments.exposure\":\"private\"}\n"
+                + "dev-own\t{\"qits.platform.deployments.app-name\":\"own\","
+                + "\"qits.platform.deployments.exposure\":\"private\"}\n"
+                + "dev-qits-dns\t{\"qits.platform.deployments.app-name\":\"qits-dns\","
+                + "\"qits.platform.deployments.exposure\":\"private\"}\n"));
+    List<ContainerProcess.Result> answers = new ArrayList<>();
+    for (String answer : dnsAnswers) {
+      answers.add(result(0, "{\"Nameservers\":" + answer + "}\n"));
+    }
+    cli.script(SwarmDeploymentDriver.SPEC_DNS_FORMAT, answers.toArray(ContainerProcess.Result[]::new));
+  }
+
+  @Test
+  void aServiceCreatedBeforeTheChangeKeepsItsListAndTheReportSaysSo() {
+    SwarmDeploymentDriver driver = dnsFirstDriver();
+    scriptQitsDns("10.231.0.12");
+    scriptOverlayEdge("10.231.0.8");
+    scriptPrivateEdge("10.231.0.5");
+    scriptPrivateServices(
+        "[\"10.231.0.12\",\"185.12.64.1\"]",
+        "[\"10.231.0.8\",\"185.12.64.1\"]",
+        "[]",
+        "[\"10.231.0.8\",\"185.12.64.1\"]");
+
+    var report = driver.resolverDrift().orElseThrow();
+
+    assertEquals(List.of("10.231.0.12", "185.12.64.1"), report.wanted());
+    assertEquals(
+        List.of("dev-a:match", "dev-b:rolling", "dev-c:none", "dev-own:rolling"),
+        report.services().stream().map(row -> row.service() + ":" + row.verdict()).toList(),
+        "qits-dns is a resolver application, so it is not listed");
+    assertTrue(cli.matching("service update").isEmpty(), "the report changes nothing");
+  }
+
+  @Test
+  void alignMovesOnlyTheRollingServicesAndNeverThisDeployer() {
+    SwarmDeploymentDriver driver = dnsFirstDriver();
+    driver.hostnameFile = hostnameFile("this-task-container");
+    cli.script("Config.Labels", result(0, "dev-own"));
+    scriptQitsDns("10.231.0.12");
+    scriptOverlayEdge("10.231.0.8");
+    scriptPrivateEdge("10.231.0.5");
+    scriptPrivateServices(
+        "[\"10.231.0.12\",\"185.12.64.1\"]",
+        "[\"10.231.0.8\",\"185.12.64.1\"]",
+        "[]",
+        "[\"10.231.0.8\",\"185.12.64.1\"]");
+
+    List<String> sentences = driver.alignResolvers().orElseThrow();
+
+    List<List<String>> updates =
+        cli.calls.stream().filter(argv -> argv.contains("update")).toList();
+    assertEquals(
+        List.of(
+            List.of(
+                "docker", "service", "update", "--detach",
+                "--dns-rm", "10.231.0.8", "--dns-add", "10.231.0.12", "dev-b")),
+        updates,
+        "a rolling --dns update of dev-b alone: nothing else in its spec, its VIP stays");
+    assertTrue(sentences.stream().anyMatch(line -> line.startsWith("dev-b moved")), sentences.toString());
+    assertTrue(sentences.stream().anyMatch(line -> line.startsWith("dev-c left")), sentences.toString());
+    assertTrue(sentences.stream().anyMatch(line -> line.startsWith("dev-own left")), sentences.toString());
+  }
+
+  @Test
+  void alignWithNoResolverMovesNothing() {
+    SwarmDeploymentDriver driver = dnsFirstDriver();
+    cli.script(DNS_LS, result(1, "Cannot connect to the Docker daemon"));
+    scriptPrivateEdge("10.231.0.5");
+
+    List<String> sentences = driver.alignResolvers().orElseThrow();
+
+    assertTrue(sentences.get(0).startsWith("nothing moved"), sentences.toString());
+    assertTrue(cli.matching("service update").isEmpty());
+  }
+
+  @Test
+  void qitsDnsMovingItsVipAlignsServicesThisProcessNeverDeployed() {
+    // A deployer that restarted keeps no specs; the qits-dns recreate must still reach them.
+    SwarmDeploymentDriver driver = dnsFirstDriver();
+    cli.script(DNS_LS, result(0, ""));
+    cli.script(" dnssvc0000001", result(0, PRIVATE_NET_ID + " 10.231.0.12/20\n"));
+    scriptOverlayEdge("10.231.0.8");
+    scriptPrivateEdge("10.231.0.5");
+    DeploymentDriver.ServiceSpec dns =
+        shaped("qits-dns", "dev-qits-dns", DeploymentDriver.Exposure.PRIVATE)
+            .withAccess(AccessShape.NONE.withDnsResolver(true));
+    cli.script("--format {{.ID}} dev-qits-dns", result(1, "no such service"));
+    assertEquals(DeploymentDriver.ApplyOutcome.APPLIED, driver.apply(dns).outcome());
+
+    cli.script(DNS_LS, result(0, "dnssvc0000001\n"));
+    scriptPrivateServices(
+        "[\"10.231.0.8\",\"185.12.64.1\"]",
+        "[\"10.231.0.8\",\"185.12.64.1\"]",
+        "[]",
+        "[\"10.231.0.12\",\"185.12.64.1\"]");
+    cli.script(
+        SwarmDeploymentDriver.UPDATE_STATUS_FORMAT + " dev-qits-dns", result(0, "completed||"));
+    cli.calls.clear();
+
+    driver.awaitConverged("dev-qits-dns", Duration.ofSeconds(5));
+
+    List<List<String>> updates =
+        cli.calls.stream().filter(argv -> argv.contains("update")).toList();
+    assertEquals(2, updates.size(), updates.toString());
+    for (List<String> update : updates) {
+      assertEquals(List.of("10.231.0.12"), after(update, "--dns-add"), update.toString());
+      assertEquals(List.of("10.231.0.8"), after(update, "--dns-rm"), update.toString());
+    }
+    assertEquals(0, cli.count("service rm"), "nothing is recreated");
+  }
+
   @Test
   void aRuntimeThatCannotListServicesStillAnswersAReport() {
     SwarmDeploymentDriver driver = driver();

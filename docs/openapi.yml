@@ -1957,6 +1957,29 @@ paths:
         - qits:desk-admin
         - qits:desk
         - qits:agent
+  /deployments/api/resolver-drift/align:
+    post:
+      summary: Move every drifting private service to the current resolver list by
+        a rolling update
+      operationId: alignResolvers
+      responses:
+        "202":
+          description: Queued on the deploy worker; the report before the move
+        "503":
+          description: This runtime hands out no resolvers
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Resolver Drift Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+        - qits:system
   /deployments/api/services:
     get:
       summary: "Every service, with the environments each is linked into"

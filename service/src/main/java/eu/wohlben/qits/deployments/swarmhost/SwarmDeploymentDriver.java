@@ -3525,6 +3525,60 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
             rows));
   }
 
+  @Override
+  public Optional<List<String>> alignResolvers() {
+    Resolvers wanted = wantedResolvers();
+    if (!wanted.found()) {
+      return Optional.of(List.of("nothing moved: no resolver list can be made now (" + wanted.why() + ")"));
+    }
+    Optional<eu.wohlben.qits.deployments.deployments.dto.ResolverDriftDto> report = resolverDrift();
+    if (report.isEmpty()) {
+      return Optional.empty();
+    }
+    String own = ownServiceName();
+    List<String> sentences = new ArrayList<>();
+    for (var row : report.get().services()) {
+      if (!"rolling".equals(row.verdict())) {
+        if (!"match".equals(row.verdict())) {
+          sentences.add(row.service() + " left to its next deployment (" + row.verdict() + ")");
+        }
+        continue;
+      }
+      if (row.service().equals(own) || own.equals(SEED_STACK_PREFIX + row.service())) {
+        sentences.add(row.service() + " left: this deployer moves its resolvers by its own deployment");
+        continue;
+      }
+      sentences.add(moveResolvers(row.service(), resolverMove(row.live(), wanted.servers())));
+    }
+    if (!sentences.isEmpty()) {
+      LOG.infof("Resolver alignment to %s: %s", wanted.servers(), sentences);
+    }
+    return Optional.of(List.copyOf(sentences));
+  }
+
+  /** One rolling {@code --dns-rm}/{@code --dns-add} update of {@code service}; its sentence. */
+  private String moveResolvers(String service, ResolverMove move) {
+    if (!move.rolling()) {
+      return service + " left: its move is no longer a rolling update";
+    }
+    List<String> argv = new ArrayList<>(List.of(runtime, "service", "update", "--detach"));
+    for (String server : move.removals()) {
+      argv.add("--dns-rm");
+      argv.add(server);
+    }
+    for (String server : move.additions()) {
+      argv.add("--dns-add");
+      argv.add(server);
+    }
+    argv.add(service);
+    ContainerProcess.Result updated = run(List.copyOf(argv), APPLY_TIMEOUT);
+    if (updated.exitCode() != 0 || updated.timedOut()) {
+      LOG.warnf("Could not move the resolvers of %s: %s", service, updated.output());
+      return service + " failed: " + safe(updated.output()).strip();
+    }
+    return service + " moved from " + move.live() + ": --dns-rm " + move.removals() + " --dns-add " + move.additions();
+  }
+
   /**
    * The VIP private services resolve through first (qits-2304): {@link #resolverApplications} in
    * order, the first one {@link #edgeVipOf} finds. An application with no swarm service at all is
@@ -4195,6 +4249,17 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
    * be read is left to its next deployment.
    */
   private void reapplyBehindPrivateEdge(String vip) {
+    reapplyKnownSpecs(vip);
+    // Every other private service — one this process did not deploy, or did before a restart
+    // emptied the specs it keeps (qits-3270): its resolvers alone, by a rolling update.
+    try {
+      alignResolvers();
+    } catch (RuntimeException e) {
+      LOG.warnf(e, "Could not align the resolvers behind %s", vip);
+    }
+  }
+
+  private void reapplyKnownSpecs(String vip) {
     List<ServiceSpec> stale = new ArrayList<>();
     for (Map.Entry<String, ServiceSpec> entry : resolverSpecs.entrySet()) {
       Optional<List<String>> live = liveNameservers(entry.getKey());

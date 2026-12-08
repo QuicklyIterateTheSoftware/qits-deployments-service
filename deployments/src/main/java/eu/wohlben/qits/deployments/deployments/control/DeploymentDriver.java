@@ -443,6 +443,17 @@ public interface DeploymentDriver {
   }
 
   /**
+   * Moves every private service whose resolvers drift by a rolling update to the list a deployment
+   * hands out now (qits-3270): {@code --dns-rm}/{@code --dns-add} and nothing else, so its VIP
+   * stays. A service whose move would be a recreate, one with no {@code --dns} at all, one whose
+   * resolvers cannot be read, and this deployer's own service are left to their next deployment.
+   * One sentence per service it touched or left; empty for a driver that sets no resolvers.
+   */
+  default Optional<List<String>> alignResolvers() {
+    return Optional.empty();
+  }
+
+  /**
    * What undoing a take-over did (qits-3259): the sentence for the row, and the port keys ({@code
    * <published>/<protocol>}) the taker gave back, which its restored spec must not publish.
    */

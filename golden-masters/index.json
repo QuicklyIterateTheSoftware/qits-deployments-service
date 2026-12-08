@@ -319,6 +319,21 @@
       "dependsOn": [],
       "operations": [
         {
+          "operationId": "alignResolvers",
+          "method": "POST",
+          "path": "/deployments/api/resolver-drift/align",
+          "status": 202,
+          "file": "a-private-service-whose-resolvers-drift/alignResolvers.json",
+          "frozen": {
+            "ids": [],
+            "instants": [
+              "$.checkedAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
           "operationId": "getResolverDrift",
           "method": "GET",
           "path": "/deployments/api/resolver-drift",
