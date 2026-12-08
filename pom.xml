@@ -112,7 +112,7 @@
         <!-- THE PROVIDERS' GOLDEN MASTERS, test scope: what each provider records for its states,
              read by the consumer pacts. Moves like every internal pin. -->
         <qits.idp-golden-masters.version>2026.1202.215958</qits.idp-golden-masters.version>
-        <qits.githost-golden-masters.version>2026.1207.223017</qits.githost-golden-masters.version>
+        <qits.githost-golden-masters.version>2026.1208.101250</qits.githost-golden-masters.version>
         <qits.artifacts-golden-masters.version>2026.1207.63116</qits.artifacts-golden-masters.version>
         <qits.edge-golden-masters.version>2026.1207.2839</qits.edge-golden-masters.version>
         <qits.egress-golden-masters.version>2026.1130.155946</qits.egress-golden-masters.version>
