@@ -485,6 +485,47 @@ public interface SpecSource {
           access);
     }
 
+    /**
+     * This file without the {@code image_defaults:} pairs whose key {@code keys} names (qits-3437):
+     * the keys a variant of this application inherits. Such a row is the variant's source, which
+     * the variant is refused without, so it is never retired, and the application keeps stating
+     * it — the value its image ships anyway. {@code this} when nothing is dropped.
+     */
+    public DeploymentSpec withoutImageDefaults(java.util.Collection<String> keys) {
+      if (keys == null
+          || keys.isEmpty()
+          || imageDefaults.keySet().stream().noneMatch(keys::contains)) {
+        return this;
+      }
+      Map<String, String> kept = new LinkedHashMap<>(imageDefaults);
+      kept.keySet().removeAll(keys);
+      return new DeploymentSpec(
+          availableOnEnv,
+          deployBranches,
+          healthPath,
+          healthCmd,
+          resources,
+          volumes,
+          updateOrder,
+          publishMode,
+          routes,
+          upstreamPort,
+          host,
+          browserHostDeclared,
+          navigationEntries,
+          apiDocs,
+          application,
+          renamedFrom,
+          stopGracePeriod,
+          shape,
+          exposure,
+          image,
+          variants,
+          kept,
+          inheritSettings,
+          access);
+    }
+
     /** The shape before {@code image_defaults}: an image whose defaults retire no setting. */
     public DeploymentSpec(
         boolean availableOnEnv,

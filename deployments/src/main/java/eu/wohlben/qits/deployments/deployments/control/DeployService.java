@@ -783,8 +783,18 @@ public class DeployService implements ReleaseAnnouncements {
     SpecSource.SpecRead read;
     String defaultImage = null;
     String mainOfVariant = null;
+    List<VariantRead> variantsOfMain = List.of();
     try {
-      SpecSource.SpecRead main = specs.read(repository, SpecSource.tagRev(version));
+      SpecSource.SpecRead main;
+      if (variant == null) {
+        // The main application alone still keeps what its variants inherit (qits-3437), so their
+        // files are read too: readRelease returns a variant's failure rather than throwing it.
+        ReleaseRead release = readRelease(repository, version);
+        main = release.main();
+        variantsOfMain = release.variants();
+      } else {
+        main = specs.read(repository, SpecSource.tagRev(version));
+      }
       if (!main.declared()) {
         refuseOne(refused, environmentId, variant, undeclared(SpecSource.SPEC_PATH, version));
         return;
@@ -822,6 +832,8 @@ public class DeployService implements ReleaseAnnouncements {
         return;
       }
       spec = spec.variantOf(mainOfVariant);
+    } else {
+      spec = keepingInherited(spec, variantsOfMain);
     }
     Target target;
     try {
@@ -2074,6 +2086,37 @@ public class DeployService implements ReleaseAnnouncements {
   }
 
   /**
+   * The main file as its own deployment uses it (qits-3437): without the {@code image_defaults:}
+   * pairs whose key one of its variants' {@code inherit_settings:} names. The two rules met on
+   * 2026-12-07: the main deployment retired {@code QITS_EDGE_ACME_ENABLED=true} as equal to its
+   * image default, and seconds later qits-edge-private, which inherits that key, was refused for
+   * the row that was gone. A key a variant inherits is therefore never retired from its main
+   * application — the row is the variant's source, and the variant still needs it.
+   *
+   * <p>A variant whose file is not to hand — unreadable, undeclared, or not parsed — inherits
+   * keys nobody can name, so then NOTHING is retired: a restated default is one deployment's
+   * redundancy, a retired inherited row is a refused variant. Null, undeclared or default-free
+   * main files and files declaring no variants pass through unchanged.
+   */
+  static DeploymentSpec keepingInherited(DeploymentSpec main, List<VariantRead> variants) {
+    if (main == null || main.imageDefaults().isEmpty() || main.variants().isEmpty()) {
+      return main;
+    }
+    Set<String> inherited = new HashSet<>();
+    for (VariantRead outcome : variants) {
+      if (outcome.failure() != null || outcome.read() == null || !outcome.read().declared()) {
+        return main.withoutImageDefaults(main.imageDefaults().keySet());
+      }
+      inherited.addAll(outcome.read().spec().inheritSettings().keys());
+    }
+    if (variants.size() < main.variants().size()) {
+      // A variant the caller did not read: as unknown as an unreadable one.
+      return main.withoutImageDefaults(main.imageDefaults().keySet());
+    }
+    return main.withoutImageDefaults(inherited);
+  }
+
+  /**
    * The rest of a deployment, once the repository's files have been read — everything that was in
    * {@link #deploy} before a failed read stopped being final.
    *
@@ -2117,7 +2160,8 @@ public class DeployService implements ReleaseAnnouncements {
         hold,
         causationId,
         door,
-        spec,
+        // The main deployment never retires a row a variant inherits (qits-3437).
+        declared ? keepingInherited(spec, variants) : spec,
         commitSha,
         declared,
         heldRows,
@@ -6692,6 +6736,9 @@ public class DeployService implements ReleaseAnnouncements {
             spec, held.variant, mainApplication, path + " of " + mainApplication + "@" + held.version);
         spec = spec.variantOf(mainApplication);
         heldMainApplication = mainApplication;
+      } else if (read.declared() && !spec.variants().isEmpty() && !spec.imageDefaults().isEmpty()) {
+        // What its variants inherit is kept, as the release would have (qits-3437).
+        spec = keepingInherited(spec, readRelease(repository, held.version).variants());
       }
     } catch (RuntimeException unreadable) {
       throw new BadGatewayException(
