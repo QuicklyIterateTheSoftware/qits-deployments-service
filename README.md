@@ -99,7 +99,7 @@ tls: wildcard                        # the service serves TLS itself: the certif
 public_name: true                    # qits-public only: qits-dns writes its host as a public name
 dns_resolver: true                   # the service IS a resolver (qits-dns): never handed --dns
 takes_over_publishes_from: qits-edge-private   # that application gives up these ports first
-certificate_reload: restart          # needs tls: wildcard; default memory: the service reloads the certificate itself
+certificate_reload: restart          # needs tls: wildcard; memory: the service reloads it itself; absent: as restart
 ```
 
 **The direct-access keys** (qits-3256 .. qits-3262). Each is absent in every file before them, and
@@ -139,7 +139,11 @@ then nothing changes.
   `certificate-serial` and `served-hosts`. On `CertificateIssued` (not staging) such a service is
   redeployed when the new certificate covers a name it serves that its own did not; on
   `CertificateExpiring` when it holds the expiring serial and a newer one exists. At most one
-  redeploy per service and serial in 30 minutes. `memory` (the default) is never redeployed.
+  redeploy per service and serial in 30 minutes. A `tls: wildcard` service that does not state the
+  key holds one generation of the secrets, so it is redeployed on every new serial it does not
+  hold. `certificate_reload: memory` (qits-3258) is labelled `certificate-reload=memory` and is
+  never redeployed for a certificate: it swaps a new one itself. It is still handed the certificate
+  secrets at each of its deployments, to boot from, and a failed fetch still fails the deployment.
 - `public_name: true` is the label `qits.platform.deployments.public-name` and
   `DeploymentActive.publicName`.
 - `dns_resolver: true`: the service gets no `--dns` and its VIP counts as a resolver, so a move of it

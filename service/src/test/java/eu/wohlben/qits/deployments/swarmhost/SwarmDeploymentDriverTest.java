@@ -7034,6 +7034,45 @@ class SwarmDeploymentDriverTest {
         argv.toString());
   }
 
+  @Test
+  void aMemoryServiceIsLabelledSoAndStillHandedTheCertificate() {
+    // qits-3258: the label tells the rollout to leave it alone; it still boots from the secrets.
+    SwarmDeploymentDriver driver = driver();
+    AccessShape tls = new AccessShape(AccessShape.Ingress.EDGE, true, false, false, null);
+    DeploymentDriver.ServiceSpec memory =
+        spec(DeploymentDriver.UpdateOrder.START_FIRST, List.of(CERTIFICATE))
+            .withAccess(tls.withCertificateReload(AccessShape.CertificateReload.MEMORY));
+
+    List<String> argv = driver.buildCreateArgv(memory, "dev-qits-gateway", driver.collapse(memory));
+
+    assertTrue(
+        after(argv, "--label").contains("qits.platform.deployments.certificate-reload=memory"),
+        argv.toString());
+    assertEquals(2, afterEach(argv, "--secret").size(), argv.toString());
+    assertFalse(
+        SwarmDeploymentDriver.absentLabels(memory).contains(DeploymentDriver.CERTIFICATE_RELOAD_LABEL));
+    assertFalse(
+        SwarmDeploymentDriver.absentLabels(
+                memory.withAccess(tls.withCertificateReload(AccessShape.CertificateReload.RESTART)))
+            .contains(DeploymentDriver.CERTIFICATE_RELOAD_LABEL));
+  }
+
+  @Test
+  void aServiceThatNoLongerStatesTheKeyLosesTheReloadLabel() {
+    SwarmDeploymentDriver driver = driver();
+    DeploymentDriver.ServiceSpec unset =
+        spec(DeploymentDriver.UpdateOrder.START_FIRST, List.of(CERTIFICATE))
+            .withAccess(new AccessShape(AccessShape.Ingress.EDGE, true, false, false, null));
+
+    List<String> argv = driver.buildCreateArgv(unset, "dev-qits-gateway", driver.collapse(unset));
+
+    assertTrue(
+        after(argv, "--label").stream().noneMatch(l -> l.startsWith(DeploymentDriver.CERTIFICATE_RELOAD_LABEL)),
+        argv.toString());
+    assertTrue(
+        SwarmDeploymentDriver.absentLabels(unset).contains(DeploymentDriver.CERTIFICATE_RELOAD_LABEL));
+  }
+
   /** No env entry of the argv holds key material, by name or by content. */
   private static void assertNoKeyMaterialInTheEnv(List<String> argv) {
     for (String flag : List.of("--env", "--env-add")) {

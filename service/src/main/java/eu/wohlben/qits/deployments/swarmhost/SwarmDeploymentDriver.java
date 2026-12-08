@@ -4898,6 +4898,8 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     // The certificate labels (qits-3258): what the restart rollout reads back.
     if (spec.access().restartsForCertificate()) {
       labels.add(CERTIFICATE_RELOAD_LABEL + "=restart");
+    } else if (spec.access().reloadsInMemory()) {
+      labels.add(CERTIFICATE_RELOAD_LABEL + "=memory");
     }
     if (spec.access().tlsWildcard() && !spec.access().servedHosts().isEmpty()) {
       labels.add(SERVED_HOSTS_LABEL + "=" + String.join(",", spec.access().servedHosts()));
@@ -4935,7 +4937,7 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     if (!spec.access().publicName()) {
       absent.add(PUBLIC_NAME_LABEL);
     }
-    if (!spec.access().restartsForCertificate()) {
+    if (!spec.access().restartsForCertificate() && !spec.access().reloadsInMemory()) {
       absent.add(CERTIFICATE_RELOAD_LABEL);
     }
     if (!spec.access().tlsWildcard() || spec.access().servedHosts().isEmpty()) {

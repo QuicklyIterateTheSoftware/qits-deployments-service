@@ -766,7 +766,7 @@ public final class DeploymentSpecParser {
     boolean publicName = false;
     boolean dnsResolver = false;
     String takesOverPublishesFrom = null;
-    AccessShape.CertificateReload certificateReload = AccessShape.CertificateReload.MEMORY;
+    AccessShape.CertificateReload certificateReload = AccessShape.CertificateReload.UNSET;
     int ingressLine = 0;
     int certificateReloadLine = 0;
     Set<String> seen = new HashSet<>();

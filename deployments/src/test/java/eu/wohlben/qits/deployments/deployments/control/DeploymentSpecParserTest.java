@@ -1803,11 +1803,18 @@ class DeploymentSpecParserTest {
     AccessShape restart = parse("tls: wildcard\ncertificate_reload: restart\n").access();
     assertEquals(AccessShape.CertificateReload.RESTART, restart.certificateReload());
     assertTrue(restart.restartsForCertificate());
+    assertFalse(restart.reloadsInMemory());
     AccessShape memory = parse("tls: wildcard\ncertificate_reload: memory\n").access();
+    assertEquals(AccessShape.CertificateReload.MEMORY, memory.certificateReload());
     assertFalse(memory.restartsForCertificate());
+    assertTrue(memory.reloadsInMemory());
+    // Absent is its own value (qits-3258): redeployed for a new certificate, unlike `memory`.
     AccessShape absent = parse("tls: wildcard\n").access();
-    assertEquals(AccessShape.CertificateReload.MEMORY, absent.certificateReload());
-    assertEquals(AccessShape.CertificateReload.MEMORY, parse("").access().certificateReload());
+    assertEquals(AccessShape.CertificateReload.UNSET, absent.certificateReload());
+    assertFalse(absent.reloadsInMemory());
+    assertFalse(absent.restartsForCertificate());
+    assertEquals(AccessShape.CertificateReload.UNSET, parse("").access().certificateReload());
+    assertNull(AccessShape.CertificateReload.of(null));
   }
 
   @Test

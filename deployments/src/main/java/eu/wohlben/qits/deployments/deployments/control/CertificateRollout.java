@@ -21,7 +21,8 @@ import org.jboss.logging.Logger;
 /**
  * <b>{@code certificate_reload: restart}</b> (qits-3258, task G2.1): a {@code tls: wildcard}
  * service that cannot swap a certificate in memory is redeployed by the deployer, which hands it
- * the new one. No person is involved.
+ * the new one. No person is involved. So is one that does not state the key; one that states
+ * {@code memory} swaps the certificate itself and is never redeployed for it.
  *
  * <p>The services are found by their labels ({@link DeploymentDriver#CERTIFICATE_RELOAD_LABEL},
  * {@link DeploymentDriver#CERTIFICATE_SERIAL_LABEL}, {@link DeploymentDriver#SERVED_HOSTS_LABEL}),
@@ -192,7 +193,10 @@ public class CertificateRollout {
     }
   }
 
-  /** Every live service labelled {@code certificate_reload: restart}. */
+  /**
+   * Every live {@code tls: wildcard} service the deployer redeploys for a certificate: labelled
+   * {@code restart} or not labelled. One labelled {@code memory} reloads it itself.
+   */
   List<Target> targets() {
     Optional<List<DeploymentDriver.LabelledService>> services;
     try {
@@ -207,7 +211,11 @@ public class CertificateRollout {
     }
     List<Target> targets = new ArrayList<>();
     for (DeploymentDriver.LabelledService service : services.get()) {
-      boolean restart = "restart".equals(service.label(DeploymentDriver.CERTIFICATE_RELOAD_LABEL));
+      String reload = service.label(DeploymentDriver.CERTIFICATE_RELOAD_LABEL);
+      if ("memory".equals(reload)) {
+        continue; // it swaps a new certificate itself (qits-3258)
+      }
+      boolean restart = "restart".equals(reload);
       // The certificate is two swarm secrets, which never change inside a running task, so every
       // `tls: wildcard` service holds one generation (qits-3261). One deployed without a
       // certificate, at a cold boot, is redeployed with the first one issued.
