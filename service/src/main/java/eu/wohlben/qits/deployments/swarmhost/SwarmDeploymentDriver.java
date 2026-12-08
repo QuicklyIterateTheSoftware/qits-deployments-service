@@ -239,11 +239,6 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
    * <p>A service with no mounts prints nothing, which is the honest answer and the one that makes a
    * declaration reach an application that never had a volume.
    */
-  /** The subpath of the live mount at the certificate target (qits-3260), empty for none. */
-  static final String SPEC_TLS_SUBPATH_FORMAT =
-      "{{range .Spec.TaskTemplate.ContainerSpec.Mounts}}{{if eq .Target \"/run/qits/tls\"}}"
-          + "{{with .VolumeOptions}}{{.Subpath}}{{end}}{{end}}{{end}}";
-
   static final String SPEC_MOUNTS_FORMAT =
       "{{range .Spec.TaskTemplate.ContainerSpec.Mounts}}{{.Source}}|{{.Target}}{{println}}{{end}}";
 
@@ -676,48 +671,13 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
   String resolvConf;
 
   /**
-   * The volume a {@code tls: wildcard} service gets read-only at {@link
-   * DeploymentDriver#TLS_MOUNT_TARGET} (qits-3260) — {@code qits-edge-letsencrypt} shipped.
+   * The volume the deployer mounted at {@link DeploymentDriver#TLS_MOUNT_TARGET} for {@code tls:
+   * wildcard} until qits-3261. Nothing mounts it any more; an update removes a live mount of it
+   * there ({@link #tlsDelta}), and a whole-volume mount elsewhere that nothing declares ({@link
+   * #undeclaredCertificateMounts}). The volume itself is the edge's and qits-certificates', and
+   * stays.
    */
-  @ConfigProperty(name = "qits.deployments.tls.volume", defaultValue = "qits-edge-letsencrypt")
-  String tlsVolume = "qits-edge-letsencrypt";
-
-  /**
-   * The directory of {@link #tlsVolume} that is mounted, docker's {@code volume-subpath} — {@code
-   * current} shipped, so a service never sees the ACME account key or older generations. Empty
-   * mounts the whole volume. docker resolves a symlink here when the task starts, so with {@code
-   * current} the mount holds one generation (see {@code CertificateRollout}).
-   */
-  @ConfigProperty(name = "qits.deployments.tls.volume-subpath")
-  Optional<String> tlsVolumeSubpath = Optional.of("current");
-
-  /** The certificate chain, relative to the mount — {@code QITS_TLS_CERT_FILE}. */
-  @ConfigProperty(name = "qits.deployments.tls.cert-file", defaultValue = "lets-encrypt.crt")
-  String tlsCertFile = "lets-encrypt.crt";
-
-  /** The key, relative to the mount — {@code QITS_TLS_KEY_FILE}. */
-  @ConfigProperty(name = "qits.deployments.tls.key-file", defaultValue = "lets-encrypt.key")
-  String tlsKeyFile = "lets-encrypt.key";
-
-  /** A subpath docker can take: relative, no {@code ..}, nothing a {@code --mount} list splits on. */
-  private static final java.util.regex.Pattern TLS_SUBPATH =
-      java.util.regex.Pattern.compile("[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*");
-
-  /** {@link #tlsVolumeSubpath}, checked; null for the whole volume. Throws on a bad value. */
-  String tlsSubpath() {
-    String value = tlsVolumeSubpath == null ? "" : tlsVolumeSubpath.orElse("").strip();
-    if (value.isEmpty()) {
-      return null;
-    }
-    if (!TLS_SUBPATH.matcher(value).matches()
-        || java.util.Arrays.asList(value.split("/")).contains("..")
-        || java.util.Arrays.asList(value.split("/")).contains(".")) {
-      throw new IllegalArgumentException(
-          "qits.deployments.tls.volume-subpath must be a relative path inside the volume, not "
-              + value);
-    }
-    return value;
-  }
+  static final String LEGACY_TLS_VOLUME = "qits-edge-letsencrypt";
 
   /**
    * How long a {@link #derivedUpstreams} answer is reused (qits-2586): a burst of applies costs the
@@ -965,39 +925,57 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     return null;
   }
 
+  /** {@link #withCertificateSecrets}' answer: the spec to apply, or why it cannot be applied. */
+  record CertificateSecrets(ServiceSpec spec, String refusal) {}
+
   /**
    * Makes sure the two secrets of the handed-out certificate exist — created from stdin, labelled
-   * with the serial — and answers {@code spec}. When they cannot be made, the certificate binding is
-   * dropped with a WARN: the service then reads the narrow volume mount, as without qits-certificates.
+   * with the serial — and answers {@code spec}. There is no volume to fall back on (qits-3261): a
+   * certificate whose secrets cannot be made refuses the deployment before anything changes. A
+   * {@link ResourceBinding#heldCertificate} names secrets that must already exist; when they do not,
+   * the binding is dropped with a WARN and the service gets no certificate, because only
+   * qits-certificates itself and a restore hand one, and neither may fail on it.
    */
-  ServiceSpec withCertificateSecrets(ServiceSpec spec) {
+  CertificateSecrets withCertificateSecrets(ServiceSpec spec) {
     ResourceBinding binding = certificateBinding(spec);
-    if (binding == null) {
-      return spec;
+    if (binding == null || !spec.access().tlsWildcard()) {
+      return new CertificateSecrets(binding == null ? spec : withoutCertificate(spec), null);
     }
     String serial = certificateSerial(spec);
-    String chain = binding.value("PEM");
-    String key = binding.value("KEY");
-    if (!spec.access().tlsWildcard()
-        || serial == null
-        || chain == null
-        || chain.isBlank()
-        || key == null
-        || key.isBlank()
-        || certificateSecretName(serial, "crt") == null) {
-      return withoutCertificate(spec);
+    if (serial == null || certificateSecretName(serial, "crt") == null) {
+      return new CertificateSecrets(
+          spec, "[certificate unavailable: the certificate for " + spec.wireAlias() + " has no serial]");
     }
-    String failure = ensureSecret(certificateSecretName(serial, "crt"), serial, chain);
+    if (binding.isHeldCertificate()) {
+      if (secretExists(certificateSecretName(serial, "crt"))
+          && secretExists(certificateSecretName(serial, "key"))) {
+        return new CertificateSecrets(spec, null);
+      }
+      LOG.warnf(
+          "%s holds the certificate %s, but its secrets are gone; it is deployed without one",
+          spec.wireAlias(), serial);
+      return new CertificateSecrets(withoutCertificate(spec), null);
+    }
+    String failure = ensureSecret(certificateSecretName(serial, "crt"), serial, binding.value("PEM"));
     if (failure == null) {
-      failure = ensureSecret(certificateSecretName(serial, "key"), serial, key);
+      failure = ensureSecret(certificateSecretName(serial, "key"), serial, binding.value("KEY"));
     }
     if (failure != null) {
-      LOG.warnf(
-          "%s gets the certificate from the volume mount, not as secrets: %s",
-          spec.wireAlias(), failure);
-      return withoutCertificate(spec);
+      return new CertificateSecrets(
+          spec,
+          "[certificate unavailable: the secrets of the certificate for "
+              + spec.wireAlias()
+              + " could not be made: "
+              + failure
+              + "]");
     }
-    return spec;
+    return new CertificateSecrets(spec, null);
+  }
+
+  private boolean secretExists(String name) {
+    ContainerProcess.Result inspected =
+        run(SwarmArgv.secretInspect(runtime, List.of(name), "{{.ID}}"), INSPECT_TIMEOUT);
+    return inspected.exitCode() == 0 && !inspected.timedOut();
   }
 
   private static ServiceSpec withoutCertificate(ServiceSpec spec) {
@@ -1007,9 +985,7 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
 
   /** Null when the secret exists or was created; otherwise why not. Never logs the content. */
   private String ensureSecret(String name, String serial, String content) {
-    ContainerProcess.Result inspected =
-        run(SwarmArgv.secretInspect(runtime, List.of(name), "{{.ID}}"), INSPECT_TIMEOUT);
-    if (inspected.exitCode() == 0 && !inspected.timedOut()) {
+    if (secretExists(name)) {
       return null;
     }
     ContainerProcess.Result created =
@@ -1180,8 +1156,13 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
   @Override
   public ApplyResult apply(ServiceSpec requested) {
     // The certificate's chain and key as swarm secrets (qits-3258), made before any argv: the
-    // argv names them, and a spec whose secrets could not be made reads the volume mount instead.
-    ServiceSpec spec = withCertificateSecrets(requested);
+    // argv names them. Secrets that cannot be made refuse the deployment (qits-3261).
+    CertificateSecrets secrets = withCertificateSecrets(requested);
+    if (secrets.refusal() != null) {
+      LOG.warnf("Refusing to deploy %s: %s", requested.wireAlias(), secrets.refusal());
+      return new ApplyResult(ApplyOutcome.REFUSED, secrets.refusal());
+    }
+    ServiceSpec spec = secrets.spec();
     String name = spec.wireAlias();
     List<String> networks = collapse(spec);
     for (String network : networks) {
@@ -3038,50 +3019,18 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     // The repository's own volumes first, and what they cover is what deployment config no longer
     // contributes. See `volumeFlags` for why the order and the dedupe are the whole migration.
     Set<String> declaredTargets = volumeFlags(service, spec);
-    // The platform certificate for `tls: wildcard` (qits-3260), read-only, at a target nothing
-    // else may claim: deployment config's mounts at it are dropped like a declared volume's.
-    // A `volumes:` entry at the same target wins: a second --mount there is refused by docker.
-    if (spec.access().tlsWildcard() && !declaredTargets.contains(TLS_MOUNT_TARGET)) {
-      service.mount(
-          Mount.volume(
-              DeploymentIdentifiers.requireVolumeSource(tlsVolume.strip()), TLS_MOUNT_TARGET, true));
-      declaredTargets.add(TLS_MOUNT_TARGET);
-    }
     extras(service, extras, spec.publishMode(), declaredTargets);
     // The placement and routing labels, on the SERVICE alone (qits-2174) — see `serviceLabels`.
-    return withFlagsAfterDetach(withTlsSubpath(
+    return withFlagsAfterDetach(
         withServiceLabels(
             withUpdateParallelism(SwarmArgv.serviceCreate(runtime, service.build()), spec),
             serviceLabels(spec, networks),
             "--label",
             List.of()),
-        // A `volumes:` entry at the target is the repository's own and is never narrowed.
-        spec.access().tlsWildcard() && !volumesDeclare(spec, TLS_MOUNT_TARGET)
-            ? tlsVolume.strip()
-            : null,
-        tlsSubpath()),
         // The certificate's chain and key as swarm secrets, files under /run/secrets (qits-3258).
+        // `tls: wildcard` mounts no volume (qits-3261).
         "--secret",
         certificateSecretSpellings(spec));
-  }
-
-  /**
-   * {@code argv} with the certificate mount narrowed to {@code subpath} (docker's {@code
-   * volume-subpath}). The driver library's mount has no subpath, so its spelling is rewritten here.
-   * Package-private for the argv test.
-   */
-  static List<String> withTlsSubpath(List<String> argv, String tlsVolume, String subpath) {
-    if (tlsVolume == null || subpath == null) {
-      return argv;
-    }
-    String whole = Mount.volume(tlsVolume, TLS_MOUNT_TARGET, true).spelling();
-    List<String> out = new ArrayList<>(argv.size());
-    for (int i = 0; i < argv.size(); i++) {
-      String token = argv.get(i);
-      boolean isMount = i > 0 && "--mount".equals(argv.get(i - 1)) && whole.equals(token);
-      out.add(isMount ? tlsMountSpelling(tlsVolume, subpath) : token);
-    }
-    return List.copyOf(out);
   }
 
   /**
@@ -4421,7 +4370,7 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     // repository that moved from a `volumes: shared:qits-edge-letsencrypt:…` line to `tls:
     // wildcard` would otherwise keep the whole volume, the ACME account key with it, until a
     // recreate (qits-3260 review). Named by source, never a diff of everything undeclared.
-    for (String target : undeclaredCertificateMounts(spec, tlsVolume.strip(), live)) {
+    for (String target : undeclaredCertificateMounts(spec, LEGACY_TLS_VOLUME, live)) {
       LOG.infof("%s no longer declares the certificate volume at %s; that mount goes", name, target);
       removals.add(target);
     }
@@ -4444,44 +4393,23 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
         }
       }
     }
-    String volume = DeploymentIdentifiers.requireVolumeSource(tlsVolume.strip());
-    String subpath = tlsSubpath();
-    // The subpath a live certificate mount has, asked only when it decides something: a live
-    // mount of the whole volume is narrowed by the next deployment (qits-3260 review).
-    String liveSubpath = null;
-    if (spec.access().tlsWildcard()
-        && !volumesDeclare(spec, TLS_MOUNT_TARGET)
-        && volume.equals(liveSourceAt(live, TLS_MOUNT_TARGET))) {
-      ContainerProcess.Result read =
-          run(SwarmArgv.serviceInspect(runtime, name, SPEC_TLS_SUBPATH_FORMAT), INSPECT_TIMEOUT);
-      if (read.exitCode() != 0 || read.timedOut()) {
-        LOG.warnf(
-            "Could not read the certificate mount of %s, so it stays as it is one more deployment:"
-                + " %s",
-            name, read.output());
-        liveSubpath = subpath;
-      } else {
-        liveSubpath = read.output() == null || read.output().isBlank() ? null : read.output().strip();
-      }
-    }
+    // The certificate volume the deployer mounted for `tls: wildcard` until qits-3261 goes by a
+    // rolling --mount-rm, unless the repository states a mount there itself.
     TlsDelta tls =
         tlsDelta(
-            spec.access().tlsWildcard(),
             volumesDeclare(spec, TLS_MOUNT_TARGET),
             // Asked only when the answer decides a removal: it reads the extras snapshot.
             () -> bindsOrConfigDeclare(spec, TLS_MOUNT_TARGET),
-            volume,
-            live,
-            subpath,
-            liveSubpath);
-    if (!tls.additions().isEmpty()) {
-      LOG.infof("%s mounts the platform certificate at %s", name, TLS_MOUNT_TARGET);
-    }
+            LEGACY_TLS_VOLUME,
+            live);
     if (!tls.removals().isEmpty()) {
-      LOG.infof("%s no longer declares `tls: wildcard`; its certificate mount goes", name);
+      LOG.infof(
+          "%s no longer mounts the certificate volume at %s; it reads its certificate from"
+              + " secrets",
+          name, TLS_MOUNT_TARGET);
     }
     removals.addAll(tls.removals());
-    return new MountDelta(List.copyOf(removals), tls.additions());
+    return new MountDelta(List.copyOf(removals), List.of());
   }
 
   /**
@@ -4564,65 +4492,31 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
         || extrasOf(spec).mounts().stream().anyMatch(mount -> target.equals(mount.target()));
   }
 
-  /** The certificate mount's share of one update's mount delta. */
-  record TlsDelta(List<String> removals, List<String> additions) {}
+  /** The certificate mount's share of one update's mount delta: removals only (qits-3261). */
+  record TlsDelta(List<String> removals) {}
 
   /**
-   * What an update does to the certificate mount at {@link DeploymentDriver#TLS_MOUNT_TARGET}
-   * (qits-3260), by the create path's own precedence. A delta removes only what the deployer itself
-   * added for a key that is now gone:
+   * What an update does to the mount at {@link DeploymentDriver#TLS_MOUNT_TARGET} (qits-3261): the
+   * deployer adds nothing there any more, and removes a live mount of {@code legacyVolume}, the one
+   * it used to add, with or without {@code tls: wildcard}. It never touches a mount the
+   * repository's own {@code volumes:}, a bind or deployment config states at the target: removing
+   * one left qits-public's new task without its certificate (2026-12-07). Any other source there
+   * was never the deployer's and stays.
    *
-   * <ul>
-   *   <li>A mount the repository's own {@code volumes:} declare at the target is never touched, with
-   *       or without {@code tls: wildcard}: the create path renders it and skips the certificate
-   *       mount. Removing it left qits-public's new task without its certificate, and every update
-   *       rolled back (2026-12-07).
-   *   <li>{@code tls: wildcard} adds the configured volume when the live mount there is not it;
-   *       {@code --mount-add} of a held target replaces that mount, a rolling update. (The create
-   *       path drops a bind or a config mount at the target in its favour.)
-   *   <li>Without the key, a bind or a config mount at the target is the create path's own and
-   *       stays. Otherwise only a live mount of the configured volume goes: that is the one the
-   *       deployer added. Any other source there is not the deployer's and stays.
-   * </ul>
-   *
-   * Package-private for the argv test.
+   * <p>A {@code --mount-rm} is a rolling update: no recreate. Package-private for the argv test.
    */
   static TlsDelta tlsDelta(
-      boolean tlsWildcard,
       boolean volumesDeclare,
       java.util.function.BooleanSupplier bindsOrConfigDeclare,
-      String tlsVolume,
+      String legacyVolume,
       List<String> liveMounts) {
-    return tlsDelta(
-        tlsWildcard, volumesDeclare, bindsOrConfigDeclare, tlsVolume, liveMounts, null, null);
-  }
-
-  /**
-   * The same with the subpath: a live mount of the configured volume whose subpath is not the
-   * wanted one is added again, which replaces it (the same target) by a rolling update.
-   */
-  static TlsDelta tlsDelta(
-      boolean tlsWildcard,
-      boolean volumesDeclare,
-      java.util.function.BooleanSupplier bindsOrConfigDeclare,
-      String tlsVolume,
-      List<String> liveMounts,
-      String subpath,
-      String liveSubpath) {
-    TlsDelta none = new TlsDelta(List.of(), List.of());
-    if (volumesDeclare) {
+    TlsDelta none = new TlsDelta(List.of());
+    if (volumesDeclare
+        || !legacyVolume.equals(liveSourceAt(liveMounts, TLS_MOUNT_TARGET))
+        || bindsOrConfigDeclare.getAsBoolean()) {
       return none;
     }
-    String liveSource = liveSourceAt(liveMounts, TLS_MOUNT_TARGET);
-    if (tlsWildcard) {
-      return tlsVolume.equals(liveSource) && java.util.Objects.equals(subpath, liveSubpath)
-          ? none
-          : new TlsDelta(List.of(), List.of(tlsMountSpelling(tlsVolume, subpath)));
-    }
-    if (!tlsVolume.equals(liveSource) || bindsOrConfigDeclare.getAsBoolean()) {
-      return none;
-    }
-    return new TlsDelta(List.of(TLS_MOUNT_TARGET), List.of());
+    return new TlsDelta(List.of(TLS_MOUNT_TARGET));
   }
 
   /** What one update adds to and removes from a live service's mounts, by target. */
@@ -4639,17 +4533,6 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
       }
     }
     return null;
-  }
-
-  /** The certificate mount as {@code --mount}/{@code --mount-add} spells it (qits-3260). */
-  static String tlsMountSpelling(String volume) {
-    return tlsMountSpelling(volume, null);
-  }
-
-  /** The same, narrowed to {@code subpath} when one is given. */
-  static String tlsMountSpelling(String volume, String subpath) {
-    String whole = Mount.volume(volume, TLS_MOUNT_TARGET, true).spelling();
-    return subpath == null ? whole : whole + ",volume-subpath=" + subpath;
   }
 
   /** {@code argv} with {@code --mount-add <spelling>} per addition, right after {@code --detach}. */
@@ -5386,14 +5269,12 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
           .filter(password -> !password.isEmpty())
           .ifPresent(password -> variables.add(SERVER_PASSWORD_VARIABLE + "=" + password));
     }
-    // Where `tls: wildcard`'s certificate is (qits-3260): two files under the read-only mount.
+    // Where `tls: wildcard`'s certificate is: the two swarm secrets (qits-3258), the files and
+    // never the key in the env. Without a certificate there are no variables (qits-3261), and
+    // the service starts without TLS.
     if (spec.access().tlsWildcard() && certificateBinding(spec) != null) {
-      // Handed out as swarm secrets (qits-3258): the files, never the key, in the env.
       variables.add(TLS_CERT_VARIABLE + "=" + SECRETS_DIRECTORY + "/" + SECRET_CERT_FILE);
       variables.add(TLS_KEY_VARIABLE + "=" + SECRETS_DIRECTORY + "/" + SECRET_KEY_FILE);
-    } else if (spec.access().tlsWildcard()) {
-      variables.add(TLS_CERT_VARIABLE + "=" + TLS_MOUNT_TARGET + "/" + tlsCertFile.strip());
-      variables.add(TLS_KEY_VARIABLE + "=" + TLS_MOUNT_TARGET + "/" + tlsKeyFile.strip());
     }
     if (spec.access().tlsWildcard()) {
       // The names it serves (qits-3258), for the certificate library's rule.
@@ -5649,11 +5530,14 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
    */
   private List<String> envRemovals(String name, ServiceExtras extras, ServiceSpec spec) {
     Set<String> stated = new HashSet<>();
-    // The certificate pair is the deployer's own while the spec says `tls: wildcard`, and removed
-    // like any unstated key once it stops saying it (qits-3260).
-    if (spec.access().tlsWildcard()) {
+    // The certificate pair is the deployer's own while it hands a certificate, and removed like
+    // any unstated key otherwise (qits-3260): a pair left pointing at the removed volume mount
+    // would name files that are gone (qits-3261).
+    if (spec.access().tlsWildcard() && certificateBinding(spec) != null) {
       stated.add(TLS_CERT_VARIABLE);
       stated.add(TLS_KEY_VARIABLE);
+    }
+    if (spec.access().tlsWildcard()) {
       if (!spec.access().servedHosts().isEmpty()) {
         stated.add(SERVED_HOSTS_VARIABLE);
       }

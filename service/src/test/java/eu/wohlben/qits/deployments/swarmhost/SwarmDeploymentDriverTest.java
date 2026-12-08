@@ -6328,7 +6328,8 @@ class SwarmDeploymentDriverTest {
       new AccessShape(AccessShape.Ingress.DIRECT, true, true, false, null);
 
   @Test
-  void aDirectServiceIsLabelledAndGetsTheCertificateReadOnlyOnCreate() {
+  void aDirectServiceIsLabelledAndMountsNoCertificateVolume() {
+    // qits-3261: the certificate is swarm secrets alone; without one there is nothing to point at.
     SwarmDeploymentDriver driver = driver();
     DeploymentDriver.ServiceSpec spec = spec().withAccess(DIRECT);
 
@@ -6342,19 +6343,9 @@ class SwarmDeploymentDriverTest {
                     "qits.platform.deployments.tls=wildcard",
                     "qits.platform.deployments.public-name=true")),
         argv.toString());
-    assertTrue(
-        after(argv, "--mount")
-            .contains(
-                "type=volume,source=qits-edge-letsencrypt,target=/run/qits/tls,readonly,"
-                    + "volume-subpath=current"),
-        argv.toString());
-    assertTrue(
-        after(argv, "--env")
-            .containsAll(
-                List.of(
-                    "QITS_TLS_CERT_FILE=/run/qits/tls/lets-encrypt.crt",
-                    "QITS_TLS_KEY_FILE=/run/qits/tls/lets-encrypt.key")),
-        argv.toString());
+    assertTrue(argv.stream().noneMatch(token -> token.contains("/run/qits/tls")), argv.toString());
+    assertTrue(argv.stream().noneMatch(token -> token.contains("letsencrypt")), argv.toString());
+    assertTrue(argv.stream().noneMatch(token -> token.startsWith("QITS_TLS_")), argv.toString());
   }
 
   @Test
@@ -6367,58 +6358,59 @@ class SwarmDeploymentDriverTest {
   }
 
   @Test
-  void theCertificateVolumeAndFilesAreDeployerConfiguration() {
-    SwarmDeploymentDriver driver = driver();
-    driver.tlsVolume = "qits-certificates-public";
-    driver.tlsVolumeSubpath = Optional.empty();
-    driver.tlsCertFile = "public/chain.pem";
-    driver.tlsKeyFile = "public/key.pem";
-    DeploymentDriver.ServiceSpec spec = spec().withAccess(DIRECT);
-
-    List<String> argv = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
-
-    assertTrue(
-        after(argv, "--mount")
-            .contains("type=volume,source=qits-certificates-public,target=/run/qits/tls,readonly"),
-        argv.toString());
-    assertTrue(
-        after(argv, "--env").contains("QITS_TLS_CERT_FILE=/run/qits/tls/public/chain.pem"),
-        argv.toString());
-  }
-
-  @Test
-  void anUpdateAddsTheCertificateMountWithoutARecreate() {
+  void anUpdateRemovesTheOldCertificateMountWithoutARecreate() {
+    // qits-3261 case d: a service deployed with the volume mount is moved to the secrets by its
+    // next deployment, a rolling update.
     SwarmDeploymentDriver driver = driver();
     cli.script("--format {{.ID}} dev-qits-gateway", result(0, "svc123"));
     cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    cli.script("ContainerSpec.Mounts", result(0, "qits-edge-letsencrypt|/run/qits/tls\n"));
+    cli.script(
+        "ContainerSpec.Env",
+        result(0, "QITS_TLS_CERT_FILE=/run/qits/tls/lets-encrypt.crt\n"));
+    cli.script(SwarmDeploymentDriver.SPEC_SECRETS_FORMAT, result(0, ""));
 
-    DeploymentDriver.ApplyResult applied = driver.apply(spec().withAccess(DIRECT));
+    DeploymentDriver.ApplyResult applied = driver.apply(tlsWithCertificate("4a1f").withAccess(DIRECT));
 
-    assertEquals(DeploymentDriver.ApplyOutcome.APPLIED, applied.outcome());
+    assertEquals(DeploymentDriver.ApplyOutcome.APPLIED, applied.outcome(), applied.detail());
     assertTrue(cli.matching("service rm").isEmpty(), "a rolling update, never a recreate");
     List<String> update = cli.matching("service update");
-    assertEquals(
-        List.of(
-            "type=volume,source=qits-edge-letsencrypt,target=/run/qits/tls,readonly,"
-                + "volume-subpath=current"),
-        after(update, "--mount-add"),
-        update.toString());
+    assertEquals(List.of("/run/qits/tls"), after(update, "--mount-rm"), update.toString());
+    assertFalse(update.contains("--mount-add"), update.toString());
+    assertEquals(2, afterEach(update, "--secret-add").size(), update.toString());
     assertTrue(
-        after(update, "--label-add").contains("qits.platform.deployments.ingress=direct"),
+        after(update, "--env-add").contains("QITS_TLS_CERT_FILE=/run/secrets/qits-tls.crt"),
         update.toString());
-    assertFalse(after(update, "--label-rm").contains("qits.platform.deployments.ingress"));
     assertEquals("dev-qits-gateway", update.get(update.size() - 1));
   }
 
   @Test
-  void anUpdateOfAServiceAlreadyHoldingTheCertificateAddsNoMount() {
+  void theDeployersOwnUpdateRemovesTheOldCertificateMountToo() {
+    // qits-3261 case c: the self-update builds the same mount delta.
+    SwarmDeploymentDriver driver = driver();
+    driver.hostnameFile = hostnameFile("this-task-container");
+    cli.script("Config.Labels", result(0, "dev-qits-gateway"));
+    cli.script("--format {{.ID}} dev-qits-gateway", result(0, "svc123"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    cli.script("ContainerSpec.Mounts", result(0, "qits-edge-letsencrypt|/run/qits/tls\n"));
+    cli.script(SwarmDeploymentDriver.SPEC_SECRETS_FORMAT, result(0, ""));
+
+    DeploymentDriver.ApplyResult applied = driver.apply(tlsWithCertificate("4a1f"));
+
+    assertEquals(DeploymentDriver.ApplyOutcome.HANDED_OFF, applied.outcome(), applied.detail());
+    List<String> update = cli.matching("service update");
+    assertEquals(List.of("/run/qits/tls"), after(update, "--mount-rm"), update.toString());
+    assertEquals(2, afterEach(update, "--secret-add").size(), update.toString());
+  }
+
+  @Test
+  void anUpdateWithoutTheOldMountAddsNoMount() {
     SwarmDeploymentDriver driver = driver();
     cli.script("--format {{.ID}} dev-qits-gateway", result(0, "svc123"));
     cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
-    cli.script(SwarmDeploymentDriver.SPEC_TLS_SUBPATH_FORMAT, result(0, "current\n"));
-    cli.script("ContainerSpec.Mounts", result(0, "qits-edge-letsencrypt|/run/qits/tls\n"));
+    cli.script("ContainerSpec.Mounts", result(0, "app-data|/data\n"));
 
-    driver.apply(spec().withAccess(DIRECT));
+    driver.apply(tlsWithCertificate("4a1f").withAccess(DIRECT));
 
     List<String> update = cli.matching("service update");
     assertFalse(update.contains("--mount-add"), update.toString());
@@ -6426,57 +6418,17 @@ class SwarmDeploymentDriverTest {
   }
 
   @Test
-  void anUpdateNarrowsAWholeVolumeMountToCurrent() {
-    // Wave 1 mounted the whole volume, the ACME account key with it (qits-3260 review).
+  void mountsThatCannotBeReadAreLeftAsTheyAre() {
     SwarmDeploymentDriver driver = driver();
     cli.script("--format {{.ID}} dev-qits-gateway", result(0, "svc123"));
     cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
-    cli.script(SwarmDeploymentDriver.SPEC_TLS_SUBPATH_FORMAT, result(0, "\n"));
-    cli.script("ContainerSpec.Mounts", result(0, "qits-edge-letsencrypt|/run/qits/tls\n"));
+    cli.script("ContainerSpec.Mounts", result(1, "daemon busy"));
 
-    driver.apply(spec().withAccess(DIRECT));
+    driver.apply(tlsWithCertificate("4a1f").withAccess(DIRECT));
 
     List<String> update = cli.matching("service update");
-    assertTrue(cli.matching("service rm").isEmpty(), "a rolling update, never a recreate");
-    assertEquals(
-        List.of(
-            "type=volume,source=qits-edge-letsencrypt,target=/run/qits/tls,readonly,"
-                + "volume-subpath=current"),
-        after(update, "--mount-add"),
-        update.toString());
-    assertTrue(
-        after(update, "--env-add").contains("QITS_TLS_CERT_FILE=/run/qits/tls/lets-encrypt.crt"),
-        update.toString());
-  }
-
-  @Test
-  void aCertificateMountThatCannotBeReadStaysAsItIs() {
-    SwarmDeploymentDriver driver = driver();
-    cli.script("--format {{.ID}} dev-qits-gateway", result(0, "svc123"));
-    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
-    cli.script(SwarmDeploymentDriver.SPEC_TLS_SUBPATH_FORMAT, result(1, "daemon busy"));
-    cli.script("ContainerSpec.Mounts", result(0, "qits-edge-letsencrypt|/run/qits/tls\n"));
-
-    driver.apply(spec().withAccess(DIRECT));
-
-    assertFalse(cli.matching("service update").contains("--mount-add"));
-  }
-
-  @Test
-  void anEmptySubpathMountsTheWholeVolumeAndABadOneIsRefused() {
-    SwarmDeploymentDriver driver = driver();
-    driver.tlsVolumeSubpath = Optional.empty();
-    DeploymentDriver.ServiceSpec spec = spec().withAccess(DIRECT);
-    List<String> argv = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
-    assertTrue(
-        after(argv, "--mount")
-            .contains("type=volume,source=qits-edge-letsencrypt,target=/run/qits/tls,readonly"),
-        argv.toString());
-
-    for (String bad : List.of("../acme", "/current", "current,readonly=false", "a/./b")) {
-      driver.tlsVolumeSubpath = Optional.of(bad);
-      assertThrows(IllegalArgumentException.class, driver::tlsSubpath, bad);
-    }
+    assertFalse(update.isEmpty(), cli.calls.toString());
+    assertFalse(update.contains("--mount-rm"), update.toString());
   }
 
   @Test
@@ -6519,26 +6471,15 @@ class SwarmDeploymentDriverTest {
     SwarmDeploymentDriver driver = driver();
     cli.script("--format {{.ID}} dev-qits-gateway", result(0, "svc123"));
     cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
-    cli.script(SwarmDeploymentDriver.SPEC_TLS_SUBPATH_FORMAT, result(0, "current\n"));
     cli.script(
         "ContainerSpec.Mounts",
         result(0, "qits-edge-letsencrypt|/work/.letsencrypt\nqits-edge-letsencrypt|/run/qits/tls\n"));
 
-    driver.apply(spec().withAccess(DIRECT));
+    driver.apply(tlsWithCertificate("4a1f").withAccess(DIRECT));
 
     List<String> update = cli.matching("service update");
-    assertEquals(List.of("/work/.letsencrypt"), after(update, "--mount-rm"), update.toString());
-  }
-
-  @Test
-  void aVolumeTheRepositoryDeclaresAtTheTargetIsNeverNarrowed() {
     assertEquals(
-        List.of("--mount", "type=volume,source=qits-edge-letsencrypt,target=/run/qits/tls,readonly"),
-        SwarmDeploymentDriver.withTlsSubpath(
-            List.of(
-                "--mount", "type=volume,source=qits-edge-letsencrypt,target=/run/qits/tls,readonly"),
-            null,
-            "current"));
+        List.of("/work/.letsencrypt", "/run/qits/tls"), after(update, "--mount-rm"), update.toString());
   }
 
   @Test
@@ -6564,19 +6505,41 @@ class SwarmDeploymentDriverTest {
   }
 
   @Test
-  void aServiceKeepingTlsKeepsItsVariables() {
+  void aServiceHandedACertificateKeepsItsVariables() {
+    SwarmDeploymentDriver driver = driver();
+    cli.script("--format {{.ID}} dev-qits-gateway", result(0, "svc123"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    cli.script(
+        "ContainerSpec.Env", result(0, "QITS_TLS_CERT_FILE=/run/secrets/qits-tls.crt\n"));
+
+    driver.apply(tlsWithCertificate("4a1f").withAccess(DIRECT));
+
+    List<String> update = cli.matching("service update");
+    assertFalse(after(update, "--env-rm").contains("QITS_TLS_CERT_FILE"), update.toString());
+  }
+
+  @Test
+  void aServiceWithNoCertificateLosesTheVariablesThatNamedTheOldMount() {
+    // qits-3261: without a certificate (a cold boot), a pair left at /run/qits/tls would name files
+    // the removed mount took with it.
     SwarmDeploymentDriver driver = driver();
     cli.script("--format {{.ID}} dev-qits-gateway", result(0, "svc123"));
     cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
     cli.script("ContainerSpec.Mounts", result(0, "qits-edge-letsencrypt|/run/qits/tls\n"));
     cli.script(
         "ContainerSpec.Env",
-        result(0, "QITS_TLS_CERT_FILE=/run/qits/tls/current/lets-encrypt.crt\n"));
+        result(
+            0,
+            "QITS_TLS_CERT_FILE=/run/qits/tls/current/lets-encrypt.crt\n"
+                + "QITS_TLS_KEY_FILE=/run/qits/tls/current/lets-encrypt.key\n"));
 
     driver.apply(spec().withAccess(DIRECT));
 
     List<String> update = cli.matching("service update");
-    assertFalse(after(update, "--env-rm").contains("QITS_TLS_CERT_FILE"), update.toString());
+    assertEquals(List.of("/run/qits/tls"), after(update, "--mount-rm"), update.toString());
+    assertTrue(
+        after(update, "--env-rm").containsAll(List.of("QITS_TLS_CERT_FILE", "QITS_TLS_KEY_FILE")),
+        update.toString());
   }
 
   /** qits-public's own spelling: the certificate volume under `volumes:`, no `tls:` key. */
@@ -6623,34 +6586,22 @@ class SwarmDeploymentDriverTest {
   }
 
   @Test
-  void theCertificateDeltaRemovesOnlyWhatTheDeployerAdded() {
-    String volume = "qits-edge-letsencrypt";
+  void theCertificateDeltaRemovesOnlyTheOldDeployerMount() {
+    String volume = SwarmDeploymentDriver.LEGACY_TLS_VOLUME;
     List<String> held = List.of(volume + "|/run/qits/tls");
     List<String> other = List.of("someone-elses-volume|/run/qits/tls");
-    // Declared under volumes: never touched, either way.
-    assertEquals(
-        new SwarmDeploymentDriver.TlsDelta(List.of(), List.of()),
-        SwarmDeploymentDriver.tlsDelta(false, true, () -> false, volume, held));
-    assertEquals(
-        new SwarmDeploymentDriver.TlsDelta(List.of(), List.of()),
-        SwarmDeploymentDriver.tlsDelta(true, true, () -> false, volume, List.of()));
-    // A bind or a config mount at the target, without the key: the create path's own, it stays.
-    assertEquals(
-        new SwarmDeploymentDriver.TlsDelta(List.of(), List.of()),
-        SwarmDeploymentDriver.tlsDelta(false, false, () -> true, volume, held));
+    SwarmDeploymentDriver.TlsDelta none = new SwarmDeploymentDriver.TlsDelta(List.of());
+    // Declared under volumes: never touched.
+    assertEquals(none, SwarmDeploymentDriver.tlsDelta(true, () -> false, volume, held));
+    // A bind or a config mount at the target: the create path's own, it stays.
+    assertEquals(none, SwarmDeploymentDriver.tlsDelta(false, () -> true, volume, held));
     // Another source at the target was never the deployer's.
+    assertEquals(none, SwarmDeploymentDriver.tlsDelta(false, () -> false, volume, other));
+    assertEquals(none, SwarmDeploymentDriver.tlsDelta(false, () -> false, volume, List.of()));
+    // The deployer's own old mount: removed.
     assertEquals(
-        new SwarmDeploymentDriver.TlsDelta(List.of(), List.of()),
-        SwarmDeploymentDriver.tlsDelta(false, false, () -> false, volume, other));
-    // The deployer's own mount, for a key now gone: removed.
-    assertEquals(
-        new SwarmDeploymentDriver.TlsDelta(List.of("/run/qits/tls"), List.of()),
-        SwarmDeploymentDriver.tlsDelta(false, false, () -> false, volume, held));
-    // The key, with another source live there: replaced by --mount-add.
-    assertEquals(
-        new SwarmDeploymentDriver.TlsDelta(
-            List.of(), List.of("type=volume,source=qits-edge-letsencrypt,target=/run/qits/tls,readonly")),
-        SwarmDeploymentDriver.tlsDelta(true, false, () -> false, volume, other));
+        new SwarmDeploymentDriver.TlsDelta(List.of("/run/qits/tls")),
+        SwarmDeploymentDriver.tlsDelta(false, () -> false, volume, held));
   }
 
   @Test
@@ -7142,22 +7093,75 @@ class SwarmDeploymentDriverTest {
   }
 
   @Test
-  void aSecretThatCannotBeMadeFallsBackToTheVolumeMount() {
+  void aSecretThatCannotBeMadeRefusesTheDeployment() {
+    // qits-3261: no volume to fall back on; nothing is created or updated.
     SwarmDeploymentDriver driver = driver();
-    cli.script("--format {{.ID}} dev-qits-gateway", result(1, "no such service"));
+    cli.script("--format {{.ID}} dev-qits-gateway", result(0, "svc123"));
     cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
     cli.script("secret inspect", result(1, "no such secret"));
     cli.script("secret create", result(1, "permission denied"));
 
-    driver.apply(tlsWithCertificate("4a1f"));
+    DeploymentDriver.ApplyResult applied = driver.apply(tlsWithCertificate("4a1f"));
 
-    List<String> create = cli.matching("service create");
-    assertFalse(create.isEmpty(), cli.calls.toString());
-    assertTrue(afterEach(create, "--secret").isEmpty(), create.toString());
+    assertEquals(DeploymentDriver.ApplyOutcome.REFUSED, applied.outcome());
+    assertTrue(applied.detail().contains("certificate unavailable"), applied.detail());
+    assertTrue(applied.detail().contains("permission denied"), applied.detail());
+    assertTrue(cli.matching("service create").isEmpty(), cli.calls.toString());
+    assertTrue(cli.matching("service update").isEmpty(), cli.calls.toString());
+  }
+
+  @Test
+  void aHeldCertificateIsHandedAgainFromItsSecrets() {
+    // qits-3261 case a: qits-certificates, deployed while it cannot answer, keeps the serial it
+    // holds. The secrets exist; nothing is created and nothing is swapped.
+    SwarmDeploymentDriver driver = driver();
+    cli.script("--format {{.ID}} dev-qits-gateway", result(0, "svc123"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    cli.script("secret inspect --format {{.ID}} qits-tls-4a1f", result(0, "id\n"));
+    cli.script(
+        SwarmDeploymentDriver.SPEC_SECRETS_FORMAT,
+        result(0, "qits-tls-4a1f-crt|qits-tls.crt\nqits-tls-4a1f-key|qits-tls.key\n"));
+
+    DeploymentDriver.ApplyResult applied = driver.apply(held("4a1f"));
+
+    assertEquals(DeploymentDriver.ApplyOutcome.APPLIED, applied.outcome(), applied.detail());
+    assertEquals(0, cli.count("secret create"), cli.calls.toString());
+    List<String> update = cli.matching("service update");
+    assertTrue(afterEach(update, "--secret-rm").isEmpty(), update.toString());
+    assertTrue(afterEach(update, "--secret-add").isEmpty(), update.toString());
     assertTrue(
-        after(create, "--env").contains("QITS_TLS_KEY_FILE=/run/qits/tls/lets-encrypt.key"),
-        create.toString());
-    assertNoKeyMaterialInTheEnv(create);
+        after(update, "--env-add")
+            .containsAll(
+                List.of(
+                    "QITS_TLS_CERT_FILE=/run/secrets/qits-tls.crt",
+                    "QITS_RESOURCE_CERTIFICATE_SERIAL=4a1f")),
+        update.toString());
+    assertTrue(
+        after(update, "--label-add").contains("qits.platform.deployments.certificate-serial=4a1f"),
+        update.toString());
+  }
+
+  @Test
+  void aHeldCertificateWhoseSecretsAreGoneIsDeployedWithoutOne() {
+    SwarmDeploymentDriver driver = driver();
+    cli.script("--format {{.ID}} dev-qits-gateway", result(1, "no such service"));
+    cli.script("--format {{.ID}} qits_dev-qits-gateway", result(1, "no such service"));
+    cli.script("secret inspect", result(1, "no such secret"));
+
+    DeploymentDriver.ApplyResult applied = driver.apply(held("4a1f"));
+
+    assertEquals(DeploymentDriver.ApplyOutcome.APPLIED, applied.outcome(), applied.detail());
+    assertEquals(0, cli.count("secret create"), cli.calls.toString());
+    List<String> create = cli.matching("service create");
+    assertTrue(afterEach(create, "--secret").isEmpty(), create.toString());
+    assertTrue(create.stream().noneMatch(token -> token.startsWith("QITS_TLS_")), create.toString());
+  }
+
+  private DeploymentDriver.ServiceSpec held(String serial) {
+    return spec(
+            DeploymentDriver.UpdateOrder.STOP_FIRST,
+            List.of(DeploymentDriver.ResourceBinding.heldCertificate(serial)))
+        .withAccess(new AccessShape(AccessShape.Ingress.EDGE, true, false, false, null));
   }
 
   @Test

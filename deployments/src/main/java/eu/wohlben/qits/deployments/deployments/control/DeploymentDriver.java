@@ -1908,6 +1908,23 @@ public interface DeploymentDriver {
           List.of(new Value("PEM", chainPem), new Value("KEY", keyPem), new Value("SERIAL", serial)));
     }
 
+    /**
+     * The certificate the live service already holds (qits-3261): its {@code SERIAL} alone, no
+     * chain and no key. The driver hands the swarm secrets of that serial again, which exist
+     * because the service uses them. Used when qits-certificates cannot answer, by qits-certificates
+     * itself and by a restore.
+     */
+    public static ResourceBinding heldCertificate(String serial) {
+      return certificate(null, null, serial);
+    }
+
+    /** Whether this is a {@link #heldCertificate}: a certificate binding with no chain or key. */
+    public boolean isHeldCertificate() {
+      return CERTIFICATE_RESOURCE.equals(name)
+          && (value("PEM") == null || value("PEM").isBlank())
+          && (value("KEY") == null || value("KEY").isBlank());
+    }
+
     /** The idp-client shape: {@code URL}, {@code CLIENT_ID}, {@code CLIENT_SECRET}, in that order. */
     public static ResourceBinding idp(String name, String url, String clientId, String clientSecret) {
       return new ResourceBinding(

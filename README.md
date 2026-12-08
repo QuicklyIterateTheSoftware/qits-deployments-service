@@ -95,7 +95,7 @@ routes: /artifacts,/artifacts/api    # optional public path prefixes, ordered
 upstream_port: 8080                  # default; target port behind every declared route
 navigation: Artifacts:3              # optional label:positive-position for the first route
 ingress: direct                      # default edge; direct = qits-dns answers its names with its own VIP; needs tls: wildcard
-tls: wildcard                        # the service serves TLS itself: the certificate read-only at /run/qits/tls
+tls: wildcard                        # the service serves TLS itself: the certificate as swarm secrets
 public_name: true                    # qits-public only: qits-dns writes its host as a public name
 dns_resolver: true                   # the service IS a resolver (qits-dns): never handed --dns
 takes_over_publishes_from: qits-edge-private   # that application gives up these ports first
@@ -107,17 +107,13 @@ then nothing changes.
 
 - `ingress: edge|direct` travels as the label `qits.platform.deployments.ingress` and as
   `DeploymentActive.ingress`, both absent for `edge`. `direct` without `tls: wildcard` is refused.
-- `tls: wildcard` mounts only the directory `qits.deployments.tls.volume-subpath` (`current`) of
-  the volume `qits.deployments.tls.volume` (`qits-edge-letsencrypt`), read-only at `/run/qits/tls`
-  (docker's `volume-subpath`), and sets `QITS_TLS_CERT_FILE` and `QITS_TLS_KEY_FILE` (from
-  `qits.deployments.tls.cert-file` and `qits.deployments.tls.key-file`, `lets-encrypt.crt|key`). The
-  service never sees the ACME account key (`acme/`) or older generations (`versions/`). A live
-  service gets the mount by a rolling `--mount-add`, and a live mount of the whole volume is
-  narrowed the same way; dropping the key removes it. **The mount holds one generation:** `current`
-  is the edge's symlink into `versions/`, and docker resolves it when the task starts. So a renewal
-  reaches the service only by a new task: on each `CertificateIssued` with a new serial, every
-  `tls: wildcard` service is redeployed (at most once per serial in 30 minutes). An empty subpath
-  mounts the whole volume again (the files then need their `current/`) and ends those redeploys.
+- `tls: wildcard` hands the service the public certificate from qits-certificates (below) and
+  labels it `qits.platform.deployments.tls=wildcard`. No volume is mounted (qits-3261). An update
+  removes, by a rolling `--mount-rm`, the mount of `qits-edge-letsencrypt` at `/run/qits/tls` that
+  earlier releases added, unless the repository states a mount there itself. **A service holds
+  one generation:** a swarm secret never changes inside a running task, so on each
+  `CertificateIssued` with a new serial every `tls: wildcard` service is redeployed (at most once
+  per serial in 30 minutes), one with no certificate included.
 - **The public certificate** (qits-3258). A `tls: wildcard` service is also handed the wildcard
   certificate from qits-certificates (`qits.deployments.certificates.url`, A1, with the deployer's
   `qits:system` bearer) **as two swarm secrets**, never as variables: `qits-tls-<serial>-crt|key`,
@@ -126,10 +122,18 @@ then nothing changes.
   `QITS_TLS_KEY_FILE` then name those files. The service spec carries only the secret names,
   `QITS_RESOURCE_CERTIFICATE_SERIAL` and `QITS_SERVED_HOSTS`. An update swaps the secrets of an
   older serial (`--secret-rm`, `--secret-add`), and after each such deployment the secrets of other
-  serials are removed; docker refuses one a service still uses, and it goes on a later pass. When
-  qits-certificates answers nothing or a secret cannot be made, the deployment goes on with the
-  narrow volume mount, with one WARN. An update removes any `QITS_RESOURCE_CERTIFICATE_PEM|KEY`
-  variable a service still carries.
+  serials are removed; docker refuses one a service still uses, and it goes on a later pass. An
+  update removes any `QITS_RESOURCE_CERTIFICATE_PEM|KEY` variable a service still carries.
+  **No certificate fails the deployment** (qits-3261): the fetch runs before anything stops, and a
+  failed fetch or secrets that cannot be made end the row FAILED while the running service keeps
+  its certificate. Three cases go on instead:
+  - **qits-certificates itself** (`qits.deployments.certificates.application`) keeps the
+    certificate its live service holds (its `certificate-serial` label and the secrets of that
+    serial), else gets none. So a stopped or broken qits-certificates can always be redeployed.
+  - **A cold boot**: while no service carries a `certificate-serial` label, a service deploys with
+    no certificate, no `QITS_TLS_*` variables and so no TLS. It is redeployed with the first
+    certificate issued. If the services cannot be listed, this case does not apply.
+  - **A restore** after a failed deployment keeps the certificate the service holds.
 - `certificate_reload: restart` (needs `tls: wildcard`) is for a service that cannot reload the
   certificate itself. It is labelled `qits.platform.deployments.certificate-reload=restart`, with
   `certificate-serial` and `served-hosts`. On `CertificateIssued` (not staging) such a service is
