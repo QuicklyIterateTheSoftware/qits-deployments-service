@@ -260,4 +260,44 @@ class PublicClaimTablesTest {
     assertTrue(refused.orElseThrow().startsWith("public cookies over the limit: application:a would declare 5"), refused.get());
     assertTrue(refused.get().endsWith("(in dev, if a@3 deploys)"), refused.get());
   }
+
+  // --- rows stored by an older parser (qits-3523, review 11) -------------------------------------
+
+  @Test
+  void aStoredRowWithAReservedPrefixIsRefusedWholeAndNeverReachesTheTable() {
+    // Stored when only /, /q and /.well-known were reserved.
+    declare("qits-x", "1", "[\"/auth/callback\", \"/x\"]", null);
+    PublicClaimTables.Content content =
+        content(List.of(row("qits-x", "1", 1, PdDeploymentStatus.ACTIVE)));
+    assertEquals(List.of(), content.claims());
+    assertEquals(1, content.refused().size());
+    String reason = content.refused().get(0).reason();
+    assertTrue(reason.contains("`/auth/callback` is reserved for qits-public: it is `/auth`"), reason);
+  }
+
+  @Test
+  void aStoredRowWithACookieNameQitsPublicRefusesIsRefusedWhole() {
+    for (String name : List.of("qits-sid", "QITS_SID", "__Host-x", "a.b")) {
+      declarations.clear();
+      declare(
+          "a",
+          "1",
+          "[\"/b\", {\"prefix\":\"/a\",\"cookies\":[\"" + name + "\"]}]",
+          null);
+      PublicClaimTables.Content content = content(List.of(row("a", "1", 1, PdDeploymentStatus.ACTIVE)));
+      assertEquals(List.of(), content.claims(), name);
+      assertTrue(content.refused().get(0).reason().contains("`" + name + "`"), content.refused().toString());
+    }
+  }
+
+  @Test
+  void aStoredRowWithABrokenPrefixOrANameTwiceIsRefusedWhole() {
+    declare("a", "1", "[\"/A\"]", null);
+    declare("b", "1", "[{\"prefix\":\"/b\",\"cookies\":[\"s\",\"s\"]}]", null);
+    PublicClaimTables.Content content =
+        content(
+            List.of(row("a", "1", 1, PdDeploymentStatus.ACTIVE), row("b", "1", 2, PdDeploymentStatus.ACTIVE)));
+    assertEquals(List.of(), content.claims());
+    assertEquals(2, content.refused().size());
+  }
 }

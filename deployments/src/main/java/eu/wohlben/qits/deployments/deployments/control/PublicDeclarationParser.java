@@ -54,10 +54,12 @@ public final class PublicDeclarationParser {
   private static final Pattern COOKIE = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_-]{0,31}");
 
   /**
-   * The platform's login cookies. No claim may name one, in any case and with {@code _} for
-   * {@code -}: the client libraries drop them, and qits-public refuses a table that names one.
+   * The platform's login cookies, with the names of a prepared rename ({@code qits-sid}, {@code
+   * __Host-qits-device}). No claim may name one, in any case and with {@code _} for {@code -}: the
+   * client libraries drop them, and qits-public refuses a table that names one.
    */
-  static final List<String> PLATFORM_COOKIES = List.of("qits-session", "qits-device");
+  static final List<String> PLATFORM_COOKIES =
+      List.of("qits-session", "qits-device", "qits-sid", "__Host-qits-device");
 
   /** One claimed prefix and the cookie names the service may set under it (none: empty). */
   public record Claim(String prefix, List<String> cookies) {
@@ -226,8 +228,48 @@ public final class PublicDeclarationParser {
           + name
           + "` is not a cookie name: 1 to 32 of A-Z a-z 0-9 _ -, starting with a letter or digit";
     }
-    if (PLATFORM_COOKIES.contains(name.toLowerCase(Locale.ROOT).replace('_', '-'))) {
+    String normal = normalCookie(name);
+    if (PLATFORM_COOKIES.stream().map(PublicDeclarationParser::normalCookie).anyMatch(normal::equals)) {
       return "`" + name + "` is a platform login cookie's name";
+    }
+    return null;
+  }
+
+  private static String normalCookie(String name) {
+    return name.toLowerCase(Locale.ROOT).replace('_', '-');
+  }
+
+  /**
+   * Why qits-public would refuse these claims, or null: every rule of {@link #parse} that is about
+   * the claims themselves. {@link PublicClaimTables} asks it again of stored rows, which an older
+   * parser may have accepted under fewer rules.
+   */
+  public static String claimsProblem(List<Claim> claims) {
+    List<String> seen = new ArrayList<>();
+    for (Claim claim : claims) {
+      String prefix = claim.prefix();
+      if (prefix == null || !PREFIX.matcher(prefix).matches()) {
+        return "`" + prefix + "` is not a prefix";
+      }
+      String reserved = reservedPrefixOf(prefix);
+      if (reserved != null) {
+        return "`" + prefix + "` is reserved for qits-public: it is `" + reserved + "` or under it";
+      }
+      if (seen.contains(prefix)) {
+        return "`" + prefix + "` is claimed twice";
+      }
+      seen.add(prefix);
+      List<String> names = new ArrayList<>();
+      for (String name : claim.cookies()) {
+        String problem = cookieNameProblem(name);
+        if (problem != null) {
+          return problem;
+        }
+        if (names.contains(name)) {
+          return "cookie `" + name + "` comes twice on `" + prefix + "`";
+        }
+        names.add(name);
+      }
     }
     return null;
   }
