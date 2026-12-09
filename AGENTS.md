@@ -468,7 +468,7 @@ application name behind holding whatever its last attempt wrote. Three of them s
 from August as its *current state*, beside the successor that was plainly serving. The listing was
 telling the truth about a row and lying about the platform.
 
-Six things about it:
+Seven things about it:
 
 - **It writes a word; it deletes no row of its own.** `DECOMMISSIONED` is this component's own vocabulary for
   "this deployment's place was taken", written by `DeployService` on every cutover; a retirement is
@@ -491,6 +491,13 @@ Six things about it:
   dead one. `SCALED_TO_ZERO` is in that pair deliberately — the swarm service exists, holds its
   ports and volumes, and one scale back up makes the row `ACTIVE` again. `QUEUED`/`STARTING` is a
   409 too: those are the worker's words and it is about to write the next one.
+- **A name nothing ever deployed is purged when the body names a repository (qits-3629).** A daemon
+  or library publishes images and packages but has no deployment row, and the purge API admits only
+  `qits:system`, so this door is the only way in. No row is relabelled: the run calls the purge and
+  writes its `pd_decommission` row with the tier the id names (no migration: the table already fits),
+  and answers `currentDeploymentId`/`previousStatus` null and `decommissionedIds` empty. With no
+  repository named it stays 404. A 409 when the name has deployment rows in another tier: the id is
+  then likely a typo, and the purge is per name.
 - **It does NOT touch `pd_service`.** The catalogue is derived and `DELETE /services/{name}` is the
   operator's deliberate act on it — a shipped door with its own argument. Folding it in would have
   this one quietly turn a retired application into a row the client labels "no longer tracked",

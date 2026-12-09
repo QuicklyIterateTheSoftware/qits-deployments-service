@@ -293,4 +293,148 @@ public class PdApplicationDecommissionPurgeTest {
     assertEquals(PdDeploymentStatus.FAILED, statusOf(id), "refused before the relabel");
     assertEquals(List.of(), artifacts.callsFor("purge-bad-body"));
   }
+
+  // --- a name that was never deployed (qits-3629) -------------------------------------------------
+
+  @Test
+  public void aNeverDeployedNameWithRepositoriesIsPurgedAndRecorded() throws Exception {
+    // A daemon: it published an image and packages but never had a deployment row.
+    accepted("qits/purge-daemon", "purge-daemon-legacy");
+    artifacts.publish("purge-daemon", List.of(IMAGE));
+
+    given()
+        .header("Authorization", SuiteBearers.operator())
+        .contentType(ContentType.JSON)
+        .body("{\"repositories\":[\"purge-daemon-daemon\"]}")
+        .when()
+        .post(APPLICATIONS + TIER + ":purge-daemon/decommission")
+        .then()
+        .statusCode(200)
+        .body("applicationId", Matchers.equalTo(TIER + ":purge-daemon"))
+        .body("applicationName", Matchers.equalTo("purge-daemon"))
+        .body("environmentId", Matchers.equalTo(TIER))
+        .body("currentDeploymentId", Matchers.nullValue())
+        .body("previousStatus", Matchers.nullValue())
+        .body("decommissionedIds", Matchers.empty())
+        .body("removedArtifacts[0].name", Matchers.equalTo("qits/purge-a"));
+
+    assertEquals(
+        List.of(
+            new FakeArtifactPurge.Call(
+                "purge-daemon", List.of("purge-daemon-daemon", "purge-daemon-legacy"))),
+        artifacts.callsFor("purge-daemon"));
+    assertEquals(List.of(), rowsOf("purge-daemon"), "no deployment row is written");
+
+    List<PdDecommission> runs = runsOf("purge-daemon");
+    assertEquals(1, runs.size());
+    assertEquals(PdDecommission.PurgeOutcome.PURGED, runs.get(0).purgeOutcome);
+    assertEquals(TIER, runs.get(0).environmentId);
+    assertEquals(SuiteBearers.OPERATOR, runs.get(0).actor);
+    assertEquals(
+        json("[\"purge-daemon-daemon\",\"purge-daemon-legacy\"]"), json(runs.get(0).repositories));
+
+    // The history shows the run like any other.
+    given()
+        .header("Authorization", SuiteBearers.operator())
+        .when()
+        .get(APPLICATIONS + TIER + ":purge-daemon/decommissions")
+        .then()
+        .statusCode(200)
+        .body("decommissions", Matchers.hasSize(1))
+        .body("decommissions[0].purgeOutcome", Matchers.equalTo("PURGED"))
+        .body("decommissions[0].environmentId", Matchers.equalTo(TIER));
+  }
+
+  @Test
+  public void aNeverDeployedNameWhosePurgeFailsIsRecordedAndRetried() {
+    artifacts.failWith("purge-daemon-down", "qits-artifacts answered 503 to POST https://registry/x");
+
+    given()
+        .header("Authorization", SuiteBearers.operator())
+        .contentType(ContentType.JSON)
+        .body("{\"repositories\":[\"purge-daemon-down-daemon\"]}")
+        .when()
+        .post(APPLICATIONS + TIER + ":purge-daemon-down/decommission")
+        .then()
+        .statusCode(502)
+        .body("message", Matchers.containsString("answered 503"));
+
+    List<PdDecommission> runs = runsOf("purge-daemon-down");
+    assertEquals(1, runs.size());
+    assertEquals(PdDecommission.PurgeOutcome.FAILED, runs.get(0).purgeOutcome);
+    assertNull(runs.get(0).removed);
+
+    artifacts.clearFailure("purge-daemon-down");
+    given()
+        .header("Authorization", SuiteBearers.operator())
+        .contentType(ContentType.JSON)
+        .body("{\"repositories\":[\"purge-daemon-down-daemon\"]}")
+        .when()
+        .post(APPLICATIONS + TIER + ":purge-daemon-down/decommission")
+        .then()
+        .statusCode(200);
+    runs = runsOf("purge-daemon-down");
+    assertEquals(2, runs.size());
+    assertEquals(PdDecommission.PurgeOutcome.PURGED, runs.get(1).purgeOutcome);
+  }
+
+  @Test
+  public void aNeverDeployedNameWithNoRepositoryNamedIsStillA404() {
+    given()
+        .header("Authorization", SuiteBearers.operator())
+        .contentType(ContentType.JSON)
+        .body("{\"repositories\":[]}")
+        .when()
+        .post(APPLICATIONS + TIER + ":purge-daemon-unnamed/decommission")
+        .then()
+        .statusCode(404)
+        .body("message", Matchers.containsString("nothing to retire"));
+    given()
+        .header("Authorization", SuiteBearers.operator())
+        .contentType(ContentType.JSON)
+        .body("{}")
+        .when()
+        .post(APPLICATIONS + TIER + ":purge-daemon-unnamed/decommission")
+        .then()
+        .statusCode(404);
+
+    assertEquals(List.of(), artifacts.callsFor("purge-daemon-unnamed"));
+    assertEquals(List.of(), runsOf("purge-daemon-unnamed"));
+  }
+
+  @Test
+  public void aNameDeployedInAnotherTierIsRefusedRatherThanPurged() {
+    // The purge is per name: a typo in the tier must not reach a deployed application's artifacts.
+    String id = UUID.randomUUID().toString();
+    QuarkusTransaction.requiringNew()
+        .run(
+            () -> {
+              PdDeployment row = new PdDeployment();
+              row.id = id;
+              row.applicationName = "purge-elsewhere";
+              row.environmentId = "env-purge-other-tier";
+              row.status = PdDeploymentStatus.ACTIVE;
+              row.createdAt = Instant.now();
+              deployments.persist(row);
+            });
+
+    given()
+        .header("Authorization", SuiteBearers.operator())
+        .contentType(ContentType.JSON)
+        .body("{\"repositories\":[\"purge-elsewhere-service\"]}")
+        .when()
+        .post(APPLICATIONS + TIER + ":purge-elsewhere/decommission")
+        .then()
+        .statusCode(409)
+        .body("message", Matchers.containsString("env-purge-other-tier"));
+
+    assertEquals(PdDeploymentStatus.ACTIVE, statusOf(id));
+    assertEquals(List.of(), artifacts.callsFor("purge-elsewhere"));
+    assertEquals(List.of(), runsOf("purge-elsewhere"));
+  }
+
+  private List<PdDeployment> rowsOf(String applicationName) {
+    return QuarkusTransaction.requiringNew()
+        .call(() -> deployments.listByApplicationNewestFirst(applicationName));
+  }
 }

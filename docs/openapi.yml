@@ -906,7 +906,8 @@ paths:
           type: string
       requestBody:
         description: Repositories to purge beside the ones the release ledger knows;
-          may be omitted
+          may be omitted. Naming at least one lets a never-deployed application be
+          purged
         content:
           application/json:
             schema:
@@ -914,8 +915,9 @@ paths:
         required: false
       responses:
         "200":
-          description: Retired; the rows it settled and the artifacts it purged are
-            named
+          description: "Retired; the rows it settled and the artifacts it purged are\
+            \ named. For a name never deployed, only the purge ran: no current deployment,\
+            \ no settled rows"
           content:
             application/json:
               schema:
@@ -924,10 +926,12 @@ paths:
           description: "Not an application id, or a repository that is not a repository\
             \ name"
         "404":
-          description: Nothing has ever been deployed for this application
+          description: "Nothing has ever been deployed for this application, and the\
+            \ body names no repository"
         "409":
           description: "It is still deployed, or the deploy worker still has work\
-            \ for it"
+            \ for it, or it was never deployed here but has deployments in another\
+            \ tier"
         "502":
           description: "Retired, but qits-artifacts could not purge its artifacts;\
             \ call again to retry"

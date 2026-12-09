@@ -228,7 +228,7 @@
           "type" : "eu.wohlben.qits.deployments.deployments.control.ApplicationRetirement$Retired",
           "kind" : "assembler",
           "via" : null,
-          "site" : "ApplicationRetirement.settle(String, Key, String)"
+          "site" : "ApplicationRetirement.neverDeployed(String, Key)"
         },
         {
           "type" : "eu.wohlben.qits.deployments.deployments.control.ApplicationScaling$Accepted",

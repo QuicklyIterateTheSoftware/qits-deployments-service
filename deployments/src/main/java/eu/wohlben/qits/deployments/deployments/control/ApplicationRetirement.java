@@ -100,9 +100,19 @@ import org.jboss.logging.Logger;
  *   <li>{@code QUEUED} or {@code STARTING} is a <b>409</b>: the deploy worker owns those words and
  *       is about to write the next one. A row settled out from under the worker would be overwritten
  *       a second later, and the operator would never learn that their action did nothing.
- *   <li>A place nothing ever deployed is a <b>404</b>, and a malformed id a <b>400</b> — the same
- *       two answers {@link ApplicationScaling} gives, for the same reasons.
+ *   <li>A place nothing ever deployed is a <b>404</b> when the body names no repository, and a
+ *       malformed id a <b>400</b> — the same two answers {@link ApplicationScaling} gives, for the
+ *       same reasons.
  * </ul>
+ *
+ * <p><b>A name that was never deployed, with repositories named, is purged all the same</b>
+ * (qits-3629). A daemon or a library publishes images and packages but never has a deployment row,
+ * and the purge API admits only {@code qits:system}, so this door is the only way to remove them.
+ * There is no row to relabel: the run calls the purge and writes its {@code pd_decommission} row
+ * with the tier the id names, like any other run, and answers with no current deployment and no
+ * settled ids. It is refused with a <b>409</b> when the name has deployment rows in another tier:
+ * then the id is most likely a typo for a place that exists, and the purge is per name, so it would
+ * reach that place's artifacts too.
  *
  * <p><b>It does not remove the catalogue row, and that is a decision.</b> {@code pd_service} is
  * derived: a green build states it, and {@code DELETE /services/{name}} is the operator's deliberate
@@ -152,7 +162,8 @@ public class ApplicationRetirement {
 
   /**
    * What the door answers with — an outcome rather than a promise, since the write has happened by
-   * the time this is returned.
+   * the time this is returned. For a name that was never deployed, {@code currentDeploymentId} and
+   * {@code previousStatus} are null and {@code decommissionedIds} is empty.
    *
    * @param decommissionedIds every row this call settled, newest first: the current one, and any
    *     {@code SPEC_UNREADABLE} row whose retry it stopped
@@ -210,13 +221,19 @@ public class ApplicationRetirement {
     Retired retired =
         DbRetry.inNewTx(
             "The retirement of " + applicationId,
-            () -> settle(applicationId, key, stamp),
+            () -> settle(applicationId, key, stamp, !asked.isEmpty()),
             CUTOVER_BUDGET);
-    LOG.infof(
-        "Decommissioned %s: %d row(s) settled, the current one was %s",
-        applicationId, retired.decommissionedIds().size(), retired.previousStatus());
-    // The host ports it took over from another application are free again (qits-3259 T1.3).
-    publishOwners.release(retired.environmentId(), retired.applicationName());
+    if (retired.currentDeploymentId() == null) {
+      LOG.infof(
+          "Decommissioning %s, which was never deployed: only its artifacts are purged",
+          applicationId);
+    } else {
+      LOG.infof(
+          "Decommissioned %s: %d row(s) settled, the current one was %s",
+          applicationId, retired.decommissionedIds().size(), retired.previousStatus());
+      // The host ports it took over from another application are free again (qits-3259 T1.3).
+      publishOwners.release(retired.environmentId(), retired.applicationName());
+    }
     return purge(retired, actor, asked);
   }
 
@@ -364,10 +381,17 @@ public class ApplicationRetirement {
    * transaction read, so deciding them anywhere else would be deciding them on a state that could
    * have changed — and the only cost of raising them here is a transaction that rolls back having
    * written nothing, which is what a refusal means.
+   *
+   * @param purgeOnly whether the caller named repositories, which lets a place with no rows through
+   *     as a purge-only run (qits-3629)
    */
-  private Retired settle(String applicationId, ApplicationKeys.Key key, String stamp) {
+  private Retired settle(
+      String applicationId, ApplicationKeys.Key key, String stamp, boolean purgeOnly) {
     List<PdDeployment> place =
         deployments.listForPlaceNewestFirst(key.applicationName(), key.environmentId());
+    if (place.isEmpty() && purgeOnly) {
+      return neverDeployed(applicationId, key);
+    }
     if (place.isEmpty()) {
       throw new NotFoundException(
           "nothing has ever been deployed for "
@@ -422,6 +446,36 @@ public class ApplicationRetirement {
         current.id,
         previous,
         List.copyOf(settled),
+        List.of());
+  }
+
+  /**
+   * A place with no deployment rows, for a caller who named repositories: nothing to settle, so the
+   * run is the purge alone. Refused when the name has rows in another tier, because the purge is
+   * per name and would reach that place's artifacts.
+   */
+  private Retired neverDeployed(String applicationId, ApplicationKeys.Key key) {
+    TreeSet<String> elsewhere = new TreeSet<>();
+    for (PdDeployment row : deployments.listByApplicationNewestFirst(key.applicationName())) {
+      elsewhere.add(row.environmentId == null ? "no tier" : row.environmentId);
+    }
+    if (!elsewhere.isEmpty()) {
+      throw new ConflictException(
+          "nothing has ever been deployed for "
+              + applicationId
+              + ", but "
+              + key.applicationName()
+              + " has deployments in "
+              + String.join(", ", elsewhere)
+              + ": decommission it there, since its artifacts are shared by name");
+    }
+    return new Retired(
+        applicationId,
+        key.applicationName(),
+        key.environmentId(),
+        null,
+        null,
+        List.of(),
         List.of());
   }
 
