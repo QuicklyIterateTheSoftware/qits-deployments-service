@@ -61,8 +61,8 @@
              and it stays one line: the release train's follow-bump step
              (.config/qits/ci-event-upstream-eventstream.yml) rewrites exactly this element with a
              `sed`, so a second spelling of the version anywhere would be left behind. -->
-        <qits.eventstream.version>2026.1209.151637</qits.eventstream.version>
-        <qits.auth-core.version>2026.1209.132600</qits.auth-core.version>
+        <qits.eventstream.version>2026.1209.172256</qits.eventstream.version>
+        <qits.auth-core.version>2026.1209.170101</qits.auth-core.version>
         <!-- The platform's shared ArchUnit rules, published by qits-integrations-quarkus beside
              qits-auth-core. Test scope wherever entities live — see service/pom.xml. -->
         <qits.arch-rules.version>2026.1130.202517</qits.arch-rules.version>
@@ -77,7 +77,7 @@
              qits-integrations-quarkus, same publisher as qits-auth-core and qits-db-core above.
              From 2026.1103.132907 the wrap also rides out an edge switchover (RetryPolicy, 30 s),
              which edge/EdgeBreakGlass's one internal-address try sits behind (epic qits-428). -->
-        <qits.http-core.version>2026.1209.132600</qits.http-core.version>
+        <qits.http-core.version>2026.1209.170101</qits.http-core.version>
         <!-- qits-telemetry-core (epic qits-428): the three OTLP/HTTP exporters as CDI beans whose
              header supplier carries the `qits` oidc client's current bearer, so spans, logs and
              metrics reach qits-observability at its edge host. Published by
@@ -87,14 +87,14 @@
              (extract, ingest, the private server's psql) are built and run through it rather than
              through a hand-assembled argv, the owner's ruling of 2026-11-13. Published by
              qits-containers-javalib; no Quarkus and no CDI in it, so it is native-image neutral. -->
-        <qits.containers-driver.version>2026.1207.85959</qits.containers-driver.version>
+        <qits.containers-driver.version>2026.1209.173751</qits.containers-driver.version>
         <qits.telemetry-core.version>2026.1106.507</qits.telemetry-core.version>
         <!-- qits-trust-core (epic qits-2524, qits-2633): TrustAnchors polls qits-certificates for the
              platform CA bundle, which every swarm service this deployer creates or updates receives
              as QITS_TRUST_ANCHORS. Published by qits-integrations-quarkus with qits-http-core linked;
              this repo keeps its own qits-http-core pin above. First adoption: no maintenance bump
              added it. -->
-        <qits.trust-core.version>2026.1209.132600</qits.trust-core.version>
+        <qits.trust-core.version>2026.1209.170101</qits.trust-core.version>
         <!-- The user-story framework (test scope): this repo's story catalogue is written as
              @UserStory methods, so a `mvn verify -DskipITs=false` also regenerates
              service/target/userstories/ — the story logs and their network diagrams, which are
@@ -125,11 +125,12 @@
         <qits.bootstrap-cli-pacts-qits-deployments-service.version>2026.1205.160033</qits.bootstrap-cli-pacts-qits-deployments-service.version>
         <qits.orchestrator-service-pacts-qits-deployments-service.version>2026.1129.83914</qits.orchestrator-service-pacts-qits-deployments-service.version>
         <qits.projects-service-pacts-qits-deployments-service.version>2026.1117.95124</qits.projects-service-pacts-qits-deployments-service.version>
-        <qits.platform-access-monorepo-pacts-qits-deployments-service.version>2026.1209.3003</qits.platform-access-monorepo-pacts-qits-deployments-service.version>
+        <qits.platform-access-monorepo-pacts-qits-deployments-service.version>2026.1209.152258</qits.platform-access-monorepo-pacts-qits-deployments-service.version>
         <!-- qits-landing-app's Deployments › Requests page (ticket qits-2315):
              `pacts/qits-landing-app_qits-deployments-service.json`. -->
         <qits.landing-app-pacts-qits-deployments-service.version>2026.1123.90130</qits.landing-app-pacts-qits-deployments-service.version>
         <qits.public-service-pacts-qits-deployments-service.version>2026.1207.1400</qits.public-service-pacts-qits-deployments-service.version>
+        <qits.artifacts-goservice-pacts-qits-deployments-service.version>2026.1209.174224</qits.artifacts-goservice-pacts-qits-deployments-service.version>
         <!-- The one golden-master reader for Java consumers, from qits-integrations-quarkus. -->
         <qits.pact-consumer.version>2026.1205.2328</qits.pact-consumer.version>
         <qits.maven.repository.url>https://registry.qits.wohlben.eu/artifacts/maven/maven</qits.maven.repository.url>
@@ -176,7 +177,7 @@
         <!-- qits-ingress-core (qits-3260): TLS on 443 from the deployer's certificate, and the gate
              that takes over the private edge's credential checks. Off until the deployer hands
              over the certificate (tls: wildcard), decided at run time. -->
-        <qits.ingress-core.version>2026.1209.132600</qits.ingress-core.version>
+        <qits.ingress-core.version>2026.1209.170101</qits.ingress-core.version>
     </properties>
 
     <dependencyManagement>
@@ -421,6 +422,12 @@
                 <groupId>${project.groupId}</groupId>
                 <artifactId>qits-public-service-pacts-qits-deployments-service</artifactId>
                 <version>${qits.public-service-pacts-qits-deployments-service.version}</version>
+            </dependency>
+            <dependency>
+                <!-- The landing app's consumer pact (ticket qits-2315), verified by ConsumerPactVerificationTest. -->
+                <groupId>${project.groupId}</groupId>
+                <artifactId>qits-artifacts-goservice-pacts-qits-deployments-service</artifactId>
+                <version>${qits.artifacts-goservice-pacts-qits-deployments-service.version}</version>
             </dependency>
             <dependency>
                 <groupId>eu.wohlben.qits</groupId>
