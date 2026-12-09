@@ -1008,8 +1008,9 @@ claims one is refused, and the message names it. `/tokens` is free; `/token/x` i
 
 `cookies:` (qits-3523) lists the cookie names qits-public lets the service set; it drops every
 other name. A name is 1 to 32 of `A-Z a-z 0-9 _ -`, starts with a letter or digit, comes once per
-prefix, and is not `qits-session` or `qits-device` (in any case, `_` read as `-`). A file that
-breaks this is refused. qits-public also allows at most 4 names per application over all its
+prefix, and is not a platform login cookie's (`qits-session`, `qits-device`, `qits-sid`,
+`__Host-qits-device`; in any case, `_` read as `-`). A file that breaks this is refused. The table
+checks stored files again, so a file an older release accepted is refused too, and claims nothing. qits-public also allows at most 4 names per application over all its
 prefixes and 31 in a table. A release that would pass either limit fails before it is registered,
 with a message that names the limit and the applications that hold names; the table keeps the
 version before. While two versions of an application run, a prefix they share carries the names of

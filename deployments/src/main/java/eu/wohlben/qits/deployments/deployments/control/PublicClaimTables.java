@@ -44,7 +44,8 @@ import org.jboss.logging.Logger;
  *   <li><b>The holder already in the table wins.</b> A file holding a prefix in the stored table is
  *       placed first; then files go oldest deployment first. A newcomer that overlaps is refused as
  *       a WHOLE file, listed under {@code refused}, and its deployment goes on.
- *   <li>A refused or unreadable declaration grants nothing and is listed.
+ *   <li>A refused or unreadable declaration grants nothing and is listed. So does a stored one
+ *       that breaks a rule of {@link PublicDeclarationParser#claimsProblem} added after it was read.
  *   <li><b>Cookie limits</b> (qits-3523), qits-public's: at most {@link
  *       #MAX_COOKIES_PER_APPLICATION} names per application over all its prefixes, and at most
  *       {@link #MAX_COOKIES} in an environment's table. A file that would pass either is refused as
@@ -312,6 +313,19 @@ public class PublicClaimTables {
         continue;
       }
       List<PublicDeclarationParser.Claim> claimed = PublicDeclarations.claimsOf(declaration);
+      // A row an older parser stored may break a rule added since (qits-3523): it claims nothing.
+      String problem = PublicDeclarationParser.claimsProblem(claimed);
+      if (problem != null) {
+        refused.putIfAbsent(
+            environment + "\n" + declaration.id,
+            new PublicClaimTableDto.Refused(
+                principal(row.applicationName),
+                row.applicationName,
+                environment,
+                row.version,
+                "stored public.yml no longer passes: " + problem));
+        continue;
+      }
       if (!claimed.isEmpty()) {
         candidates.add(
             new Candidate(environment, row.applicationName, row.version, seq(row), claimed));

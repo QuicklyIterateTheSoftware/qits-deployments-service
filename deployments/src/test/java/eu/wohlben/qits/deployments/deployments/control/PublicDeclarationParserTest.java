@@ -115,6 +115,15 @@ class PublicDeclarationParserTest {
   }
 
   @Test
+  void thePreparedPlatformNamesAreRefusedToo() {
+    // qits-sid and __Host-qits-device are the login cookies' names after a prepared rename.
+    assertTrue(PublicDeclarationParser.cookieNameProblem("Qits_Sid").contains("platform login"));
+    assertTrue(PublicDeclarationParser.cookieNameProblem("__Host-qits-device") != null);
+    assertTrue(PublicDeclarationParser.PLATFORM_COOKIES.contains("__Host-qits-device"));
+    assertTrue(PublicDeclarationParser.PLATFORM_COOKIES.contains("qits-sid"));
+  }
+
+  @Test
   void aCookieNameTheHostRefusesRefusesTheFile() {
     for (String name :
         List.of(
@@ -124,7 +133,8 @@ class PublicDeclarationParserTest {
       assertTrue(message.contains("is not a cookie name") || message.contains("line 4"), message);
       assertTrue(message.contains("line 4"), message);
     }
-    for (String name : List.of("qits-session", "QITS_SESSION", "Qits_Device", "qits_device")) {
+    for (String name :
+        List.of("qits-session", "QITS_SESSION", "Qits_Device", "qits_device", "qits-sid", "QITS_SID")) {
       assertTrue(
           refusal("version: 1\nclaims:\n  - prefix: /a\n    cookies: [" + name + "]\n")
               .contains("is a platform login cookie's name"));
