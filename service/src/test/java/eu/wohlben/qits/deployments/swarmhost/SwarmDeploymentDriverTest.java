@@ -7346,6 +7346,79 @@ class SwarmDeploymentDriverTest {
     assertEquals(List.of(TWO_CURLS), after(update, "--health-cmd"), update.toString());
   }
 
+  /** {@code spec} with the repository's own {@code publishes:} (and nothing else) declared. */
+  private static DeploymentDriver.ServiceSpec publishing(
+      DeploymentDriver.ServiceSpec spec, String... publishes) {
+    return spec.withShape(
+        new DeclaredShape(List.of(), List.of(publishes), List.of(), spec.shape().capAdd()));
+  }
+
+  @Test
+  void thePublicHostIsProbedForAHandshakeOnTheContainerPortItsTlsListensOn() {
+    // qits-3523: qits-public publishes 443:8443 in host mode, so TLS listens on 8443 inside the
+    // container; and its public port never serves health (`/q` is reserved there, every unclaimed
+    // path is 404, another port in Host is 421). So: any HTTP status, no -f; a failed handshake
+    // still fails the check. The plain probe is unchanged.
+    SwarmDeploymentDriver driver = driver();
+    DeploymentDriver.ServiceSpec spec = publishing(isolatedPublicHost(), "443:8443");
+    String expected =
+        "curl -fsS http://localhost:8080/q/health/ready"
+            + " && curl -sSk -o /dev/null --max-time 5 --resolve public.qits.wohlben.eu:8443:127.0.0.1"
+            + " https://public.qits.wohlben.eu:8443/ || exit 1";
+
+    List<String> create = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+    assertEquals(List.of(expected), after(create, "--health-cmd"), create.toString());
+    List<String> update = driver.buildUpdateArgv(spec, "dev-qits-gateway");
+    assertEquals(List.of(expected), after(update, "--health-cmd"), update.toString());
+  }
+
+  @Test
+  void aPublicHostWithoutAMappingIsProbedForAHandshakeOn443() {
+    SwarmDeploymentDriver driver = driver();
+    DeploymentDriver.ServiceSpec spec = isolatedPublicHost();
+    List<String> create = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+    assertEquals(
+        List.of(
+            "curl -fsS http://localhost:8080/q/health/ready"
+                + " && curl -sSk -o /dev/null --max-time 5 --resolve public.qits.wohlben.eu:443:127.0.0.1"
+                + " https://public.qits.wohlben.eu/ || exit 1"),
+        after(create, "--health-cmd"),
+        create.toString());
+  }
+
+  @Test
+  void anOrdinaryTlsServiceThatMaps443IsProbedForHealthOnItsTargetPort() {
+    SwarmDeploymentDriver driver = driver();
+    DeploymentDriver.ServiceSpec spec =
+        publishing(tlsGateway(List.of(CERTIFICATE), List.of("gateway.qits.wohlben.eu")), "443:8443");
+    List<String> create = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+    assertEquals(
+        List.of(
+            "curl -fsS http://localhost:8080/q/health/ready"
+                + " && curl -fsSk --max-time 5 --resolve gateway.qits.wohlben.eu:8443:127.0.0.1"
+                + " https://gateway.qits.wohlben.eu:8443/q/health/ready || exit 1"),
+        after(create, "--health-cmd"),
+        create.toString());
+  }
+
+  @Test
+  void anOrdinaryTlsServiceKeepsItsProbeByteForByteWhatever443DoesNotMap() {
+    // Every other tls: wildcard service: the probe qits-3603 shipped, unchanged — also with ports
+    // published that are not 443, and with 443 published straight through or over udp.
+    SwarmDeploymentDriver driver = driver();
+    DeploymentDriver.ServiceSpec base =
+        tlsGateway(List.of(CERTIFICATE), List.of("gateway.qits.wohlben.eu"));
+    for (DeploymentDriver.ServiceSpec spec :
+        List.of(
+            base,
+            publishing(base, "8443:8443"),
+            publishing(base, "443:443"),
+            publishing(base, "443:8443/udp"))) {
+      List<String> create = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+      assertEquals(List.of(TWO_CURLS), after(create, "--health-cmd"), create.toString());
+    }
+  }
+
   @Test
   void aTlsWildcardServiceWithoutACertificateIsProbedOnThePlainPortAlone() {
     // qits-3261: without a certificate the service starts without TLS, so there is no 443.

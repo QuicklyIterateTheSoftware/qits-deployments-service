@@ -4813,6 +4813,9 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
    * replaced it. The second curl asks for the first served name ({@code --resolve} pins it to the
    * task itself; any other Host is a 421) with {@code -k}, because what is probed is the handshake
    * and the record layer, not trust. It is ANDed onto the plain probe, which stays in every case.
+   * A declared {@code 443:<target>} publish moves the probe to the target port, where TLS listens
+   * in the container; and for the public host ({@code public_name: true}, qits-3523), whose public
+   * port serves only claimed paths, the probe asks for a handshake and any HTTP status, not health.
    * Not added when the service has no certificate (it starts without TLS, qits-3261), serves no
    * name, or its settings switch TLS off ({@value #INGRESS_TLS_ENABLED_VARIABLE}{@code =false});
    * a {@code health_cmd} replaces both, as it always replaced the path-shaped probe.
@@ -4836,14 +4839,17 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
       String plain = "curl -fsS http://localhost:8080" + path;
       if (probesTls(spec, env)) {
         String host = DeploymentIdentifiers.requireServedHost(spec.access().servedHosts().get(0));
+        // Where TLS listens in the container (qits-3523): a declared 443:<target> mapping moves it.
+        int port = tlsContainerPort(spec);
+        String authority = port == 443 ? host : host + ":" + port;
+        String resolve = " --resolve " + host + ":" + port + ":127.0.0.1 https://" + authority;
         command =
-            plain
-                + " && curl -fsSk --max-time 5 --resolve "
-                + host
-                + ":443:127.0.0.1 https://"
-                + host
-                + path
-                + " || exit 1";
+            spec.access().publicName()
+                // The public host serves no health on its public port (`/q` is reserved there and
+                // every unclaimed path is a 404): a handshake with the right name and any HTTP
+                // status passes; a failed handshake does not.
+                ? plain + " && curl -sSk -o /dev/null --max-time 5" + resolve + "/ || exit 1"
+                : plain + " && curl -fsSk --max-time 5" + resolve + path + " || exit 1";
       } else {
         command = plain + " || exit 1";
       }
@@ -4874,6 +4880,20 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
       }
     }
     return enabled == null || !"false".equals(enabled.strip().toLowerCase(Locale.ROOT));
+  }
+
+  /**
+   * The container port the service's TLS listens on (qits-3523): the target of the repository's own
+   * TCP publish of host port 443, else 443. qits-public publishes {@code 443:8443}.
+   */
+  int tlsContainerPort(ServiceSpec spec) {
+    for (ServiceExtras.Publish publish : spec.shape().publishesFor(qitsPort)) {
+      if (publish.published() == 443
+          && (publish.protocol() == null || "tcp".equals(publish.protocol()))) {
+        return publish.target();
+      }
+    }
+    return 443;
   }
 
   /** The {@code --health-start-period} of a spec's service. */
