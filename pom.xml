@@ -130,7 +130,7 @@
              `pacts/qits-landing-app_qits-deployments-service.json`. -->
         <qits.landing-app-pacts-qits-deployments-service.version>2026.1209.204355</qits.landing-app-pacts-qits-deployments-service.version>
         <qits.public-service-pacts-qits-deployments-service.version>2026.1207.1400</qits.public-service-pacts-qits-deployments-service.version>
-        <qits.artifacts-goservice-pacts-qits-deployments-service.version>2026.1209.174224</qits.artifacts-goservice-pacts-qits-deployments-service.version>
+        <qits.artifacts-goservice-pacts-qits-deployments-service.version>2026.1209.215604</qits.artifacts-goservice-pacts-qits-deployments-service.version>
         <!-- The one golden-master reader for Java consumers, from qits-integrations-quarkus. -->
         <qits.pact-consumer.version>2026.1205.2328</qits.pact-consumer.version>
         <qits.maven.repository.url>https://registry.qits.wohlben.eu/artifacts/maven/maven</qits.maven.repository.url>
