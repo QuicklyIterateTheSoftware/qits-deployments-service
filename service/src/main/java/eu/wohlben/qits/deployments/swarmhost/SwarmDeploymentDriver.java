@@ -3058,7 +3058,7 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     // `docker ps --filter label=` still reads the platform the way a person and the environment
     // teardown both expect.
     service.labels(labels(spec));
-    healthFlags(service, spec);
+    healthFlags(service, spec, extras.env());
     updateFlags(service, spec);
     service.env(environment(spec));
     // The repository's own volumes first, and what they cover is what deployment config no longer
@@ -4679,7 +4679,10 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
             .withRegistryAuth(registryAuth)
             // --label-add and --container-label-add, each.
             .labels(labels(spec));
-    healthFlags(service, spec);
+    // One snapshot for this argv, as the create's is — read here because the health gate needs
+    // its TLS switch (qits-3603); everything else reads it further down.
+    ServiceExtras extras = extrasOf(spec);
+    healthFlags(service, spec, extras.env());
     updateFlags(service, spec);
     // Unconditional, same as the create and for the same reason — see that flag's own comment: a
     // service created before this line shipped is still running its old PID 1, so the update has
@@ -4702,7 +4705,6 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     // else, so this is the whole of what deployment config contributes here. Rendered after this
     // component's own, which is the precedence rule: the last assignment of a key wins, so what
     // config says outranks what this component defaults.
-    ServiceExtras extras = extrasOf(spec);
     service.envOverrides(extras.env());
     // ...and what the service still carries that nothing above states any more. See envRemovals:
     // an update that only ever added is why a deleted entry outlived every deployment.
@@ -4789,6 +4791,13 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
   }
 
   /**
+   * The settings variable that switches a {@code tls: wildcard} service's in-process TLS off
+   * (qits-ingress-core's {@code DirectIngress.active}): off when its value, stripped and lower-cased,
+   * is {@code false}. Read here only to know whether there is a 443 to probe (qits-3603).
+   */
+  static final String INGRESS_TLS_ENABLED_VARIABLE = "QITS_INGRESS_TLS_ENABLED";
+
+  /**
    * The gate, enforced by docker inside the container — either the repository's own command,
    * passed through as ONE argv element, or the curl template over an allowlist-validated path.
    *
@@ -4796,21 +4805,48 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
    * the probe alone. The deadline is not among them: the window is these plus {@code
    * --update-monitor}, and both want measuring per application rather than deriving from one
    * platform-wide number.
+   *
+   * <p><b>A service that terminates TLS itself is probed on 443 too</b> (qits-3603). A {@code tls:
+   * wildcard} service handed a certificate serves its callers on 443 alone, and the plain 8080
+   * probe never touches that listener — so when qits-3558's OOM inside Netty's TLS engine left
+   * every later TLS response a {@code bad record MAC}, the task stayed green and swarm never
+   * replaced it. The second curl asks for the first served name ({@code --resolve} pins it to the
+   * task itself; any other Host is a 421) with {@code -k}, because what is probed is the handshake
+   * and the record layer, not trust. It is ANDed onto the plain probe, which stays in every case.
+   * Not added when the service has no certificate (it starts without TLS, qits-3261), serves no
+   * name, or its settings switch TLS off ({@value #INGRESS_TLS_ENABLED_VARIABLE}{@code =false});
+   * a {@code health_cmd} replaces both, as it always replaced the path-shaped probe.
+   *
+   * @param env the deployment config's own {@code env} entries of this argv's one snapshot, read
+   *     for the TLS switch alone
    */
   private void healthFlags(
-      eu.wohlben.qits.containers.driver.swarm.ServiceSpec.Builder service, ServiceSpec spec) {
+      eu.wohlben.qits.containers.driver.swarm.ServiceSpec.Builder service,
+      ServiceSpec spec,
+      List<String> env) {
     // Re-validated here, at the last line before the argv, because this is the value that lands
     // inside a shell string the CONTAINER runs. Which value that is depends on the gate: a
     // repository that named a health_cmd replaced the path-shaped probe, so the path is neither
-    // used nor checked.
+    // used nor checked. The served host is the same kind of value and gets the same belt.
     String command;
     if (spec.healthCmd() != null) {
       command = DeploymentIdentifiers.requireHealthCmd(spec.healthCmd());
     } else {
-      command =
-          "curl -fsS http://localhost:8080"
-              + PdIdentifiers.requireHealthPath(spec.healthPath())
-              + " || exit 1";
+      String path = PdIdentifiers.requireHealthPath(spec.healthPath());
+      String plain = "curl -fsS http://localhost:8080" + path;
+      if (probesTls(spec, env)) {
+        String host = DeploymentIdentifiers.requireServedHost(spec.access().servedHosts().get(0));
+        command =
+            plain
+                + " && curl -fsSk --max-time 5 --resolve "
+                + host
+                + ":443:127.0.0.1 https://"
+                + host
+                + path
+                + " || exit 1";
+      } else {
+        command = plain + " || exit 1";
+      }
     }
     service.health(
         new Health(
@@ -4818,6 +4854,26 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
             Duration.ofSeconds(healthIntervalSeconds),
             healthRetries,
             startPeriod(spec)));
+  }
+
+  /**
+   * Whether the service serves TLS on 443 for {@link #healthFlags} to probe: the certificate rule
+   * {@link #environment} writes the TLS variables under, a served name to ask for, and no settings
+   * row switching TLS off — the LAST entry of that key, the one the container gets.
+   */
+  static boolean probesTls(ServiceSpec spec, List<String> env) {
+    if (!spec.access().tlsWildcard()
+        || certificateBinding(spec) == null
+        || spec.access().servedHosts().isEmpty()) {
+      return false;
+    }
+    String enabled = null;
+    for (String variable : env) {
+      if (variable.startsWith(INGRESS_TLS_ENABLED_VARIABLE + "=")) {
+        enabled = variable.substring(INGRESS_TLS_ENABLED_VARIABLE.length() + 1);
+      }
+    }
+    return enabled == null || !"false".equals(enabled.strip().toLowerCase(Locale.ROOT));
   }
 
   /** The {@code --health-start-period} of a spec's service. */

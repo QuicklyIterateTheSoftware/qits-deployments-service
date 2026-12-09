@@ -7240,6 +7240,139 @@ class SwarmDeploymentDriverTest {
         argv.toString());
   }
 
+  // --- the TLS health probe (qits-3603) ----------------------------------------------------------
+
+  private static final String TWO_CURLS =
+      "curl -fsS http://localhost:8080/q/health/ready"
+          + " && curl -fsSk --max-time 5 --resolve gateway.qits.wohlben.eu:443:127.0.0.1"
+          + " https://gateway.qits.wohlben.eu/q/health/ready || exit 1";
+
+  private static final String PLAIN_CURL = "curl -fsS http://localhost:8080/q/health/ready || exit 1";
+
+  /** A `tls: wildcard` gateway serving {@code hosts}, with or without its certificate. */
+  private DeploymentDriver.ServiceSpec tlsGateway(
+      List<DeploymentDriver.ResourceBinding> resources, List<String> hosts) {
+    return spec(DeploymentDriver.UpdateOrder.START_FIRST, resources)
+        .withAccess(
+            new AccessShape(AccessShape.Ingress.EDGE, true, false, false, null)
+                .withCertificateReload(AccessShape.CertificateReload.RESTART)
+                .withServedHosts(hosts));
+  }
+
+  @Test
+  void aServiceThatTerminatesTlsIsProbedOnItsOwn443ForTheFirstServedName() {
+    // qits-3558: an OOM inside Netty's TLS engine left every TLS response `bad record MAC` while
+    // 8080 answered, so the gate stayed green. The plain probe stays; the 443 one is ANDed on.
+    SwarmDeploymentDriver driver = driver();
+    DeploymentDriver.ServiceSpec spec =
+        tlsGateway(List.of(CERTIFICATE), List.of("gateway.qits.wohlben.eu", "other.qits.wohlben.eu"));
+
+    List<String> create = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+    assertEquals(List.of(TWO_CURLS), after(create, "--health-cmd"), create.toString());
+
+    // The update restates the gate, so a live service gains the probe on its next deployment.
+    List<String> update = driver.buildUpdateArgv(spec, "dev-qits-gateway");
+    assertEquals(List.of(TWO_CURLS), after(update, "--health-cmd"), update.toString());
+  }
+
+  @Test
+  void aTlsWildcardServiceWithoutACertificateIsProbedOnThePlainPortAlone() {
+    // qits-3261: without a certificate the service starts without TLS, so there is no 443.
+    SwarmDeploymentDriver driver = driver();
+    DeploymentDriver.ServiceSpec spec = tlsGateway(List.of(), List.of("gateway.qits.wohlben.eu"));
+
+    List<String> create = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+    assertEquals(List.of(PLAIN_CURL), after(create, "--health-cmd"), create.toString());
+  }
+
+  @Test
+  void aTlsWildcardServiceThatServesNoNameIsProbedOnThePlainPortAlone() {
+    SwarmDeploymentDriver driver = driver();
+    DeploymentDriver.ServiceSpec spec = tlsGateway(List.of(CERTIFICATE), List.of());
+
+    List<String> create = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+    assertEquals(List.of(PLAIN_CURL), after(create, "--health-cmd"), create.toString());
+  }
+
+  @Test
+  void aHealthCmdStillReplacesTheProbeOfATlsService() {
+    SwarmDeploymentDriver driver = driver();
+    DeploymentDriver.ServiceSpec base = spec();
+    DeploymentDriver.ServiceSpec spec =
+        new DeploymentDriver.ServiceSpec(
+                base.environmentId(),
+                base.environmentName(),
+                base.applicationId(),
+                base.applicationName(),
+                base.deploymentId(),
+                base.commitSha(),
+                base.version(),
+                base.deploymentName(),
+                base.wireAlias(),
+                base.networks(),
+                base.imageRef(),
+                null,
+                "pg_isready -U postgres || exit 1",
+                base.availableOnEnv(),
+                base.updateOrder(),
+                base.publishMode(),
+                List.of(CERTIFICATE),
+                base.volumes())
+            .withAccess(
+                new AccessShape(AccessShape.Ingress.EDGE, true, false, false, null)
+                    .withCertificateReload(AccessShape.CertificateReload.RESTART)
+                    .withServedHosts(List.of("gateway.qits.wohlben.eu")));
+
+    List<String> create = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+    assertEquals(
+        List.of("pg_isready -U postgres || exit 1"), after(create, "--health-cmd"), create.toString());
+  }
+
+  @Test
+  void aServiceWhoseSettingsSwitchTlsOffIsProbedOnThePlainPortAlone() {
+    // qits-ingress-core's DirectIngress.active: off when the value, stripped and lower-cased, is
+    // `false`. The settings store is the deployment config the driver already reads per argv.
+    for (String off : List.of("false", " FALSE ", "False")) {
+      SwarmDeploymentDriver driver =
+          driver(
+              Map.of(
+                  DeploymentDriver.EXTRAS_PREFIX + "qits-gateway.env.QITS_INGRESS_TLS_ENABLED", off));
+      DeploymentDriver.ServiceSpec spec =
+          tlsGateway(List.of(CERTIFICATE), List.of("gateway.qits.wohlben.eu"));
+
+      List<String> create = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+      assertEquals(List.of(PLAIN_CURL), after(create, "--health-cmd"), off + ": " + create);
+      List<String> update = driver.buildUpdateArgv(spec, "dev-qits-gateway");
+      assertEquals(List.of(PLAIN_CURL), after(update, "--health-cmd"), off + ": " + update);
+    }
+    // Any other value leaves TLS on, and the probe with it.
+    SwarmDeploymentDriver on =
+        driver(
+            Map.of(DeploymentDriver.EXTRAS_PREFIX + "qits-gateway.env.QITS_INGRESS_TLS_ENABLED", "true"));
+    DeploymentDriver.ServiceSpec spec =
+        tlsGateway(List.of(CERTIFICATE), List.of("gateway.qits.wohlben.eu"));
+    List<String> create = on.buildCreateArgv(spec, "dev-qits-gateway", on.collapse(spec));
+    assertEquals(List.of(TWO_CURLS), after(create, "--health-cmd"), create.toString());
+  }
+
+  @Test
+  void aServedHostThatCouldCarryAShellCommandIsRefusedBeforeTheProbeIsBuilt() {
+    // The host lands inside a string a shell in the container runs: an allowlist, no exceptions.
+    SwarmDeploymentDriver driver = driver();
+    for (String hostile :
+        List.of("gateway.qits.wohlben.eu; id", "gate way.qits.wohlben.eu", "$(id).qits.wohlben.eu")) {
+      DeploymentDriver.ServiceSpec spec = tlsGateway(List.of(CERTIFICATE), List.of(hostile));
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec)),
+          hostile);
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> driver.buildUpdateArgv(spec, "dev-qits-gateway"),
+          hostile);
+    }
+  }
+
   @Test
   void aMemoryServiceIsLabelledSoAndStillHandedTheCertificate() {
     // qits-3258: the label tells the rollout to leave it alone; it still boots from the secrets.

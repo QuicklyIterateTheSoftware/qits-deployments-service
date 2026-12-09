@@ -75,6 +75,17 @@ public final class DeploymentIdentifiers {
   /** How long a {@code health_cmd} may be. Long enough for a real probe, short enough to read. */
   public static final int HEALTH_CMD_MAX_CHARS = 512;
 
+  /**
+   * A served host name as the TLS health probe names it (qits-3603): lower-case dns labels of
+   * letters, digits and inner dashes, joined by dots. Nothing else — no port, no trailing dot, no
+   * wildcard — because the value is spliced into the probe's shell string twice.
+   */
+  private static final String SERVED_HOST =
+      "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*";
+
+  /** RFC 1035's bound on a whole name. */
+  private static final int SERVED_HOST_MAX_CHARS = 253;
+
   private DeploymentIdentifiers() {}
 
   /**
@@ -205,6 +216,34 @@ public final class DeploymentIdentifiers {
           "Invalid " + what + " — no commas or equals signs in a resource attribute value");
     }
     return value;
+  }
+
+  /**
+   * One host a {@code tls: wildcard} service serves, on its way into the {@code --health-cmd} that
+   * probes the service's own 443 (qits-3603). It is the health path's situation exactly — a value
+   * spliced into a string a shell inside the container runs — so it gets the health path's answer:
+   * an allowlist, checked at the last line before the argv, no exceptions. The names are derived
+   * here rather than written by anybody ({@code PublicCertificates.servedHosts}), so this can only
+   * fail if that derivation is ever loosened; it is here so that loosening it is a refused
+   * deployment rather than a probe with a second command in it.
+   *
+   * <p>{@link IllegalArgumentException}, not this class's {@link BadRequestException}, on purpose:
+   * the check runs while the argv is built, where an {@code IllegalArgumentException} is the
+   * driver's REFUSED deployment — nothing applied, the reason named — and nothing arriving over
+   * HTTP ever reaches it.
+   *
+   * @throws IllegalArgumentException if the name is not a lower-case dns name of at most 253
+   *     characters
+   */
+  public static String requireServedHost(String host) {
+    if (host == null || host.length() > SERVED_HOST_MAX_CHARS || !host.matches(SERVED_HOST)) {
+      throw new IllegalArgumentException(
+          "Invalid served host "
+              + (host == null ? "null" : "'" + host.replaceAll("\\p{Cntrl}", "?") + "'")
+              + " — lower-case dns labels of letters, digits and inner dashes, joined by dots,"
+              + " max 253 chars");
+    }
+    return host;
   }
 
   /**
