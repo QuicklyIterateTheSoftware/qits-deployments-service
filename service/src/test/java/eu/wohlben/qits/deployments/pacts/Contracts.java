@@ -3,6 +3,7 @@ package eu.wohlben.qits.deployments.pacts;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import eu.wohlben.qits.deployments.artifactshost.ArtifactPurges;
@@ -31,6 +32,7 @@ import eu.wohlben.qits.deployments.projectshost.HttpHoldIssueDesk;
 import eu.wohlben.qits.deployments.projectshost.HttpProjectDirectory;
 import eu.wohlben.qits.deployments.deployments.control.HoldIssueDesk;
 import eu.wohlben.qits.deployments.projectshost.ProjectDirectories;
+import eu.wohlben.qits.certificates.client.CertificatesApi;
 import eu.wohlben.qits.pact.consumer.ConsumerPact;
 import eu.wohlben.qits.pact.consumer.GoldenInteraction;
 import eu.wohlben.qits.pact.consumer.GoldenMasters;
@@ -111,6 +113,11 @@ public final class Contracts {
 
     static Check framework(GoldenInteraction row, ConsumerPact.Call call) {
       return new Check(row, null, "quarkus-oidc tenant", List.of(), call);
+    }
+
+    /** A call qits-certificates-client makes for the service's TLS listener (qits-3258). */
+    static Check library(GoldenInteraction row, ConsumerPact.Call call) {
+      return new Check(row, null, "qits-certificates-client holder", List.of(), call);
     }
 
     /** A call qits-ingress-core's gate makes; {@code IngressIdpPactTest} runs it with IdpCalls. */
@@ -701,6 +708,16 @@ public final class Contracts {
 
   static final String A_PUBLIC_CERTIFICATE_IS_HELD = "a public certificate is held";
   static final String NO_PUBLIC_CERTIFICATE_YET = "no public certificate yet";
+  static final String A_TEMPORARY_PUBLIC_CERTIFICATE_IS_HELD =
+      "a temporary public certificate is held";
+  static final String A_HOLDER_OF_THE_CURRENT_CERTIFICATE =
+      "a holder of the current public certificate";
+
+  /** What the holder reads of a 200; of a 304 and a 503 it reads only the status. */
+  static final String[] HOLDER_READS = {
+    "kind", "serial", "certificate", "chain", "key", "temporary", "staging"
+  };
+
 
   /**
    * A {@code tls: wildcard} deployment reads the public certificate with its key (qits-3258, A1),
@@ -744,7 +761,64 @@ public final class Contracts {
                         PublicCertificateSource.PublicCertificateException.class,
                         () -> certificates(url, recorded.params()).fetch());
                 assertTrue(refused.getMessage().contains("503"), refused.getMessage());
+              }),
+          // The service's own TLS listener (qits-3258): qits-certificates-client's holder asks A1
+          // with this service's bearer, and reads the serial, the chain, the key and the two flags.
+          Check.library(
+              holderRow(A_PUBLIC_CERTIFICATE_IS_HELD).consumes(HOLDER_READS),
+              (url, recorded) -> {
+                CertificatesApi.Reply reply = holderGet(url, recorded.params(), null);
+                assertEquals(200, reply.status());
+                assertEquals(recorded.params().get("serial"), reply.answer().serial());
+                assertNotNull(reply.answer().key(), "key");
+                assertFalse(reply.answer().temporary(), "temporary");
+              }),
+          Check.library(
+              holderRow(A_TEMPORARY_PUBLIC_CERTIFICATE_IS_HELD).consumes(HOLDER_READS),
+              (url, recorded) -> {
+                CertificatesApi.Reply reply = holderGet(url, recorded.params(), null);
+                assertEquals(200, reply.status());
+                assertTrue(reply.answer().temporary(), "temporary");
+              }),
+          Check.library(
+              holderRow(A_HOLDER_OF_THE_CURRENT_CERTIFICATE)
+                  .header("If-None-Match", "\"{serial}\""),
+              (url, recorded) -> {
+                String serial = recorded.params().get("serial");
+                CertificatesApi.Reply reply = holderGet(url, recorded.params(), "\"" + serial + "\"");
+                assertEquals(304, reply.status());
+                assertNull(reply.answer());
+              }),
+          Check.library(
+              holderRow(NO_PUBLIC_CERTIFICATE_YET),
+              (url, recorded) -> {
+                CertificatesApi.Reply reply = holderGet(url, recorded.params(), null);
+                assertEquals(503, reply.status());
+                assertNull(reply.answer());
               }));
+
+  /** A1 as qits-certificates-client's holder asks it, on its poll (qits-3258). */
+  private static GoldenInteraction holderRow(String state) {
+    return GoldenInteraction.of(
+            Trigger.schedule("qits-certificates-client (PublicCertificateHolder)"),
+            state,
+            "getPublicCertificate")
+        .header("Authorization", "{authorization}");
+  }
+
+  /** The library's own request, as its holder makes it. */
+  private static CertificatesApi.Reply holderGet(
+      String url, Map<String, String> params, String ifNoneMatch) throws Exception {
+    String bearer = params.get("authorization").substring("Bearer ".length());
+    try (HttpClient client = HttpClient.newHttpClient()) {
+      return CertificatesApi.get(
+          client,
+          URI.create(url + CertificatesApi.PATH),
+          bearer,
+          ifNoneMatch,
+          java.time.Duration.ofSeconds(5));
+    }
+  }
 
   // --- qits-projects ---------------------------------------------------------------------------
 

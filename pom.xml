@@ -178,6 +178,9 @@
              that takes over the private edge's credential checks. Off until the deployer hands
              over the certificate (tls: wildcard), decided at run time. -->
         <qits.ingress-core.version>2026.1207.153532</qits.ingress-core.version>
+        <!-- qits-certificates-client (qits-3258): the public certificate held in memory, fetched
+             from qits-certificates and served per handshake, so a new one needs no restart. -->
+        <qits.certificates-client.version>2026.1209.51912</qits.certificates-client.version>
     </properties>
 
     <dependencyManagement>
@@ -434,6 +437,11 @@
                 <groupId>eu.wohlben.qits</groupId>
                 <artifactId>qits-ingress-core</artifactId>
                 <version>${qits.ingress-core.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>eu.wohlben.qits</groupId>
+                <artifactId>qits-certificates-client</artifactId>
+                <version>${qits.certificates-client.version}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>

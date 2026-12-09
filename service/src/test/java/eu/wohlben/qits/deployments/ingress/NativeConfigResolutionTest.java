@@ -3,8 +3,12 @@ package eu.wohlben.qits.deployments.ingress;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import eu.wohlben.qits.certificates.client.ClientConfig;
+import io.quarkus.runtime.configuration.DurationConverter;
 import io.smallrye.config.ConfigSourceFactory;
+import io.smallrye.config.ConfigValue;
 import io.smallrye.config.EnvConfigSource;
 import io.smallrye.config.PropertiesConfigSource;
 import io.smallrye.config.SmallRyeConfig;
@@ -15,6 +19,8 @@ import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.time.Duration;
 import java.util.Properties;
 import java.util.ServiceLoader;
 import org.junit.jupiter.api.Test;
@@ -60,6 +66,14 @@ class NativeConfigResolutionTest {
           "qits.ingress.cors.enabled",
           "qits.ingress.shutdown.delay",
           "qits.ingress.hosts");
+
+  /** qits-certificates-client's keys (qits-3258); the service relies on their defaults. */
+  private static final List<String> CLIENT_KEYS =
+      List.of(
+          "qits.certificates.client.enabled",
+          "qits.certificates.client.url",
+          "qits.certificates.client.poll",
+          "qits.certificates.client.timeout");
 
   @Test
   void theNativeImageResolvesWhatTheTestsAssume() throws Exception {
@@ -110,6 +124,11 @@ class NativeConfigResolutionTest {
     // Such a line holds in the JVM build and silently not in the native image.
     for (Path file : FILES) {
       Map<String, String> values = recorded(file);
+      for (String key : CLIENT_KEYS) {
+        assertFalse(
+            values.containsKey(key),
+            key + " is set in " + file + "; the native image would bake it in at build time");
+      }
       for (String key : LIBRARY_KEYS) {
         assertFalse(
             values.containsKey(key),
@@ -124,12 +143,50 @@ class NativeConfigResolutionTest {
     }
   }
 
+  @Test
+  void theCertificateClientResolvesToTheReloadInMemory() throws Exception {
+    // qits-certificates-client (qits-3258) ships no config source, only mapping defaults, which
+    // rank below "Runtime Values" (0). No configuration file of this service sets one of its keys,
+    // so the native image resolves the reload the service intends: the fetch starts with the TLS
+    // listener, from qits-certificates in this environment, every 10 minutes.
+    SmallRyeConfig config = nativeConfig(DEPLOYER);
+    for (String key : CLIENT_KEYS) {
+      ConfigValue value = config.getConfigValue(key);
+      assertTrue(
+          value.getValue() == null || value.getSourceOrdinal() == Integer.MIN_VALUE,
+          key + " comes from " + value.getSourceName() + ", not the library's mapping default");
+    }
+    ClientConfig client = config.getConfigMapping(ClientConfig.class);
+    assertEquals(Optional.empty(), client.enabled());
+    assertEquals(
+        "https://dev-qits-certificates:8443/certificates/api/public-certificate", client.url());
+    assertEquals(Duration.ofMinutes(10), client.poll());
+    assertEquals(Duration.ofSeconds(10), client.timeout());
+    // The TLS listener asks qits-ingress-core's TLS configuration, which the library replaces with
+    // its per-handshake key store under the same name.
+    assertEquals("qits-wildcard", config.getRawValue("quarkus.http.tls-configuration-name"));
+  }
+
+  @Test
+  void anOperatorSettingStillWinsInTheNativeImage() throws Exception {
+    // `qits deployments settings set` reaches the service as an environment variable (300).
+    Map<String, String> off = new HashMap<>(DEPLOYER);
+    off.put("QITS_CERTIFICATES_CLIENT_ENABLED", "false");
+    off.put("QITS_CERTIFICATES_CLIENT_POLL", "1m");
+    ClientConfig client = nativeConfig(off).getConfigMapping(ClientConfig.class);
+    assertEquals(Optional.of(false), client.enabled());
+    assertEquals(Duration.ofMinutes(1), client.poll());
+  }
+
   private static SmallRyeConfig nativeConfig(Map<String, String> environment) throws Exception {
     SmallRyeConfigBuilder builder =
         new SmallRyeConfigBuilder()
             .addDefaultInterceptors()
             .withSources(new PropertiesConfigSource(runtimeValues(), "Runtime Values", 0))
-            .withSources(new EnvConfigSource(environment, 300));
+            .withSources(new EnvConfigSource(environment, 300))
+            // Quarkus' own converter, as both builds have it: "10m" is not an ISO-8601 duration.
+            .withConverter(Duration.class, 200, new DurationConverter())
+            .withMapping(ClientConfig.class);
     for (ConfigSourceFactory factory : ServiceLoader.load(ConfigSourceFactory.class)) {
       if (factory.getClass().getName().startsWith("eu.wohlben.qits.")) {
         builder.withSources(factory);

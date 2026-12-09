@@ -189,8 +189,7 @@ binds: /var/run/docker.sock:/var/run/docker.sock
 # Direct ingress, release A (qits-3260): the deployer hands the service the platform certificate
 # (QITS_TLS_CERT_FILE, QITS_TLS_KEY_FILE, QITS_SERVED_HOSTS), and qits-ingress-core turns on TLS on
 # 443 and the gate on 8080 and 443. The edge still owns the name and proxies to 8080 with a bearer,
-# which the gate accepts. The cutover is a later release with `ingress: direct`. A swarm secret
-# never changes in a running task, so a renewed certificate takes a restart. Release this only once
+# which the gate accepts. The cutover is a later release with `ingress: direct`. Release this only once
 # a deployer with qits-3485 is live: an older one's self-update leaves out the certificate secrets.
 # Revert: delete these two lines, or set QITS_INGRESS_TLS_ENABLED=false with
 # `qits deployments settings set`.
@@ -199,4 +198,8 @@ tls: wildcard
 # network, through the WireGuard gateway or from the overlay. The edges no longer serve the name.
 # Back to the edge: remove this line and release.
 ingress: direct
-certificate_reload: restart
+# certificate_reload: memory (qits-3258): the service starts from the deployer's files, then
+# qits-certificates-client fetches each new certificate from qits-certificates and serves it from the
+# next handshake on, so the deployer does not redeploy it for a new certificate. Back to a redeploy
+# per certificate: set `restart` and release.
+certificate_reload: memory
