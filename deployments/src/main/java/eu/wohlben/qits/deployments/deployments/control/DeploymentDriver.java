@@ -275,6 +275,12 @@ public interface DeploymentDriver {
    */
   String INGRESS_LABEL = "qits.platform.deployments.ingress";
 
+  /**
+   * {@code takes_host_from: <application>} (qits-3560): the application whose host this direct
+   * service may claim beside it. Written only when stated.
+   */
+  String TAKES_HOST_FROM_LABEL = "qits.platform.deployments.takes-host-from";
+
   /** {@code public_name: true} (qits-3262). Written only when true. */
   String PUBLIC_NAME_LABEL = "qits.platform.deployments.public-name";
 

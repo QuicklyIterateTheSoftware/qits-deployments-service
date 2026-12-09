@@ -57,6 +57,7 @@ import java.util.regex.Pattern;
  * public_name: true                    # default false; qits-dns writes the host as a public name
  * dns_resolver: true                   # default false; the service IS a resolver, never given --dns
  * takes_over_publishes_from: qits-edge-private   # that application gives up the ports first
+ * takes_host_from: qits-artifacts      # may claim that application's host beside it (direct only)
  * certificate_reload: restart          # default memory; restart = redeployed for a new certificate
  * </pre>
  *
@@ -514,6 +515,14 @@ public final class DeploymentSpecParser {
   private static final String CERTIFICATE_RELOAD = "certificate_reload";
 
   /**
+   * The application whose host this one may claim beside it (qits-3560). A declaration, as {@code
+   * renamed_from} is: the deployer allows two {@code ingress: direct} claims of one host, or a
+   * direct claim of a platform label, only when one names the other here, and qits-dns answers the
+   * first by application name. Never for {@code idp}.
+   */
+  private static final String TAKES_HOST_FROM = "takes_host_from";
+
+  /**
    * The capabilities {@code cap_add} may grant. Closed, and one word long on purpose: every entry
    * is a privilege a repository's own review hands its container, and {@code NET_ADMIN} is the one
    * the platform has a reason for — wireguard-go in the private edge.
@@ -769,6 +778,7 @@ public final class DeploymentSpecParser {
     boolean publicName = false;
     boolean dnsResolver = false;
     String takesOverPublishesFrom = null;
+    String takesHostFrom = null;
     AccessShape.CertificateReload certificateReload = AccessShape.CertificateReload.UNSET;
     int ingressLine = 0;
     int certificateReloadLine = 0;
@@ -856,6 +866,13 @@ public final class DeploymentSpecParser {
             throw error(source, lineNumber, e.getMessage());
           }
         }
+        case TAKES_HOST_FROM -> {
+          try {
+            takesHostFrom = PdIdentifiers.requireName(value, TAKES_HOST_FROM);
+          } catch (RuntimeException e) {
+            throw error(source, lineNumber, e.getMessage());
+          }
+        }
         default ->
             throw error(
                 source,
@@ -932,6 +949,8 @@ public final class DeploymentSpecParser {
                     + DNS_RESOLVER
                     + ", "
                     + TAKES_OVER_PUBLISHES_FROM
+                    + ", "
+                    + TAKES_HOST_FROM
                     + " and "
                     + CERTIFICATE_RELOAD);
       }
@@ -994,6 +1013,22 @@ public final class DeploymentSpecParser {
               + "` needs `"
               + PUBLISHES
               + "` — there is no port to take over (qits-3259)");
+    }
+    if (takesHostFrom != null) {
+      String why = null;
+      if (takesHostFrom.equals(application)) {
+        why = "names the application itself";
+      } else if (host == null) {
+        why = "needs `" + HOST + "`: there is no host to take";
+      } else if (ingress != AccessShape.Ingress.DIRECT || publicName) {
+        why = "needs `" + INGRESS + ": direct` and no `" + PUBLIC_NAME + "`: only qits-dns can hand a"
+            + " name over, the edges cannot";
+      } else if ("idp".equals(host) || "qits-idp".equals(takesHostFrom)) {
+        why = "is never allowed for the identity provider";
+      }
+      if (why != null) {
+        throw new SpecException(source + ": `" + TAKES_HOST_FROM + "` " + why + " (qits-3560)");
+      }
     }
     if (takesOverPublishesFrom != null && takesOverPublishesFrom.equals(application)) {
       throw new SpecException(
@@ -1145,7 +1180,8 @@ public final class DeploymentSpecParser {
         imageDefaults,
         new DeploymentDriver.InheritedSettings(null, inheritSettings),
         new AccessShape(ingress, tlsWildcard, publicName, dnsResolver, takesOverPublishesFrom)
-            .withCertificateReload(certificateReload));
+            .withCertificateReload(certificateReload)
+            .withTakesHostFrom(takesHostFrom));
   }
 
   /**

@@ -6169,6 +6169,7 @@ class SwarmDeploymentDriverTest {
             "qits.platform.deployments.public-claims",
             "qits.platform.deployments.trust-anchors",
             "qits.platform.deployments.certificate-reload",
+            "qits.platform.deployments.takes-host-from",
             "qits.platform.deployments.served-hosts",
             "qits.platform.deployments.certificate-serial"),
         after(routed, "--label-rm"),
@@ -6185,6 +6186,7 @@ class SwarmDeploymentDriverTest {
             "qits.platform.deployments.public-claims",
             "qits.platform.deployments.trust-anchors",
             "qits.platform.deployments.certificate-reload",
+            "qits.platform.deployments.takes-host-from",
             "qits.platform.deployments.served-hosts",
             "qits.platform.deployments.certificate-serial"),
         after(bare, "--label-rm"));
@@ -6630,6 +6632,24 @@ class SwarmDeploymentDriverTest {
     assertTrue(argv.stream().noneMatch(token -> token.contains("/run/qits/tls")), argv.toString());
     assertTrue(argv.stream().noneMatch(token -> token.contains("letsencrypt")), argv.toString());
     assertTrue(argv.stream().noneMatch(token -> token.startsWith("QITS_TLS_")), argv.toString());
+  }
+
+  @Test
+  void takesHostFromIsALabelThatAnUpdateRemovesWhenTheFileDropsIt() {
+    // qits-3560: the clash check reads the link off the live labels.
+    SwarmDeploymentDriver driver = driver();
+    DeploymentDriver.ServiceSpec linked =
+        spec().withAccess(DIRECT.withTakesHostFrom("qits-artifacts"));
+
+    List<String> argv = driver.buildCreateArgv(linked, "dev-qits-gateway", driver.collapse(linked));
+
+    assertTrue(
+        after(argv, "--label").contains("qits.platform.deployments.takes-host-from=qits-artifacts"),
+        argv.toString());
+    assertFalse(SwarmDeploymentDriver.absentLabels(linked).contains(DeploymentDriver.TAKES_HOST_FROM_LABEL));
+    assertTrue(
+        SwarmDeploymentDriver.absentLabels(spec().withAccess(DIRECT))
+            .contains(DeploymentDriver.TAKES_HOST_FROM_LABEL));
   }
 
   @Test

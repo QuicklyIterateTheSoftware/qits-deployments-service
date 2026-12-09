@@ -1982,6 +1982,30 @@ class DeploymentSpecParserTest {
   }
 
   @Test
+  void takesHostFromNeedsAHostAndDirectIngressAndNeverTheIdentityProvider() {
+    String direct = "exposure: private\nroutes: /artifacts\ningress: direct\ntls: wildcard\n";
+    assertEquals(
+        "qits-artifacts",
+        parse(direct + "host: registry\ntakes_host_from: qits-artifacts\n").access().takesHostFrom());
+    assertNull(parse(direct + "host: registry\n").access().takesHostFrom());
+    assertTrue(messageOf(direct + "takes_host_from: qits-artifacts\n").contains("needs `host`"));
+    assertTrue(
+        messageOf("exposure: private\nroutes: /a\nhost: registry\ntakes_host_from: qits-artifacts\n")
+            .contains("needs `ingress: direct`"));
+    assertTrue(
+        messageOf(direct + "host: registry\npublic_name: true\ntakes_host_from: qits-artifacts\n")
+            .contains("needs `ingress: direct`"));
+    assertTrue(
+        messageOf(direct + "host: idp\ntakes_host_from: qits-x\n").contains("never allowed"));
+    assertTrue(
+        messageOf(direct + "host: login\ntakes_host_from: qits-idp\n").contains("never allowed"));
+    assertTrue(
+        messageOf("application: qits-a\n" + direct + "host: a\ntakes_host_from: qits-a\n")
+            .contains("names the application itself"));
+    assertTrue(messageOf(direct + "host: a\ntakes_host_from: Bad_Name\n").contains("line 6"));
+  }
+
+  @Test
   void theQitsPublicFileParses() {
     // qits-3262's own deployments.yml shape: private, an ingress-mode publish, a public name.
     DeploymentSpec spec =

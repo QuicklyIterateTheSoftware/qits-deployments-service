@@ -99,6 +99,7 @@ tls: wildcard                        # the service serves TLS itself: the certif
 public_name: true                    # qits-public only: qits-dns writes its host as a public name
 dns_resolver: true                   # the service IS a resolver (qits-dns): never handed --dns
 takes_over_publishes_from: qits-edge-private   # that application gives up these ports first
+takes_host_from: qits-artifacts      # direct only: may claim that application's host beside it
 certificate_reload: restart          # needs tls: wildcard; memory: the service reloads it itself; absent: as restart
 ```
 
@@ -150,6 +151,14 @@ then nothing changes.
   re-applies the services that resolve through it. Resolver drift on a live service is applied by a
   rolling `--dns-rm`/`--dns-add` update; a recreate only when the order docker sorts the list into
   would not put the resolver first.
+- `takes_host_from: <application>` (qits-3560; needs `host`, `ingress: direct`, no `public_name`;
+  never for `idp`) is the label `qits.platform.deployments.takes-host-from` and the one way two
+  applications of an environment may claim one host. The deployment is not refused when the named
+  application claims the same host, also `ingress: direct`, and that holds for a platform label
+  (`registry`) too. qits-dns answers the first of the two by application name, and the private route
+  table lists the host for that one only. So a successor deploys beside its predecessor and takes
+  the name when the predecessor stops declaring it; a rollback of the predecessor takes it back.
+  Without the link, or with an edge-served claimant, the clash check refuses as before.
 - `takes_over_publishes_from: <application>` (needs `publishes`): after the image is pulled, the
   named application's service drops each of these ports (`--publish-rm`, start-first, 2 s stop grace)
   and its old task is waited for (at most 5 minutes); only then does this service get the ports. Its
