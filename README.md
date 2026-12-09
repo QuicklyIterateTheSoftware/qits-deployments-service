@@ -272,7 +272,9 @@ a redeploy of the live version when either differs, at most once per change in 3
 `image:` names the image pulled (`qits/<image>:<version>`) and defaults to the application name, so
 every file today pulls what it always pulled. `cap_add:` grants Linux capabilities without the `CAP_`
 prefix, out of a closed list that is `NET_ADMIN` alone; it reaches `--cap-add` on the create and the
-update (idempotent), and a cap no longer declared is logged, never dropped. `sysctls:` sets kernel parameters in the container's network namespace, comma-separated
+update (idempotent), and a cap no longer declared is logged, never dropped. qits-public uses it
+(qits-3523) to lock its own egress at start. The deployer never sets `--user`: every service runs
+as its image's `USER`. `sysctls:` sets kernel parameters in the container's network namespace, comma-separated
 `<name>=<value>` pairs out of a closed list that only turns forwarding off —
 `net.ipv4.ip_forward=0`, `net.ipv4.conf.all.forwarding=0`, `net.ipv6.conf.all.forwarding=0` — because
 a container reads the host's `ip_forward=1` with `/proc/sys` read-only, and a userspace WireGuard
@@ -988,13 +990,26 @@ file claims nothing and never fails the deployment.
 version: 1
 claims:
   - prefix: /onboarding/api/redeem   # /seg(/seg)*, segments [a-z0-9][a-z0-9._-]*, no trailing slash
+    cookies: [state, sid]            # optional: cookie names the service may set under the prefix
 ```
 
-`/`, `/q` and `/.well-known` are qits-public's own and refused. **`GET
-/deployments/api/public-claims`** (`getPublicClaims`; `qits:system`, `qits:admin`, `qits:agent`)
-answers the table (`PublicClaimTables`): `{version, claims[{principal, application, environment,
-deployedVersion, prefix}], refused[{principal, application, environment, deployedVersion,
-reason}]}`, with the version as the `ETag` and `304` for a matching `If-None-Match`. It is built
+qits-public keeps these prefixes, and anything under them, for itself: `/`, `/q`, `/.well-known`,
+`/auth`, `/idp`, `/authorize`, `/token`, `/oauth`, `/oauth2`, `/oidc` (its own list). A file that
+claims one is refused, and the message names it. `/tokens` is free; `/token/x` is not.
+
+`cookies:` (qits-3523) lists the cookie names qits-public lets the service set; it drops every
+other name. A name is 1 to 32 of `A-Z a-z 0-9 _ -`, starts with a letter or digit, comes once per
+prefix, and is not `qits-session` or `qits-device` (in any case, `_` read as `-`). A file that
+breaks this is refused. qits-public also allows at most 4 names per application over all its
+prefixes and 31 in a table. A release that would pass either limit fails before it is registered,
+with a message that names the limit and the applications that hold names; the table keeps the
+version before. While two versions of an application run, a prefix they share carries the names of
+both.
+
+**`GET /deployments/api/public-claims`** (`getPublicClaims`; `qits:system`, `qits:admin`,
+`qits:agent`) answers the table (`PublicClaimTables`): `{version, claims[{principal, application,
+environment, deployedVersion, prefix, cookies}], refused[{principal, application, environment,
+deployedVersion, reason}]}` (`cookies` only when there are some, as qits-public reads it), with the version as the `ETag` and `304` for a matching `If-None-Match`. It is built
 from the ACTIVE versions plus those still QUEUED or STARTING, so a start-first task's new prefix is
 granted. Prefixes may not overlap across applications in an environment (equal, or one a
 segment-prefix of the other); the holder in the stored table wins, then the older deployment, and

@@ -4582,6 +4582,57 @@ class SwarmDeploymentDriverTest {
   }
 
   @Test
+  void qitsPublicGetsNetAdminItsHostPortStopFirstAndNoUserOfOurs() {
+    // qits-3523: the host locks its own egress at start. It needs NET_ADMIN (cap_add), its port 443
+    // in host mode, and a stop-first update; it runs as its image's user, so the deployer must set
+    // none (it never sets --user on any service).
+    DeploymentDriver.ServiceSpec base = isolatedPublicHost();
+    DeploymentDriver.ServiceSpec spec =
+        new DeploymentDriver.ServiceSpec(
+                base.environmentId(),
+                base.environmentName(),
+                base.applicationId(),
+                base.applicationName(),
+                base.deploymentId(),
+                base.commitSha(),
+                base.version(),
+                base.deploymentName(),
+                base.wireAlias(),
+                base.networks(),
+                base.imageRef(),
+                base.healthPath(),
+                base.healthCmd(),
+                base.availableOnEnv(),
+                DeploymentDriver.UpdateOrder.STOP_FIRST,
+                DeploymentDriver.PublishMode.HOST,
+                base.resources(),
+                base.volumes(),
+                base.stopGracePeriod(),
+                new DeclaredShape(List.of(), List.of("443:8443"), List.of(), List.of("NET_ADMIN")),
+                base.renamedFrom(),
+                base.takesOverPredecessor(),
+                DeploymentDriver.Exposure.ISOLATED)
+            .withResources(base.resources())
+            .withAccess(base.access());
+    SwarmDeploymentDriver driver = driver();
+
+    List<String> create = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+    assertEquals(List.of("NET_ADMIN"), afterEach(create, "--cap-add"), create.toString());
+    assertTrue(
+        create.containsAll(List.of("--publish", "published=443,target=8443,mode=host")),
+        create.toString());
+    assertTrue(create.containsAll(List.of("--update-order", "stop-first")), create.toString());
+    for (String flag : List.of("--user", "-u", "--group", "--cap-drop")) {
+      assertFalse(create.contains(flag), flag + " in " + create);
+    }
+
+    List<String> update = driver.buildUpdateArgv(spec, "dev-qits-gateway");
+    assertEquals(List.of("NET_ADMIN"), afterEach(update, "--cap-add"), update.toString());
+    assertTrue(update.containsAll(List.of("--update-order", "stop-first")), update.toString());
+    assertFalse(update.contains("--user"), update.toString());
+  }
+
+  @Test
   void anIsolatedServiceAlreadyOnNoNetworkIsAPlainUpdate() {
     SwarmDeploymentDriver driver = driver();
     scriptLiveNetworks("");

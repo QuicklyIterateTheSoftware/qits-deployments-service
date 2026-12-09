@@ -3,50 +3,91 @@ package eu.wohlben.qits.deployments.deployments.control;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
  * The strict reader of {@code .config/qits/public.yml} (qits-3262 C1): the path prefixes an
- * application may claim on qits-public, at {@code https://public.qits.<domain>/<prefix>}.
+ * application may claim on qits-public, at {@code https://public.qits.<domain>/<prefix>}, and the
+ * cookie names it may set under each (qits-3523).
  *
  * <pre>
  * version: 1
  * claims:
  *   - prefix: /onboarding/api/redeem   # /seg(/seg)*, segments [a-z0-9][a-z0-9._-]*, no trailing slash
+ *     cookies: [state, sid]            # optional; names qits-public lets the service set
  * </pre>
  *
  * <p>A line reader, like {@link EgressDeclarationParser} and for its reason. It reads the block form
  * above and {@code claims: []}. Every rule refuses the whole file: {@code version} must be {@code
  * 1}, unknown keys are refused at every level, a key twice is refused, a prefix twice is refused,
- * and the prefixes {@link #RESERVED} (qits-public's own) are refused. What a refusal costs is
- * {@link PublicDeclarations}' decision: the release still deploys, and that version claims nothing.
+ * the prefixes {@link #RESERVED} (qits-public's own) are refused, and so is a cookie name qits-public
+ * would refuse. What a refusal costs is {@link PublicDeclarations}' decision: the release still
+ * deploys, and that version claims nothing. The cookie limits (per application and in all) are the
+ * table's ({@link PublicClaimTables}), because they count over versions and applications.
  */
 public final class PublicDeclarationParser {
 
   static final String VERSION = "1";
 
-  /** qits-public's own prefixes: an application may claim none of them, nor anything below. */
-  public static final List<String> RESERVED = List.of("/", "/q", "/.well-known");
+  /**
+   * qits-public's own prefixes: an application may claim none of them, nor anything below. The
+   * host's list ({@code internal/routing} of qits-public-service), in its order. A prefix is
+   * reserved when it equals one or starts with one followed by {@code /}; so {@code /tokens} is
+   * free and {@code /token/x} is not. The prefix grammar is lower case, so case never matters.
+   */
+  public static final List<String> RESERVED =
+      List.of(
+          "/",
+          "/q",
+          "/.well-known",
+          "/auth",
+          "/idp",
+          "/authorize",
+          "/token",
+          "/oauth",
+          "/oauth2",
+          "/oidc");
+
+  /** A cookie name qits-public accepts: 1 to 32 of {@code A-Z a-z 0-9 _ -}, not starting with _ or -. */
+  private static final Pattern COOKIE = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_-]{0,31}");
+
+  /**
+   * The platform's login cookies. No claim may name one, in any case and with {@code _} for
+   * {@code -}: the client libraries drop them, and qits-public refuses a table that names one.
+   */
+  static final List<String> PLATFORM_COOKIES = List.of("qits-session", "qits-device");
+
+  /** One claimed prefix and the cookie names the service may set under it (none: empty). */
+  public record Claim(String prefix, List<String> cookies) {
+    public Claim {
+      cookies = cookies == null ? List.of() : List.copyOf(cookies);
+    }
+  }
 
   private static final Pattern PREFIX = Pattern.compile("(/[a-z0-9][a-z0-9._-]*)+");
 
   private static final Set<String> TOP_KEYS = Set.of("version", "claims");
 
+  private static final String COOKIES = "cookies";
+
   private PublicDeclarationParser() {}
 
   /**
-   * The prefixes in file order: empty for {@code claims: []}.
+   * The claims in file order: empty for {@code claims: []}.
    *
    * @param source how the file is named back to a reader, in every refusal
    * @throws SpecException naming the file and, where there is one, the line
    */
-  public static List<String> parse(String yaml, String source) {
+  public static List<Claim> parse(String yaml, String source) {
     String version = null;
     boolean claimsSeen = false;
     boolean inClaims = false;
     Set<String> topSeen = new HashSet<>();
     List<String> prefixes = new ArrayList<>();
+    List<List<String>> cookies = new ArrayList<>();
+    boolean cookiesSeen = false;
     String[] lines = yaml == null ? new String[0] : yaml.split("\n", -1);
     for (int i = 0; i < lines.length; i++) {
       int lineNumber = i + 1;
@@ -91,7 +132,24 @@ public final class PublicDeclarationParser {
         throw error(source, lineNumber, "an indented line belongs under `claims:`");
       }
       if (!line.startsWith("- ")) {
-        throw error(source, lineNumber, "each claim is one `- prefix: /…` line");
+        // A second key of the claim above it: only `cookies:`.
+        int keyEnd = line.indexOf(':');
+        String key = keyEnd < 1 ? line : line.substring(0, keyEnd).strip();
+        if (prefixes.isEmpty() || keyEnd < 1) {
+          throw error(source, lineNumber, "each claim starts with one `- prefix: /…` line");
+        }
+        if (!key.equals(COOKIES)) {
+          throw error(source, lineNumber, "unknown claim key `" + key + "` — only prefix and cookies");
+        }
+        if (cookiesSeen) {
+          throw error(source, lineNumber, "duplicate key `cookies`");
+        }
+        cookiesSeen = true;
+        String prefix = prefixes.get(prefixes.size() - 1);
+        cookies.set(
+            cookies.size() - 1,
+            cookieNames(line.substring(keyEnd + 1).strip(), prefix, source, lineNumber));
+        continue;
       }
       String entry = line.substring(2).strip();
       int colon = entry.indexOf(':');
@@ -112,15 +170,25 @@ public final class PublicDeclarationParser {
                 + "` is not a prefix: /seg(/seg)*, each segment [a-z0-9][a-z0-9._-]*, no trailing"
                 + " slash");
       }
-      for (String reserved : RESERVED) {
-        if (overlaps(prefix, reserved) && !reserved.equals("/")) {
-          throw error(source, lineNumber, "`" + prefix + "` is reserved for qits-public");
-        }
+      String reserved = reservedPrefixOf(prefix);
+      if (reserved != null) {
+        throw error(
+            source,
+            lineNumber,
+            "`"
+                + prefix
+                + "` is reserved for qits-public: it is `"
+                + reserved
+                + "` or under it (reserved: "
+                + String.join(", ", RESERVED)
+                + ")");
       }
       if (prefixes.contains(prefix)) {
         throw error(source, lineNumber, "`" + prefix + "` is claimed twice");
       }
       prefixes.add(prefix);
+      cookies.add(List.of());
+      cookiesSeen = false;
     }
     if (version == null) {
       throw new SpecException(source + ": `version: 1` is required");
@@ -131,7 +199,61 @@ public final class PublicDeclarationParser {
     if (!claimsSeen) {
       throw new SpecException(source + ": `claims` is required (write `claims: []` for none)");
     }
-    return List.copyOf(prefixes);
+    List<Claim> claims = new ArrayList<>();
+    for (int i = 0; i < prefixes.size(); i++) {
+      claims.add(new Claim(prefixes.get(i), cookies.get(i)));
+    }
+    return List.copyOf(claims);
+  }
+
+  /** The reserved prefix {@code prefix} is or lies under, or null: the host's rule. */
+  public static String reservedPrefixOf(String prefix) {
+    for (String reserved : RESERVED) {
+      if (prefix.equals(reserved) || (!reserved.equals("/") && prefix.startsWith(reserved + "/"))) {
+        return reserved;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Whether qits-public refuses {@code name} as a claim's cookie: the grammar, or a platform login
+   * cookie's name after lower-casing and {@code _} to {@code -}. Null when it is fine, else why.
+   */
+  public static String cookieNameProblem(String name) {
+    if (!COOKIE.matcher(name).matches()) {
+      return "`"
+          + name
+          + "` is not a cookie name: 1 to 32 of A-Z a-z 0-9 _ -, starting with a letter or digit";
+    }
+    if (PLATFORM_COOKIES.contains(name.toLowerCase(Locale.ROOT).replace('_', '-'))) {
+      return "`" + name + "` is a platform login cookie's name";
+    }
+    return null;
+  }
+
+  /** {@code [a, b]} or {@code []}: the cookie names of one claim. */
+  private static List<String> cookieNames(String value, String prefix, String source, int line) {
+    if (!value.startsWith("[") || !value.endsWith("]")) {
+      throw error(source, line, "`cookies` is a list like `[state, sid]`");
+    }
+    String inner = value.substring(1, value.length() - 1).strip();
+    List<String> names = new ArrayList<>();
+    if (inner.isEmpty()) {
+      return names;
+    }
+    for (String part : inner.split(",", -1)) {
+      String name = unquote(part.strip());
+      String problem = cookieNameProblem(name);
+      if (problem != null) {
+        throw error(source, line, problem);
+      }
+      if (names.contains(name)) {
+        throw error(source, line, "cookie `" + name + "` comes twice on `" + prefix + "`");
+      }
+      names.add(name);
+    }
+    return names;
   }
 
   /**

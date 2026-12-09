@@ -1,5 +1,6 @@
 package eu.wohlben.qits.deployments.deployments.dto;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import eu.wohlben.qits.deployments.deployments.entity.PdPublicClaimTable;
@@ -18,13 +19,32 @@ public record PublicClaimTableDto(long version, List<Claim> claims, List<Refused
     refused = refused == null ? List.of() : List.copyOf(refused);
   }
 
-  /** One granted prefix. {@code principal} is {@code application:<application>}. */
+  /**
+   * One granted prefix. {@code principal} is {@code application:<application>}. {@code cookies} are
+   * the names the service may set under the prefix (qits-3523); left out of the JSON when there are
+   * none, as qits-public writes it, so a table without cookies keeps its bytes and its digest.
+   */
   public record Claim(
       String principal,
       String application,
       String environment,
       String deployedVersion,
-      String prefix) {}
+      String prefix,
+      @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> cookies) {
+
+    public Claim {
+      cookies = cookies == null ? List.of() : List.copyOf(cookies);
+    }
+
+    public Claim(
+        String principal,
+        String application,
+        String environment,
+        String deployedVersion,
+        String prefix) {
+      this(principal, application, environment, deployedVersion, prefix, List.of());
+    }
+  }
 
   /** One refused file: none of its prefixes is granted, and the deployment goes on. */
   public record Refused(

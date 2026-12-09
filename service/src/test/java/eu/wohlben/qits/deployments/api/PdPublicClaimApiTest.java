@@ -108,6 +108,43 @@ class PdPublicClaimApiTest {
   }
 
   @Test
+  void declaredCookiesReachTheTableAndAVersionOverTheLimitIsRefusedBeforeItDeploys() {
+    // qits-3523: the names go into the claim as "cookies"; a version whose names would pass
+    // qits-public's limit of 4 per application fails before it is registered, and the table keeps
+    // the version before.
+    String token = token();
+    String environmentId = createEnvironment("public-cookies-" + token);
+    String application = "public-cookies-" + token;
+    specs.scriptText(
+        application,
+        SpecSource.PUBLIC_PATH,
+        "version: 1\nclaims:\n  - prefix: /c/" + token + "\n    cookies: [state, sid]\n");
+    release(application, "2026.1210.101502");
+    awaitActive(environmentId);
+    JsonPath table =
+        given().header("Authorization", SuiteBearers.platform()).when().get(PATH).jsonPath();
+    assertEquals(List.of("state", "sid"), table.getList("claims[0].cookies"), table.prettify());
+
+    specs.scriptText(
+        application,
+        SpecSource.PUBLIC_PATH,
+        "version: 1\nclaims:\n  - prefix: /c/" + token + "\n    cookies: [a, b, c]\n"
+            + "  - prefix: /d/" + token + "\n    cookies: [d, e]\n");
+    release(application, "2026.1210.101503");
+    String detail = awaitFailed(environmentId);
+    assertTrue(
+        detail.contains(
+            "public cookies over the limit: application:"
+                + application
+                + " would declare 5 cookie names, at most 4 per application"),
+        detail);
+    assertEquals(0, driver.applied().stream().filter(s -> "2026.1210.101503".equals(s.version())).count());
+    table = given().header("Authorization", SuiteBearers.platform()).when().get(PATH).jsonPath();
+    assertEquals("2026.1210.101502", table.getString("claims[0].deployedVersion"), table.prettify());
+    assertEquals(List.of("state", "sid"), table.getList("claims[0].cookies"), table.prettify());
+  }
+
+  @Test
   void qitsPublicAnOperatorAndAnAgentReadItAndNobodyElse() {
     for (String bearer :
         List.of(
@@ -151,6 +188,35 @@ class PdPublicClaimApiTest {
         .post("/deployments/api/events/software-released")
         .then()
         .statusCode(202);
+  }
+
+  private static String awaitFailed(String environmentId) {
+    long deadline = System.currentTimeMillis() + 15_000;
+    JsonPath page = null;
+    while (System.currentTimeMillis() < deadline) {
+      page =
+          given()
+              .header("Authorization", SuiteBearers.operator())
+              .when()
+              .get("/deployments/api/deployments?environmentId=" + environmentId)
+              .then()
+              .statusCode(200)
+              .extract()
+              .jsonPath();
+      List<String> statuses = page.getList("deployments.status");
+      int failed = statuses.indexOf("FAILED");
+      if (failed >= 0) {
+        return page.getString("deployments[" + failed + "].detail");
+      }
+      try {
+        Thread.sleep(50);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        break;
+      }
+    }
+    fail("no deployment into " + environmentId + " failed: " + (page == null ? "" : page.prettify()));
+    return null;
   }
 
   private static void awaitActive(String environmentId) {
