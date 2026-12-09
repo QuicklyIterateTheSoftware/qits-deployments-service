@@ -266,4 +266,191 @@ class EdgeRouteTablesTest {
         DeployService.servedOnlyByThePrivateEdge("qits-edge-private", priv, edge, routed),
         "an edge is no edge's upstream");
   }
+
+  // --- qits-3560: a direct-ingress host goes to the first claimant by application name ---
+
+  private static final Map<String, String> DIRECT = Map.of(DeploymentDriver.INGRESS_LABEL, "direct");
+
+  private static DeploymentDriver.LabelledService java(String host, Map<String, String> more) {
+    return service("dev-qits-artifacts", "qits-artifacts", "private", "/artifacts,/v2", host, more);
+  }
+
+  private static DeploymentDriver.LabelledService go(String host, Map<String, String> more) {
+    return service(
+        "dev-qits-artifacts-goservice", "qits-artifacts-goservice", "private", "/artifacts,/v2", host, more);
+  }
+
+  /** Application name → the host the private table lists for it ({@code "-"} for none). */
+  private static Map<String, String> privateHosts(DeploymentDriver.LabelledService... services) {
+    Map<String, String> hosts = new HashMap<>();
+    for (var application :
+        EdgeRouteTables.contentsOf(List.of(services), NAMES).get(EdgeRouteTables.PRIVATE).applications()) {
+      hosts.put(application.application(), application.browserHost() == null ? "-" : application.browserHost());
+    }
+    return hosts;
+  }
+
+  @Test
+  void twoDirectClaimantsOfOneHostListItForTheFirstByApplicationNameInEitherOrder() {
+    var expected = Map.of("qits-artifacts", "registry", "qits-artifacts-goservice", "-");
+
+    assertEquals(expected, privateHosts(java("registry", DIRECT), go("registry", DIRECT)));
+    assertEquals(expected, privateHosts(go("registry", DIRECT), java("registry", DIRECT)));
+
+    // The later claimant stays in the table with its routes; only the host is left out.
+    var later =
+        EdgeRouteTables.contentsOf(List.of(java("registry", DIRECT), go("registry", DIRECT)), NAMES)
+            .get(EdgeRouteTables.PRIVATE)
+            .applications()
+            .get(1);
+    assertEquals("qits-artifacts-goservice", later.application());
+    assertEquals(2, later.endpoints().size());
+    assertEquals("dev-qits-artifacts-goservice", later.endpoints().get(0).upstreamHost());
+  }
+
+  @Test
+  void aDirectAndANonDirectClaimantBothKeepTheHostSoTheEdgeStillRefusesTheTable() {
+    var both = Map.of("qits-artifacts", "registry", "qits-artifacts-goservice", "registry");
+
+    assertEquals(both, privateHosts(java("registry", DIRECT), go("registry", Map.of())));
+    assertEquals(both, privateHosts(java("registry", Map.of()), go("registry", DIRECT)));
+    assertEquals(both, privateHosts(java("registry", Map.of()), go("registry", Map.of())));
+    // public_name: qits-dns sends such a host to the edge, so it is not a direct claimant.
+    assertEquals(
+        both,
+        privateHosts(
+            java("registry", DIRECT),
+            go(
+                "registry",
+                Map.of(
+                    DeploymentDriver.INGRESS_LABEL, "direct",
+                    DeploymentDriver.PUBLIC_NAME_LABEL, "true"))));
+    // One edge-served claimant among three keeps today's refusal for all of them.
+    var third = service("dev-qits-x", "qits-x", "private", "/x", "registry", Map.of());
+    assertEquals(
+        Map.of("qits-artifacts", "registry", "qits-artifacts-goservice", "registry", "qits-x", "registry"),
+        privateHosts(java("registry", DIRECT), go("registry", DIRECT), third));
+  }
+
+  @Test
+  void whenTheFirstClaimantLetsGoTheSecondOwnsTheHostAndARollbackGivesItBack() {
+    // Release 3: the first claimant's new labels name another host. The second's labels are
+    // untouched, and the next build lists the host for it.
+    assertEquals(
+        Map.of("qits-artifacts", "registry-java", "qits-artifacts-goservice", "registry"),
+        privateHosts(java("registry-java", DIRECT), go("registry", DIRECT)));
+
+    // Rollback of the first claimant to a version that declares the host again: first by name wins.
+    assertEquals(
+        Map.of("qits-artifacts", "registry", "qits-artifacts-goservice", "-"),
+        privateHosts(java("registry", DIRECT), go("registry", DIRECT)));
+  }
+
+  @Test
+  void theHostRuleIsPerEnvironmentAndLeavesTheWithdrawnHostsAsDeclared() {
+    var contents =
+        EdgeRouteTables.contentsOf(List.of(java("registry", DIRECT), go("Registry", DIRECT)), NAMES);
+
+    // Host labels compare without case, as the edge and qits-dns read them.
+    assertNull(contents.get(EdgeRouteTables.PRIVATE).applications().get(1).browserHost());
+    // The public table's withdrawals still name the host for both: it is private whoever owns it.
+    assertEquals(
+        List.of("registry", "Registry"),
+        contents.get(EdgeRouteTables.PUBLIC).withdrawn().stream()
+            .map(EdgeRouteTableDto.Withdrawn::host)
+            .toList());
+
+    // The same host in another environment is another name.
+    var staging =
+        new DeploymentDriver.LabelledService(
+            "staging-qits-artifacts-goservice",
+            Map.of(
+                DeploymentDriver.APP_NAME_LABEL, "qits-artifacts-goservice",
+                DeploymentDriver.EXPOSURE_LABEL, "private",
+                DeploymentDriver.ROUTES_LABEL, "/artifacts",
+                DeploymentDriver.HOSTS_LABEL, "registry",
+                DeploymentDriver.INGRESS_LABEL, "direct"));
+    var applications =
+        EdgeRouteTables.contentsOf(List.of(java("registry", DIRECT), staging), NAMES)
+            .get(EdgeRouteTables.PRIVATE)
+            .applications();
+    assertEquals("registry", applications.get(0).browserHost());
+    assertEquals("registry", applications.get(1).browserHost());
+  }
+
+  @Test
+  void theCheckBeforeAnApplyReadsTheDeployingServicesIngressAsTheBuildDoes() {
+    // The clash check reads the deploying service from these labels. Without the ingress label
+    // the second claimant would look edge-served and be refused, though the table it leaves is legal.
+    var direct =
+        new EdgeRouteTables.Deploying(
+            "dev-qits-artifacts-goservice",
+            DEV_ID,
+            "qits-artifacts-goservice",
+            DeploymentDriver.Exposure.PRIVATE,
+            new DeploymentDriver.RouteLabels(List.of("registry"), List.of("/artifacts"), 8080, null, null),
+            new AccessShape(AccessShape.Ingress.DIRECT, true, false, false, null),
+            null);
+
+    var labelled = EdgeRouteTables.labelled(direct);
+    assertEquals("direct", labelled.label(DeploymentDriver.INGRESS_LABEL));
+    assertNull(labelled.label(DeploymentDriver.PUBLIC_NAME_LABEL));
+    assertEquals(
+        Map.of("qits-artifacts", "registry", "qits-artifacts-goservice", "-"),
+        privateHosts(java("registry", DIRECT), labelled));
+
+    var edgeServed =
+        new EdgeRouteTables.Deploying(
+            "dev-qits-x", DEV_ID, "qits-x", DeploymentDriver.Exposure.PRIVATE, direct.routing(), null, null);
+    assertNull(EdgeRouteTables.labelled(edgeServed).label(DeploymentDriver.INGRESS_LABEL));
+  }
+
+  /** The clash check's problems for {@code application}, off these services' labels. */
+  private static List<String> clashes(String application, DeploymentDriver.LabelledService... services) {
+    return EdgeRouteTables.problems(
+        EdgeRouteTables.hostClaims(List.of(services), NAMES), NAMES.values(), application);
+  }
+
+  @Test
+  void theClashCheckLetsASecondDirectClaimantTakeAPlatformNameItWillOwnLater() {
+    // Release 2 of the cutover: the Go service claims `registry` while the Java service holds it.
+    assertEquals(
+        List.of(), clashes("qits-artifacts-goservice", java("registry", DIRECT), go("registry", DIRECT)));
+    // A rollback of the Java service to a version that claims it again.
+    assertEquals(List.of(), clashes("qits-artifacts", java("registry", DIRECT), go("registry", DIRECT)));
+    // Release 3: the Java service lets go and the Go service is the only claimant.
+    assertEquals(
+        List.of(), clashes("qits-artifacts-goservice", java("registry-java", DIRECT), go("registry", DIRECT)));
+  }
+
+  @Test
+  void theClashCheckStillRefusesAnyEdgeServedClaimOfATakenHostOrAPlatformName() {
+    assertEquals(
+        List.of(
+            "the host `registry` is qits-artifacts's platform name, and qits-artifacts-goservice claims it",
+            "the dev host `registry` is claimed by both qits-artifacts and qits-artifacts-goservice"),
+        clashes("qits-artifacts-goservice", java("registry", DIRECT), go("registry", Map.of())));
+    assertEquals(
+        List.of("the dev host `registry` is claimed by both qits-artifacts and qits-artifacts-goservice"),
+        clashes("qits-artifacts-goservice", java("registry", Map.of()), go("registry", DIRECT)));
+    assertEquals(
+        List.of("the host `registry` is qits-artifacts's platform name, and qits-artifacts-goservice claims it"),
+        clashes("qits-artifacts-goservice", go("registry", Map.of())));
+    // A public_name service is sent to the edge by qits-dns, so it is not direct.
+    var publicName =
+        Map.of(DeploymentDriver.INGRESS_LABEL, "direct", DeploymentDriver.PUBLIC_NAME_LABEL, "true");
+    assertEquals(
+        List.of(
+            "the host `registry` is qits-artifacts's platform name, and qits-artifacts-goservice claims it",
+            "the dev host `registry` is claimed by both qits-artifacts and qits-artifacts-goservice"),
+        clashes("qits-artifacts-goservice", java("registry", DIRECT), go("registry", publicName)));
+    // A public service with an ingress label is not direct either.
+    var publicDirect =
+        service("dev-qits-x", "qits-x", "public", "/x", "registry", DIRECT);
+    assertEquals(
+        List.of(
+            "the host `registry` is qits-artifacts's platform name, and qits-x claims it",
+            "the dev host `registry` is claimed by both qits-artifacts and qits-x"),
+        clashes("qits-x", java("registry", DIRECT), publicDirect));
+  }
 }

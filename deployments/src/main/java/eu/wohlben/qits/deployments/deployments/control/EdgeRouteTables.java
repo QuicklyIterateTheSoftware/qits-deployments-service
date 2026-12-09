@@ -20,11 +20,14 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import org.jboss.logging.Logger;
 
 /**
@@ -142,7 +145,8 @@ public class EdgeRouteTables {
   /**
    * What a deployment is about to put on the runtime, as far as the tables care (qits-3186): the
    * service it applies to (its wire alias, which is the swarm service's name), its place, its
-   * exposure and routing labels, and the predecessor a rename retires, or null.
+   * exposure and routing labels, its access shape (null: {@code ingress: edge}, no public name), and
+   * the predecessor a rename retires, or null.
    */
   public record Deploying(
       String service,
@@ -150,6 +154,7 @@ public class EdgeRouteTables {
       String applicationName,
       DeploymentDriver.Exposure exposure,
       DeploymentDriver.RouteLabels routing,
+      AccessShape access,
       String renamedFrom) {
 
     public Deploying {
@@ -170,7 +175,9 @@ public class EdgeRouteTables {
    * POST /edge-route-table/check} made before, decided here: a host is claimed by one application
    * per environment, across both tables, since qits-dns serves every one of them; a host is no
    * environment name, which would hide that environment's door; and a platform label ({@link
-   * #PLATFORM_LABELS}) is only its own application's. A path is unique within its application
+   * #PLATFORM_LABELS}) is only its own application's. Not a problem (qits-3560): two private
+   * {@code ingress: direct} claims of one host, of which qits-dns answers the first by application
+   * name, nor a direct claim of a platform label, which qits-dns answers ahead of the label. A path is unique within its application
    * only (qits-3133), which the spec parser checks. Only a problem this deployment ADDS refuses:
    * one already there without it is someone else's, and is a WARN. The edges themselves are in no
    * table and never refused. Null too when the runtime cannot be read, as the edge's check went
@@ -213,8 +220,17 @@ public class EdgeRouteTables {
     return null;
   }
 
-  /** One application's host in one environment: what qits-dns composes a name from. */
-  record HostClaim(String environment, String application, String host) {}
+  /**
+   * One application's host in one environment: what qits-dns composes a name from. {@code direct}:
+   * a private {@code ingress: direct} service with no public name, whose host qits-dns answers with
+   * the service's own address, first by application name (qits-3560).
+   */
+  record HostClaim(String environment, String application, String host, boolean direct) {
+
+    HostClaim(String environment, String application, String host) {
+      this(environment, application, host, false);
+    }
+  }
 
   /**
    * Every host the services claim, one per (environment, application), in the order the tables
@@ -235,7 +251,10 @@ public class EdgeRouteTables {
       if (hosts.isEmpty() || environment == null) {
         continue;
       }
-      claims.putIfAbsent(environment + "\n" + app, new HostClaim(environment, app, hosts.get(0)));
+      boolean direct =
+          PRIVATE.equals(service.label(DeploymentDriver.EXPOSURE_LABEL)) && isDirect(service);
+      claims.putIfAbsent(
+          environment + "\n" + app, new HostClaim(environment, app, hosts.get(0), direct));
     }
     return List.copyOf(claims.values());
   }
@@ -253,7 +272,7 @@ public class EdgeRouteTables {
     }
     List<HostClaim> all = new ArrayList<>(claims);
     all.sort(Comparator.comparing(HostClaim::application));
-    Map<String, String> claimed = new LinkedHashMap<>();
+    Map<String, HostClaim> claimed = new LinkedHashMap<>();
     List<String> found = new ArrayList<>();
     for (HostClaim app : all) {
       String raw = app.host();
@@ -268,12 +287,16 @@ public class EdgeRouteTables {
             "the host `" + host + "` of " + name + " is an environment name, whose door it would hide");
       }
       String owner = PLATFORM_LABELS.get(host);
-      if (ours && owner != null && !owner.equals(name)) {
+      // A direct claim is answered by qits-dns ahead of the platform label (qits-3560).
+      if (ours && owner != null && !owner.equals(name) && !app.direct()) {
         found.add("the host `" + host + "` is " + owner + "'s platform name, and " + name + " claims it");
       }
-      String incumbent = claimed.putIfAbsent(app.environment() + "\n" + host, name);
+      HostClaim first = claimed.putIfAbsent(app.environment() + "\n" + host, app);
+      String incumbent = first == null ? null : first.application();
+      // Two direct claims are legal: the first by application name holds the host (qits-3560).
       if (incumbent != null
           && !incumbent.equals(name)
+          && !(first.direct() && app.direct())
           && (ours || incumbent.equals(application))) {
         found.add(
             "the "
@@ -310,6 +333,14 @@ public class EdgeRouteTables {
     for (String label : deploying.routing().labels()) {
       int equals = label.indexOf('=');
       labels.put(label.substring(0, equals), label.substring(equals + 1));
+    }
+    // The two access labels the host rule reads (qits-3560), written as the driver writes them.
+    AccessShape access = deploying.access();
+    if (access != null && access.ingressWire() != null) {
+      labels.put(DeploymentDriver.INGRESS_LABEL, access.ingressWire());
+    }
+    if (access != null && access.publicName()) {
+      labels.put(DeploymentDriver.PUBLIC_NAME_LABEL, "true");
     }
     return new DeploymentDriver.LabelledService(deploying.service(), labels);
   }
@@ -397,6 +428,14 @@ public class EdgeRouteTables {
   /**
    * Both tables' contents from the labels — static, so every rule is asserted without a boot.
    *
+   * <p><b>A direct-ingress host goes to the first claimant by application name</b> (qits-3560).
+   * When two or more private {@code ingress: direct} applications of one environment declare the
+   * same host, the private table lists the host for the first by application name only; the others
+   * are listed without a host. This is the rule qits-dns answers such a name by, so the table and
+   * the DNS answer name the same owner. A second claimant deploys, and owns the name from the first
+   * rebuild after the first claimant stops declaring it. If any claimant is not direct, every
+   * claimant keeps its host and the edge refuses the table, as before.
+   *
    * @param environmentNames environment id → name, which the {@code environment} label does not
    *     carry; a service whose id is unknown falls back to its own name minus {@code -<app>}
    */
@@ -405,6 +444,7 @@ public class EdgeRouteTables {
     Map<String, EdgeRouteTableDto.Application> publicApps = new LinkedHashMap<>();
     Map<String, EdgeRouteTableDto.Application> privateApps = new LinkedHashMap<>();
     Map<String, EdgeRouteTableDto.Withdrawn> withdrawn = new LinkedHashMap<>();
+    Set<String> direct = new HashSet<>();
     for (DeploymentDriver.LabelledService service : ordered(services, environmentNames)) {
       String app = service.label(DeploymentDriver.APP_NAME_LABEL);
       if (isEdgeApplication(app)) {
@@ -451,9 +491,13 @@ public class EdgeRouteTables {
         publicApps.put(key, application);
       } else {
         privateApps.put(key, application);
+        if (isDirect(service)) {
+          direct.add(key);
+        }
         withdrawn.put(key, new EdgeRouteTableDto.Withdrawn(environment, app, host, exposure));
       }
     }
+    firstDirectClaimantKeepsTheHost(privateApps, direct);
     Map<String, Content> contents = new LinkedHashMap<>();
     contents.put(PUBLIC, new Content(sorted(publicApps), sortedWithdrawn(withdrawn)));
     contents.put(PRIVATE, new Content(sorted(privateApps), List.of()));
@@ -485,6 +529,58 @@ public class EdgeRouteTables {
     List<DeploymentDriver.LabelledService> candidates = new ArrayList<>(byAlias);
     candidates.addAll(others);
     return candidates;
+  }
+
+  /**
+   * Whether qits-dns answers this private service's host with the service's own address:
+   * {@code ingress: direct} and no {@code public_name}, which qits-dns sends to the edge.
+   */
+  private static boolean isDirect(DeploymentDriver.LabelledService service) {
+    return "direct".equalsIgnoreCase(service.label(DeploymentDriver.INGRESS_LABEL))
+        && !"true".equalsIgnoreCase(service.label(DeploymentDriver.PUBLIC_NAME_LABEL));
+  }
+
+  /**
+   * The host rule of {@link #contentsOf} (qits-3560). {@code privateApps} is keyed {@code
+   * environment\napplication}; {@code direct} holds the keys of the direct-ingress ones. Where every
+   * claimant of one environment's host is direct, all but the first by application name lose the
+   * host in the table. The order is {@link String#compareTo}, as qits-dns sorts.
+   */
+  private static void firstDirectClaimantKeepsTheHost(
+      Map<String, EdgeRouteTableDto.Application> privateApps, Set<String> direct) {
+    Map<String, List<String>> claimants = new HashMap<>();
+    for (Map.Entry<String, EdgeRouteTableDto.Application> entry : privateApps.entrySet()) {
+      EdgeRouteTableDto.Application application = entry.getValue();
+      if (application.browserHost() != null) {
+        String host = application.browserHost().toLowerCase(Locale.ROOT);
+        claimants
+            .computeIfAbsent(application.environment() + "\n" + host, ignored -> new ArrayList<>())
+            .add(entry.getKey());
+      }
+    }
+    for (List<String> keys : claimants.values()) {
+      if (keys.size() < 2 || !direct.containsAll(keys)) {
+        continue;
+      }
+      keys.sort(Comparator.comparing(key -> privateApps.get(key).application()));
+      EdgeRouteTableDto.Application first = privateApps.get(keys.get(0));
+      for (String key : keys.subList(1, keys.size())) {
+        EdgeRouteTableDto.Application later = privateApps.get(key);
+        LOG.debugf(
+            "%s %s also declares the host `%s`; %s is first by name and keeps it",
+            later.environment(), later.application(), later.browserHost(), first.application());
+        privateApps.put(
+            key,
+            new EdgeRouteTableDto.Application(
+                later.environment(),
+                later.application(),
+                later.exposure(),
+                null,
+                later.apiDocsPath(),
+                later.endpoints(),
+                later.navigation()));
+      }
+    }
   }
 
   private static String environmentOf(

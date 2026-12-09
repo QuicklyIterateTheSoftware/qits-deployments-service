@@ -4312,6 +4312,7 @@ public class DeployService implements ReleaseAnnouncements {
                 plan.applicationName(),
                 plan.exposure(),
                 plan.routeLabels(),
+                plan.access(),
                 plan.renamedFrom()));
     if (hostClash != null) {
       finish(deploymentId, target, PdDeploymentStatus.FAILED, hostClash);
