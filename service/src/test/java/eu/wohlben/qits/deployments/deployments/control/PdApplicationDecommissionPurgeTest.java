@@ -3,6 +3,7 @@ package eu.wohlben.qits.deployments.deployments.control;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -10,10 +11,14 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import eu.wohlben.qits.deployments.api.SuiteBearers;
 import eu.wohlben.qits.deployments.deployments.entity.PdDecommission;
 import eu.wohlben.qits.deployments.deployments.entity.PdDeployment;
+import eu.wohlben.qits.deployments.deployments.entity.PdDeploymentRequest;
 import eu.wohlben.qits.deployments.deployments.entity.PdDeploymentStatus;
 import eu.wohlben.qits.deployments.deployments.entity.PdOwedRelease;
+import eu.wohlben.qits.deployments.deployments.entity.PdQualityGate;
+import eu.wohlben.qits.deployments.environments.error.ConflictException;
 import eu.wohlben.qits.deployments.deployments.persistence.PdDecommissionRepository;
 import eu.wohlben.qits.deployments.deployments.persistence.PdDeploymentRepository;
+import eu.wohlben.qits.deployments.deployments.persistence.PdDeploymentRequestRepository;
 import eu.wohlben.qits.deployments.deployments.persistence.PdOwedReleaseRepository;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import io.quarkus.test.junit.QuarkusTest;
@@ -46,6 +51,8 @@ public class PdApplicationDecommissionPurgeTest {
   @Inject PdOwedReleaseRepository owedReleases;
   @Inject PdDecommissionRepository decommissions;
   @Inject FakeArtifactPurge artifacts;
+  @Inject ApplicationRetirement retirement;
+  @Inject PdDeploymentRequestRepository requests;
 
   @BeforeEach
   void reset() {
@@ -436,5 +443,73 @@ public class PdApplicationDecommissionPurgeTest {
   private List<PdDeployment> rowsOf(String applicationName) {
     return QuarkusTransaction.requiringNew()
         .call(() -> deployments.listByApplicationNewestFirst(applicationName));
+  }
+
+  private void heldRequest(String applicationName, String environmentId) {
+    QuarkusTransaction.requiringNew()
+        .run(
+            () -> {
+              PdDeploymentRequest row = new PdDeploymentRequest();
+              row.id = UUID.randomUUID().toString();
+              row.applicationName = applicationName;
+              row.version = "2026.1209.1";
+              row.environmentId = environmentId;
+              row.deployHold = true;
+              row.qualityGate = PdQualityGate.UNMET;
+              row.gateDetail = "held for approval";
+              row.createdAt = Instant.now();
+              requests.persist(row);
+            });
+  }
+
+  @Test
+  public void aNeverDeployedNameWithAHeldRequestIsRefusedRatherThanPurged() {
+    // A first deployment waiting for approval has no deployment row yet; its image must stay.
+    heldRequest("purge-held", "env-purge-held-tier");
+
+    given()
+        .header("Authorization", SuiteBearers.operator())
+        .contentType(ContentType.JSON)
+        .body("{\"repositories\":[\"purge-held-service\"]}")
+        .when()
+        .post(APPLICATIONS + TIER + ":purge-held/decommission")
+        .then()
+        .statusCode(409)
+        .body("message", Matchers.containsString("waiting for approval"))
+        .body("message", Matchers.containsString("env-purge-held-tier"));
+
+    assertEquals(List.of(), artifacts.callsFor("purge-held"));
+    assertEquals(List.of(), runsOf("purge-held"));
+  }
+
+  @Test
+  public void aDeploymentThatArrivesBeforeThePurgeCallStopsIt() {
+    // settle() saw nothing; then a deployment row arrives before the purge is called.
+    ApplicationRetirement.Retired nothingSettled =
+        new ApplicationRetirement.Retired(
+            TIER + ":purge-late", "purge-late", TIER, null, null, List.of(), List.of());
+    failedRow("purge-late");
+
+    ConflictException refused =
+        assertThrows(
+            ConflictException.class,
+            () -> retirement.purge(nothingSettled, null, List.of("purge-late-service")));
+    assertTrue(refused.getMessage().contains("has deployments in"), refused.getMessage());
+    assertEquals(List.of(), artifacts.callsFor("purge-late"));
+    assertEquals(List.of(), runsOf("purge-late"));
+  }
+
+  @Test
+  public void aHeldRequestThatArrivesBeforeThePurgeCallStopsItToo() {
+    ApplicationRetirement.Retired nothingSettled =
+        new ApplicationRetirement.Retired(
+            TIER + ":purge-late-held", "purge-late-held", TIER, null, null, List.of(), List.of());
+    heldRequest("purge-late-held", TIER);
+
+    assertThrows(
+        ConflictException.class,
+        () -> retirement.purge(nothingSettled, null, List.of("purge-late-held-service")));
+    assertEquals(List.of(), artifacts.callsFor("purge-late-held"));
+    assertEquals(List.of(), runsOf("purge-late-held"));
   }
 }

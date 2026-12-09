@@ -27,6 +27,20 @@ public class PdDeploymentRequestRepository
   }
 
   /**
+   * The tiers where a request of this application waits for its gate: held for approval, not yet
+   * approved or declined. Such a request has no deployment row yet (qits-3629).
+   */
+  public List<String> environmentsWithUnsettledRequests(String applicationName) {
+    return getEntityManager()
+        .createQuery(
+            "select distinct r.environmentId from PdDeploymentRequest r"
+                + " where r.applicationName = :applicationName and r.gateSettledAt is null",
+            String.class)
+        .setParameter("applicationName", applicationName)
+        .getResultList();
+  }
+
+  /**
    * The newest request of {@code applicationName} that names its repository by NAME (V30 on) and
    * whose deployment went live: the repository the application is bound to (qits-3259). A request
    * that never ran — refused, failed, held — binds nothing, so a refused squatter cannot take the

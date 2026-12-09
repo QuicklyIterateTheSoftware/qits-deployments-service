@@ -426,7 +426,7 @@ public class PdApplicationController {
   @APIResponse(responseCode = "200", description = "Retired; the rows it settled and the artifacts it purged are named. For a name never deployed, only the purge ran: no current deployment, no settled rows")
   @APIResponse(responseCode = "400", description = "Not an application id, or a repository that is not a repository name")
   @APIResponse(responseCode = "404", description = "Nothing has ever been deployed for this application, and the body names no repository")
-  @APIResponse(responseCode = "409", description = "It is still deployed, or the deploy worker still has work for it, or it was never deployed here but has deployments in another tier")
+  @APIResponse(responseCode = "409", description = "It is still deployed, or the deploy worker still has work for it, or it was never deployed here but has deployments or a request waiting for approval elsewhere")
   @APIResponse(responseCode = "502", description = "Retired, but qits-artifacts could not purge its artifacts; call again to retry")
   public RetirementResponse decommission(
       @PathParam("applicationId") String applicationId,

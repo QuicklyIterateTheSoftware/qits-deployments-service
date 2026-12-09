@@ -496,8 +496,10 @@ Seven things about it:
   `qits:system`, so this door is the only way in. No row is relabelled: the run calls the purge and
   writes its `pd_decommission` row with the tier the id names (no migration: the table already fits),
   and answers `currentDeploymentId`/`previousStatus` null and `decommissionedIds` empty. With no
-  repository named it stays 404. A 409 when the name has deployment rows in another tier: the id is
-  then likely a typo, and the purge is per name.
+  repository named it stays 404. A 409 when the name has deployment rows in any tier, or a request
+  waiting for approval (gate not settled, so no deployment row yet): the id is then likely a typo
+  or a first deployment is coming, and the purge is per name. The check runs again just before the
+  purge call.
 - **It does NOT touch `pd_service`.** The catalogue is derived and `DELETE /services/{name}` is the
   operator's deliberate act on it — a shipped door with its own argument. Folding it in would have
   this one quietly turn a retired application into a row the client labels "no longer tracked",

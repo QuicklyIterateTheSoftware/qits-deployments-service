@@ -930,8 +930,8 @@ paths:
             \ body names no repository"
         "409":
           description: "It is still deployed, or the deploy worker still has work\
-            \ for it, or it was never deployed here but has deployments in another\
-            \ tier"
+            \ for it, or it was never deployed here but has deployments or a request\
+            \ waiting for approval elsewhere"
         "502":
           description: "Retired, but qits-artifacts could not purge its artifacts;\
             \ call again to retry"

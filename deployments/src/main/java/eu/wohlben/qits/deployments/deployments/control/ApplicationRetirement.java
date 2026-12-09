@@ -11,6 +11,7 @@ import eu.wohlben.qits.deployments.deployments.entity.PdDeployment;
 import eu.wohlben.qits.deployments.deployments.entity.PdDeploymentStatus;
 import eu.wohlben.qits.deployments.deployments.persistence.PdDecommissionRepository;
 import eu.wohlben.qits.deployments.deployments.persistence.PdDeploymentRepository;
+import eu.wohlben.qits.deployments.deployments.persistence.PdDeploymentRequestRepository;
 import eu.wohlben.qits.deployments.deployments.persistence.PdOwedReleaseRepository;
 import eu.wohlben.qits.deployments.environments.control.ApplicationKeys;
 import eu.wohlben.qits.deployments.environments.control.EnvironmentService;
@@ -110,9 +111,11 @@ import org.jboss.logging.Logger;
  * and the purge API admits only {@code qits:system}, so this door is the only way to remove them.
  * There is no row to relabel: the run calls the purge and writes its {@code pd_decommission} row
  * with the tier the id names, like any other run, and answers with no current deployment and no
- * settled ids. It is refused with a <b>409</b> when the name has deployment rows in another tier:
- * then the id is most likely a typo for a place that exists, and the purge is per name, so it would
- * reach that place's artifacts too.
+ * settled ids. It is refused with a <b>409</b> when the name has deployment rows in another tier,
+ * or a deployment request waiting for its gate in any tier: then the id is most likely a typo for a
+ * place that exists, or a first deployment is on its way, and the purge is per name, so it would
+ * reach those artifacts too. The check runs again right before the purge call, so a deployment
+ * that arrived since the first check is seen.
  *
  * <p><b>It does not remove the catalogue row, and that is a decision.</b> {@code pd_service} is
  * derived: a green build states it, and {@code DELETE /services/{name}} is the operator's deliberate
@@ -152,6 +155,7 @@ public class ApplicationRetirement {
 
   @Inject PdDeploymentRepository deployments;
   @Inject PdOwedReleaseRepository owedReleases;
+  @Inject PdDeploymentRequestRepository requests;
   @Inject PdDecommissionRepository decommissions;
   @Inject PublishOwners publishOwners;
   @Inject ArtifactPurge artifacts;
@@ -291,9 +295,16 @@ public class ApplicationRetirement {
    * <p>Outside any transaction on purpose — the call is a network round trip, and holding a
    * connection across it would be holding the relabel's outcome hostage to qits-artifacts. The row
    * is written either way, so a failure is on record and not only in a log.
+   *
+   * <p>Package-private so a test can drive it with a deployment that arrived after {@code settle}.
    */
-  private Retired purge(Retired retired, String actor, List<String> asked) {
+  Retired purge(Retired retired, String actor, List<String> asked) {
     String name = retired.applicationName();
+    if (retired.currentDeploymentId() == null) {
+      // Asked again just before the call: a deployment may have arrived since settle() looked.
+      QuarkusTransaction.requiringNew()
+          .run(() -> refuseIfInUse(retired.applicationId(), name));
+    }
     List<String> repositories = repositoriesToPurge(name, asked);
     List<ArtifactPurge.RemovedArtifact> removed;
     try {
@@ -455,20 +466,7 @@ public class ApplicationRetirement {
    * per name and would reach that place's artifacts.
    */
   private Retired neverDeployed(String applicationId, ApplicationKeys.Key key) {
-    TreeSet<String> elsewhere = new TreeSet<>();
-    for (PdDeployment row : deployments.listByApplicationNewestFirst(key.applicationName())) {
-      elsewhere.add(row.environmentId == null ? "no tier" : row.environmentId);
-    }
-    if (!elsewhere.isEmpty()) {
-      throw new ConflictException(
-          "nothing has ever been deployed for "
-              + applicationId
-              + ", but "
-              + key.applicationName()
-              + " has deployments in "
-              + String.join(", ", elsewhere)
-              + ": decommission it there, since its artifacts are shared by name");
-    }
+    refuseIfInUse(applicationId, key.applicationName());
     return new Retired(
         applicationId,
         key.applicationName(),
@@ -477,6 +475,39 @@ public class ApplicationRetirement {
         null,
         List.of(),
         List.of());
+  }
+
+  /**
+   * The 409 of a purge-only run: the name has deployment rows in some tier, or a request waiting
+   * for its gate. Either way its artifacts may still be needed. Inside the caller's transaction.
+   */
+  private void refuseIfInUse(String applicationId, String applicationName) {
+    TreeSet<String> deployed = new TreeSet<>();
+    for (PdDeployment row : deployments.listByApplicationNewestFirst(applicationName)) {
+      deployed.add(row.environmentId == null ? "no tier" : row.environmentId);
+    }
+    if (!deployed.isEmpty()) {
+      throw new ConflictException(
+          "nothing has ever been deployed for "
+              + applicationId
+              + ", but "
+              + applicationName
+              + " has deployments in "
+              + String.join(", ", deployed)
+              + ": decommission it there, since its artifacts are shared by name");
+    }
+    TreeSet<String> waiting = new TreeSet<>();
+    for (String tier : requests.environmentsWithUnsettledRequests(applicationName)) {
+      waiting.add(tier == null ? "no tier" : tier);
+    }
+    if (!waiting.isEmpty()) {
+      throw new ConflictException(
+          applicationName
+              + " has a deployment request waiting for approval in "
+              + String.join(", ", waiting)
+              + ": its artifacts are about to be deployed, so they are not purged; approve or"
+              + " decline that request first");
+    }
   }
 
   /**
