@@ -2407,6 +2407,13 @@ public class DeployService implements ReleaseAnnouncements {
             repository,
             SpecSource.SPEC_PATH + " of " + applicationName);
       }
+      // A version whose public cookies would pass a limit of qits-public is refused here, before
+      // it is registered (qits-3523): qits-public refuses to start on such a table.
+      Optional<String> cookies = publicCookieRefusal(applicationName, version);
+      if (cookies.isPresent()) {
+        throw new SpecException(
+            SpecSource.publicPath(variant) + " of " + applicationName + ": " + cookies.get());
+      }
     } catch (SpecException refused) {
       LOG.warnf("Refusing %s@%s: %s", applicationName, version, refused.getMessage());
       failure = "[" + refused.getMessage() + "]";
@@ -3064,6 +3071,26 @@ public class DeployService implements ReleaseAnnouncements {
    * now writes. What must not come back is a branch: {@code pd_environment.branch} is gone from the
    * schema (V8) and nothing anywhere reads one.
    */
+  /**
+   * {@link PublicClaimTables#cookieRefusal} for the entry tiers. A failure to answer refuses
+   * nothing: the table itself still refuses a file that passes a limit.
+   */
+  private Optional<String> publicCookieRefusal(String applicationName, String version) {
+    try {
+      List<String> environmentIds = entryTiers().stream().map(e -> e.id).toList();
+      return environmentIds.isEmpty()
+          ? Optional.empty()
+          : publicClaimTables.cookieRefusal(applicationName, version, environmentIds);
+    } catch (RuntimeException e) {
+      LOG.warnf(
+          e,
+          "Could not check the public cookies of %s@%s; the claim table still checks them",
+          applicationName,
+          version);
+      return Optional.empty();
+    }
+  }
+
   private List<PdEnvironment> entryTiers() {
     return DbRetry.call(
         "The entry-tier lookup",

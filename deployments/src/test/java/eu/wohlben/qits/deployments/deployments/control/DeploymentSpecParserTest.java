@@ -1334,6 +1334,38 @@ class DeploymentSpecParserTest {
     assertTrue(spec.access().publicName());
   }
 
+  /** qits-public-service's .config/qits/deployments.yml (branch epic/qits-3262-443), keys only. */
+  static final String QITS_PUBLIC =
+      String.join(
+          "\n",
+          "application: qits-public",
+          "host: public",
+          "public_name: true",
+          "health_path: /q/health/ready",
+          "exposure: isolated",
+          "cap_add: NET_ADMIN",
+          "publishes: 443:8443",
+          "publish_mode: host",
+          "update_order: stop-first",
+          "stop_grace_period: 15s",
+          "memory: 320m",
+          "tls: wildcard",
+          "certificate_reload: restart",
+          "");
+
+  @Test
+  void qitsPublicsOwnFileParsesWithNetAdminHostModeAndStopFirst() {
+    // qits-3523: the egress lock needs NET_ADMIN, port 443 in host mode and a stop-first update.
+    DeploymentSpec spec =
+        DeploymentSpecParser.parse(QITS_PUBLIC, ".config/qits/deployments.yml of qits-public@abc1234");
+    assertEquals(DeploymentDriver.Exposure.ISOLATED, spec.exposure());
+    assertEquals(List.of("NET_ADMIN"), spec.shape().capAdd());
+    assertEquals(List.of("443:8443"), spec.shape().publishes());
+    assertEquals(DeploymentDriver.PublishMode.HOST, spec.publishMode());
+    assertEquals(DeploymentDriver.UpdateOrder.STOP_FIRST, spec.updateOrder());
+    assertEquals("320m", spec.shape().memory());
+  }
+
   @Test
   void anIsolatedServiceTakesNothingThatNeedsANetwork() {
     for (String key :

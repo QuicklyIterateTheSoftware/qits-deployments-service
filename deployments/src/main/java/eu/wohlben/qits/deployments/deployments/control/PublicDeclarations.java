@@ -1,14 +1,17 @@
 package eu.wohlben.qits.deployments.deployments.control;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import eu.wohlben.qits.deployments.deployments.entity.PdPublicDeclaration;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.jboss.logging.Logger;
 
@@ -25,8 +28,6 @@ public class PublicDeclarations {
 
   private static final ObjectMapper JSON = new ObjectMapper();
 
-  private static final TypeReference<List<String>> PREFIXES = new TypeReference<>() {};
-
   @Inject SpecSource specs;
 
   /** Reads {@code path} at {@code version}'s tag and stores what it claims. Never throws. */
@@ -34,11 +35,11 @@ public class PublicDeclarations {
       RepositoryRef repository, String applicationName, String version, String path) {
     try {
       String source = path + " of " + applicationName + "@" + version;
-      List<String> prefixes = null;
+      List<PublicDeclarationParser.Claim> claims = null;
       String refused = null;
       try {
         Optional<String> text = specs.readText(repository, SpecSource.tagRev(version), path);
-        prefixes = text.isEmpty() ? List.of() : PublicDeclarationParser.parse(text.get(), source);
+        claims = text.isEmpty() ? List.of() : PublicDeclarationParser.parse(text.get(), source);
       } catch (RuntimeException e) {
         if (SpecException.isRetryable(e) && exists(applicationName, version)) {
           LOG.warnf(
@@ -50,9 +51,12 @@ public class PublicDeclarations {
         refused = e.getMessage() == null ? e.toString() : e.getMessage();
         LOG.warnf("%s claims no public path — the deployment goes ahead without: %s", source, refused);
       }
-      store(applicationName, version, prefixes, refused);
-      if (prefixes != null && !prefixes.isEmpty()) {
-        LOG.infof("%s claims the public prefixes %s", source, String.join(", ", prefixes));
+      store(applicationName, version, claims, refused);
+      if (claims != null && !claims.isEmpty()) {
+        LOG.infof(
+            "%s claims the public prefixes %s",
+            source,
+            String.join(", ", claims.stream().map(PublicDeclarationParser.Claim::prefix).toList()));
       }
     } catch (RuntimeException e) {
       LOG.errorf(
@@ -64,14 +68,53 @@ public class PublicDeclarations {
   }
 
   public static List<String> prefixesOf(PdPublicDeclaration declaration) {
+    return claimsOf(declaration).stream().map(PublicDeclarationParser.Claim::prefix).toList();
+  }
+
+  /**
+   * The stored claims. A claim with no cookies is stored as its prefix alone, a string, which is
+   * also how every row from before cookies (qits-3523) reads; one with cookies as {@code {"prefix":
+   * …, "cookies": […]}}.
+   */
+  public static List<PublicDeclarationParser.Claim> claimsOf(PdPublicDeclaration declaration) {
     if (declaration.claims == null || declaration.claims.isBlank()) {
       return List.of();
     }
     try {
-      return JSON.readValue(declaration.claims, PREFIXES);
+      List<PublicDeclarationParser.Claim> claims = new ArrayList<>();
+      for (JsonNode entry : JSON.readTree(declaration.claims)) {
+        if (entry.isTextual()) {
+          claims.add(new PublicDeclarationParser.Claim(entry.asText(), List.of()));
+        } else {
+          List<String> cookies = new ArrayList<>();
+          entry.path("cookies").forEach(name -> cookies.add(name.asText()));
+          claims.add(new PublicDeclarationParser.Claim(entry.path("prefix").asText(), cookies));
+        }
+      }
+      return List.copyOf(claims);
     } catch (JsonProcessingException e) {
       LOG.warnf("The stored public claims of %s are unreadable: %s", declaration.id, e.getMessage());
       return List.of();
+    }
+  }
+
+  /** {@link #claimsOf}' form, as JSON. */
+  static String storedForm(List<PublicDeclarationParser.Claim> claims) {
+    List<Object> entries = new ArrayList<>();
+    for (PublicDeclarationParser.Claim claim : claims) {
+      if (claim.cookies().isEmpty()) {
+        entries.add(claim.prefix());
+      } else {
+        Map<String, Object> entry = new LinkedHashMap<>();
+        entry.put("prefix", claim.prefix());
+        entry.put("cookies", claim.cookies());
+        entries.add(entry);
+      }
+    }
+    try {
+      return JSON.writeValueAsString(entries);
+    } catch (JsonProcessingException e) {
+      throw new IllegalStateException("could not write the public claims", e);
     }
   }
 
@@ -84,13 +127,11 @@ public class PublicDeclarations {
   }
 
   private void store(
-      String applicationName, String version, List<String> prefixes, String refused) {
-    String json;
-    try {
-      json = prefixes == null ? null : JSON.writeValueAsString(prefixes);
-    } catch (JsonProcessingException e) {
-      throw new IllegalStateException("could not write the public claims", e);
-    }
+      String applicationName,
+      String version,
+      List<PublicDeclarationParser.Claim> claims,
+      String refused) {
+    String json = claims == null ? null : storedForm(claims);
     QuarkusTransaction.requiringNew()
         .run(
             () -> {

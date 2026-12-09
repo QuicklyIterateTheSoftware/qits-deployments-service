@@ -412,6 +412,14 @@ class GoldenMasterRecordingTest {
               "/deployments/api/applications/{applicationId}/decommission",
               200,
               "{}"),
+          // qits-3629: a name never deployed is purged when the body names a repository.
+          write(
+              ProviderStates.AN_APPLICATION_NEVER_DEPLOYED,
+              "decommissionApplication",
+              "POST",
+              "/deployments/api/applications/{applicationId}/decommission",
+              200,
+              "{\"repositories\":[\"{repositoryName}\"]}"),
           new Interaction(
               ProviderStates.A_DECOMMISSIONED_APPLICATION,
               "listDecommissions",

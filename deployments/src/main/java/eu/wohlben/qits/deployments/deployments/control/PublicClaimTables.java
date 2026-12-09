@@ -25,6 +25,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.TreeMap;
 import org.jboss.logging.Logger;
 
 /**
@@ -43,6 +45,11 @@ import org.jboss.logging.Logger;
  *       placed first; then files go oldest deployment first. A newcomer that overlaps is refused as
  *       a WHOLE file, listed under {@code refused}, and its deployment goes on.
  *   <li>A refused or unreadable declaration grants nothing and is listed.
+ *   <li><b>Cookie limits</b> (qits-3523), qits-public's: at most {@link
+ *       #MAX_COOKIES_PER_APPLICATION} names per application over all its prefixes, and at most
+ *       {@link #MAX_COOKIES} in an environment's table. A file that would pass either is refused as
+ *       a whole, like an overlap, so a table qits-public would refuse is never built. Versions of
+ *       one application on one prefix share it, with the union of their names.
  * </ul>
  *
  * <p>The version moves only when the content does ({@link EdgeRouteTables#nextVersion}).
@@ -57,6 +64,15 @@ public class PublicClaimTables {
   /** The statuses whose version contributes its declaration. */
   static final List<PdDeploymentStatus> CONTRIBUTING =
       List.of(PdDeploymentStatus.ACTIVE, PdDeploymentStatus.QUEUED, PdDeploymentStatus.STARTING);
+
+  /** qits-public's {@code claims.MaxCookiesPerApplication}: names per application, all prefixes. */
+  public static final int MAX_COOKIES_PER_APPLICATION = 4;
+
+  /** qits-public's {@code claims.MaxCookies}: names in one table. */
+  public static final int MAX_COOKIES = 31;
+
+  /** How every refusal for a cookie limit starts. */
+  static final String COOKIE_LIMIT = "public cookies over the limit: ";
 
   @Inject PdDeploymentRepository deployments;
 
@@ -87,6 +103,95 @@ public class PublicClaimTables {
                   contentOf(rows, declarationsOf(rows), environmentNames(), held);
               return store(stored, content, builtAt);
             });
+  }
+
+  /**
+   * Why deploying {@code version} of {@code application} into these environments would pass one of
+   * qits-public's cookie limits, or empty (qits-3523). Asked before the deployment writes anything,
+   * after its public.yml is recorded; {@link DeployService} then refuses the deployment. A version
+   * that declares no cookie never passes a limit, so it is not asked about.
+   */
+  public Optional<String> cookieRefusal(
+      String application, String version, List<String> environmentIds) {
+    return QuarkusTransaction.requiringNew()
+        .call(
+            () -> {
+              PdPublicDeclaration own =
+                  PdPublicDeclaration.findById(PdPublicDeclaration.idOf(application, version));
+              if (own == null
+                  || own.refused != null
+                  || PublicDeclarations.claimsOf(own).stream()
+                      .allMatch(claim -> claim.cookies().isEmpty())) {
+                return Optional.empty();
+              }
+              List<PdDeployment> rows = new ArrayList<>();
+              for (PdDeploymentStatus status : CONTRIBUTING) {
+                rows.addAll(deployments.listByStatus(status));
+              }
+              List<PdDeployment> after = withOnly(rows, application, version, environmentIds);
+              Map<String, PdPublicDeclaration> declarations = declarationsOf(rows);
+              declarations.putAll(declarationsOf(after));
+              PdPublicClaimTable stored = PdPublicClaimTable.findById(PdPublicClaimTable.ID);
+              List<PublicClaimTableDto.Claim> held =
+                  stored == null ? List.of() : PublicClaimTableDto.of(stored, JSON).claims();
+              return cookieRefusal(
+                  rows, after, declarations, environmentNames(), held, application, version);
+            });
+  }
+
+  /**
+   * The rows as they will be once {@code version} is the application's only version in each of
+   * {@code environmentIds}: its other rows there gone, one row of the version added, newest.
+   */
+  static List<PdDeployment> withOnly(
+      List<PdDeployment> rows, String application, String version, List<String> environmentIds) {
+    List<PdDeployment> after = new ArrayList<>();
+    for (PdDeployment row : rows) {
+      if (!(application.equals(row.applicationName)
+          && environmentIds.contains(row.environmentId))) {
+        after.add(row);
+      }
+    }
+    for (String environmentId : environmentIds) {
+      PdDeployment added = new PdDeployment();
+      added.applicationName = application;
+      added.version = version;
+      added.environmentId = environmentId;
+      added.status = PdDeploymentStatus.QUEUED;
+      after.add(added);
+    }
+    return after;
+  }
+
+  /**
+   * A cookie-limit refusal the table built from {@code after} holds and the one from {@code rows}
+   * does not: what this deployment would add. Static, so it is asserted without a boot.
+   */
+  static Optional<String> cookieRefusal(
+      List<PdDeployment> rows,
+      List<PdDeployment> after,
+      Map<String, PdPublicDeclaration> declarations,
+      Map<String, String> environmentNames,
+      List<PublicClaimTableDto.Claim> held,
+      String application,
+      String version) {
+    List<PublicClaimTableDto.Refused> before =
+        contentOf(rows, declarations, environmentNames, held).refused();
+    for (PublicClaimTableDto.Refused refused :
+        contentOf(after, declarations, environmentNames, held).refused()) {
+      if (refused.reason().startsWith(COOKIE_LIMIT) && !before.contains(refused)) {
+        return Optional.of(
+            refused.reason()
+                + " (in "
+                + refused.environment()
+                + ", if "
+                + application
+                + "@"
+                + version
+                + " deploys)");
+      }
+    }
+    return Optional.empty();
   }
 
   private PublicClaimTableDto store(PdPublicClaimTable row, Content content, Instant builtAt) {
@@ -149,7 +254,16 @@ public class PublicClaimTables {
 
   /** One file to place: an (environment, application, version) and its prefixes. */
   private record Candidate(
-      String environment, String application, String version, long seq, List<String> prefixes) {}
+      String environment,
+      String application,
+      String version,
+      long seq,
+      List<PublicDeclarationParser.Claim> claims) {
+
+    List<String> prefixes() {
+      return claims.stream().map(PublicDeclarationParser.Claim::prefix).toList();
+    }
+  }
 
   /**
    * The table's content from the rows — static, so every rule is asserted without a boot.
@@ -197,10 +311,10 @@ public class PublicClaimTables {
                 declaration.refused));
         continue;
       }
-      List<String> prefixes = PublicDeclarations.prefixesOf(declaration);
-      if (!prefixes.isEmpty()) {
+      List<PublicDeclarationParser.Claim> claimed = PublicDeclarations.claimsOf(declaration);
+      if (!claimed.isEmpty()) {
         candidates.add(
-            new Candidate(environment, row.applicationName, row.version, seq(row), prefixes));
+            new Candidate(environment, row.applicationName, row.version, seq(row), claimed));
       }
     }
     candidates.sort(
@@ -229,6 +343,10 @@ public class PublicClaimTables {
           break;
         }
       }
+      Map<String, List<String>> merged = mergedCookies(candidate, inEnvironment);
+      if (conflict == null) {
+        conflict = cookieLimit(principal, merged, inEnvironment);
+      }
       if (conflict != null) {
         refused.putIfAbsent(
             candidate.environment() + "\n" + candidate.application() + "@" + candidate.version(),
@@ -241,14 +359,24 @@ public class PublicClaimTables {
         continue;
       }
       for (String prefix : candidate.prefixes()) {
-        inEnvironment.putIfAbsent(
+        PublicClaimTableDto.Claim same = inEnvironment.get(prefix);
+        inEnvironment.put(
             prefix,
-            new PublicClaimTableDto.Claim(
-                principal,
-                candidate.application(),
-                candidate.environment(),
-                candidate.version(),
-                prefix));
+            same == null
+                ? new PublicClaimTableDto.Claim(
+                    principal,
+                    candidate.application(),
+                    candidate.environment(),
+                    candidate.version(),
+                    prefix,
+                    merged.get(prefix))
+                : new PublicClaimTableDto.Claim(
+                    same.principal(),
+                    same.application(),
+                    same.environment(),
+                    same.deployedVersion(),
+                    prefix,
+                    merged.get(prefix)));
       }
     }
     List<PublicClaimTableDto.Claim> claims = new ArrayList<>();
@@ -263,6 +391,69 @@ public class PublicClaimTables {
             .thenComparing(PublicClaimTableDto.Refused::environment, nullsFirst)
             .thenComparing(PublicClaimTableDto.Refused::deployedVersion, nullsFirst));
     return new Content(List.copyOf(claims), List.copyOf(refusals));
+  }
+
+  /**
+   * The cookie names each of the candidate's prefixes would carry: what the prefix holds already
+   * (another version of the same application) and the candidate's own, each name once.
+   */
+  private static Map<String, List<String>> mergedCookies(
+      Candidate candidate, Map<String, PublicClaimTableDto.Claim> inEnvironment) {
+    Map<String, List<String>> merged = new LinkedHashMap<>();
+    for (PublicDeclarationParser.Claim claim : candidate.claims()) {
+      PublicClaimTableDto.Claim held = inEnvironment.get(claim.prefix());
+      List<String> names = new ArrayList<>(held == null ? List.of() : held.cookies());
+      for (String name : claim.cookies()) {
+        if (!names.contains(name)) {
+          names.add(name);
+        }
+      }
+      merged.put(claim.prefix(), List.copyOf(names));
+    }
+    return merged;
+  }
+
+  /**
+   * Why granting {@code merged} to {@code principal} would pass a cookie limit of qits-public, or
+   * null. The message names the limit and the applications holding names.
+   */
+  private static String cookieLimit(
+      String principal,
+      Map<String, List<String>> merged,
+      Map<String, PublicClaimTableDto.Claim> inEnvironment) {
+    Map<String, Integer> byPrincipal = new TreeMap<>();
+    for (PublicClaimTableDto.Claim claim : inEnvironment.values()) {
+      if (!merged.containsKey(claim.prefix())) {
+        byPrincipal.merge(claim.principal(), claim.cookies().size(), Integer::sum);
+      }
+    }
+    merged.values().forEach(names -> byPrincipal.merge(principal, names.size(), Integer::sum));
+    byPrincipal.values().removeIf(count -> count == 0);
+    int own = byPrincipal.getOrDefault(principal, 0);
+    int total = byPrincipal.values().stream().mapToInt(Integer::intValue).sum();
+    if (own > MAX_COOKIES_PER_APPLICATION) {
+      return COOKIE_LIMIT
+          + principal
+          + " would declare "
+          + own
+          + " cookie names, at most "
+          + MAX_COOKIES_PER_APPLICATION
+          + " per application";
+    }
+    if (total > MAX_COOKIES) {
+      StringBuilder holders = new StringBuilder();
+      byPrincipal.forEach(
+          (holder, count) ->
+              holders.append(holders.isEmpty() ? "" : ", ").append(holder).append(" (").append(count).append(")"));
+      return COOKIE_LIMIT
+          + "the table would declare "
+          + total
+          + " cookie names, at most "
+          + MAX_COOKIES
+          + " in all; names held by "
+          + holders;
+    }
+    return null;
   }
 
   private static boolean holds(Candidate candidate, List<PublicClaimTableDto.Claim> held) {

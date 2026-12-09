@@ -100,6 +100,13 @@ public class ProviderStates {
       "an application whose only deployment failed";
   public static final String A_DECOMMISSIONED_APPLICATION =
       "an application decommissioned with its artifacts purged";
+
+  /**
+   * One application name nothing ever deployed — a daemon's — whose image qits-artifacts (the
+   * suite's double) still holds (qits-3629). {@code repositoryName} is the repository the
+   * decommission names, which is what lets it through to the purge.
+   */
+  public static final String AN_APPLICATION_NEVER_DEPLOYED = "an application that was never deployed";
   public static final String A_SERVICE_LINKED_INTO_AN_ENVIRONMENT =
       "a service linked into an environment";
   public static final String AN_ENVIRONMENT_TO_TEAR_DOWN = "an environment to tear down";
@@ -386,6 +393,7 @@ public class ProviderStates {
     states.put(AN_APPLICATION_RUNNING, this::anApplicationRunning);
     states.put(AN_APPLICATION_WITH_A_FAILED_DEPLOYMENT, this::anApplicationWithAFailedDeployment);
     states.put(A_DECOMMISSIONED_APPLICATION, this::aDecommissionedApplication);
+    states.put(AN_APPLICATION_NEVER_DEPLOYED, this::anApplicationNeverDeployed);
     states.put(A_SERVICE_LINKED_INTO_AN_ENVIRONMENT, this::aServiceLinkedIntoAnEnvironment);
     states.put(AN_ENVIRONMENT_TO_TEAR_DOWN, this::anEnvironmentToTearDown);
     states.put(A_RELEASE_WITH_A_VARIANT, this::aReleaseWithAVariant);
@@ -1108,6 +1116,25 @@ public class ProviderStates {
     params.put("applicationId", environmentId + ":" + application);
     params.put("applicationName", application);
     params.put("environmentId", environmentId);
+    return new Setup(params, List.of(token));
+  }
+
+  /** {@link #AN_APPLICATION_NEVER_DEPLOYED}: a tier, and one published image of a name with no rows. */
+  private Setup anApplicationNeverDeployed() {
+    String token = token();
+    String environmentId = createEnvironment("contract-" + token, false);
+    removable.add(environmentId);
+    String application = "contract-app-" + token;
+    artifacts.publish(
+        application,
+        List.of(
+            new ArtifactPurge.RemovedArtifact(
+                "oci", "oci", "qits/" + application, List.of(VERSION))));
+    Map<String, String> params = new TreeMap<>();
+    params.put("applicationId", environmentId + ":" + application);
+    params.put("applicationName", application);
+    params.put("environmentId", environmentId);
+    params.put("repositoryName", application + "-daemon");
     return new Setup(params, List.of(token));
   }
 
