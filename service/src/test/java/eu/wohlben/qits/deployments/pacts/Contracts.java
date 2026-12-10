@@ -491,7 +491,7 @@ public final class Contracts {
   // --- qits-artifacts --------------------------------------------------------------------------
 
   static final GoldenMasters ARTIFACTS_MASTERS =
-      GoldenMasters.of("qits-artifacts-service", "qits-artifacts");
+      GoldenMasters.of("qits-artifacts-goservice", "qits-artifacts");
 
   static final String AN_APPLICATION_WITH_PUBLISHED_ARTIFACTS =
       "an application with published artifacts";

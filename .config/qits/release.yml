@@ -28,7 +28,7 @@ contracts:
     qits-githost-goservice: { packages: [maven] }
     qits-idp-service: { packages: [maven] }
     # HttpArtifactPurge's purge of a decommissioned application's published artifacts (qits-1941).
-    qits-artifacts-service: { packages: [maven] }
+    qits-artifacts-goservice: { packages: [maven] }
     # HttpEgressGrantClient's push of the egress grant table to qits-egress, and its read of the
     # version held (epic qits-2523). qits-egress is public and cannot reach this private service, so
     # the table is pushed rather than pulled.

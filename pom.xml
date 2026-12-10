@@ -113,14 +113,13 @@
              read by the consumer pacts. Moves like every internal pin. -->
         <qits.idp-golden-masters.version>2026.1209.123506</qits.idp-golden-masters.version>
         <qits.githost-golden-masters.version>2026.1209.223215</qits.githost-golden-masters.version>
-        <qits.artifacts-golden-masters.version>2026.1210.125834</qits.artifacts-golden-masters.version>
+        <qits.artifacts-goservice-golden-masters.version>2026.1210.113845</qits.artifacts-goservice-golden-masters.version>
         <qits.egress-golden-masters.version>2026.1130.155946</qits.egress-golden-masters.version>
         <qits.certificates-golden-masters.version>2026.1210.35900</qits.certificates-golden-masters.version>
         <qits.projects-golden-masters.version>2026.1209.200940</qits.projects-golden-masters.version>
         <!-- THE CONSUMER PACTS ConsumerPactVerificationTest verifies (qits-1149): one jar per consumer
              that commits `pacts/<consumer>_qits-deployments-service.json`, test scope. Exact pins;
              qits-maintenance bumps each when its consumer releases a changed pact. -->
-        <qits.artifacts-service-pacts-qits-deployments-service.version>2026.1018.153037</qits.artifacts-service-pacts-qits-deployments-service.version>
         <qits.maintenance-service-pacts-qits-deployments-service.version>2026.1128.191745</qits.maintenance-service-pacts-qits-deployments-service.version>
         <qits.bootstrap-cli-pacts-qits-deployments-service.version>2026.1205.160033</qits.bootstrap-cli-pacts-qits-deployments-service.version>
         <qits.orchestrator-service-pacts-qits-deployments-service.version>2026.1129.83914</qits.orchestrator-service-pacts-qits-deployments-service.version>
@@ -358,8 +357,8 @@
                 <!-- qits-artifacts' recorded answers (the decommission's purge, qits-1941). Test
                      scope: recordings, never code. -->
                 <groupId>${project.groupId}</groupId>
-                <artifactId>qits-artifacts-golden-masters</artifactId>
-                <version>${qits.artifacts-golden-masters.version}</version>
+                <artifactId>qits-artifacts-goservice-golden-masters</artifactId>
+                <version>${qits.artifacts-goservice-golden-masters.version}</version>
             </dependency>
             <dependency>
                 <!-- qits-egress's recorded answers (the grant-table door the deployer pushes to,
@@ -381,13 +380,6 @@
                 <groupId>${project.groupId}</groupId>
                 <artifactId>qits-projects-golden-masters</artifactId>
                 <version>${qits.projects-golden-masters.version}</version>
-            </dependency>
-            <dependency>
-                <!-- Test scope at every declaration site: a consumer's pact, verified by
-                     ConsumerPactVerificationTest. -->
-                <groupId>${project.groupId}</groupId>
-                <artifactId>qits-artifacts-service-pacts-qits-deployments-service</artifactId>
-                <version>${qits.artifacts-service-pacts-qits-deployments-service.version}</version>
             </dependency>
             <dependency>
                 <groupId>${project.groupId}</groupId>

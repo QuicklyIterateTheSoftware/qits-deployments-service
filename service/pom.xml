@@ -284,7 +284,7 @@
         <dependency>
             <!-- qits-artifacts' golden masters, for the decommission's purge row (qits-1941). -->
             <groupId>${project.groupId}</groupId>
-            <artifactId>qits-artifacts-golden-masters</artifactId>
+            <artifactId>qits-artifacts-goservice-golden-masters</artifactId>
             <scope>test</scope>
         </dependency>
         <dependency>
@@ -309,11 +309,6 @@
             <!-- The consumer pacts ConsumerPactVerificationTest verifies: each jar carries one
                  `pacts/<consumer>_qits-deployments-service.json`, read off the classpath. The
                  pinned jar IS the source of the pact; nothing is copied into this tree. -->
-            <groupId>${project.groupId}</groupId>
-            <artifactId>qits-artifacts-service-pacts-qits-deployments-service</artifactId>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
             <groupId>${project.groupId}</groupId>
             <artifactId>qits-maintenance-service-pacts-qits-deployments-service</artifactId>
             <scope>test</scope>
