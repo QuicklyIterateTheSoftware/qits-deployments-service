@@ -61,7 +61,7 @@
              and it stays one line: the release train's follow-bump step
              (.config/qits/ci-event-upstream-eventstream.yml) rewrites exactly this element with a
              `sed`, so a second spelling of the version anywhere would be left behind. -->
-        <qits.eventstream.version>2026.1209.172256</qits.eventstream.version>
+        <qits.eventstream.version>2026.1210.84450</qits.eventstream.version>
         <qits.auth-core.version>2026.1210.75731</qits.auth-core.version>
         <!-- The platform's shared ArchUnit rules, published by qits-integrations-quarkus beside
              qits-auth-core. Test scope wherever entities live — see service/pom.xml. -->
@@ -180,7 +180,7 @@
         <qits.ingress-core.version>2026.1209.170101</qits.ingress-core.version>
         <!-- qits-certificates-client (qits-3258): the public certificate held in memory, fetched
              from qits-certificates and served per handshake, so a new one needs no restart. -->
-        <qits.certificates-client.version>2026.1210.10411</qits.certificates-client.version>
+        <qits.certificates-client.version>2026.1210.90327</qits.certificates-client.version>
     </properties>
 
     <dependencyManagement>
