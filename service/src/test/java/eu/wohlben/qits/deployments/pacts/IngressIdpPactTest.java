@@ -14,9 +14,6 @@ import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import io.vertx.core.json.JsonObject;
 import jakarta.inject.Inject;
-import java.io.IOException;
-import java.io.UncheckedIOException;
-import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
@@ -37,7 +34,7 @@ class IngressIdpPactTest {
     System.setProperty("pact_do_not_track", "true");
   }
 
-  static final String PORT_PROPERTY = "eu.wohlben.qits.deployments.ingress-idp-mock-port";
+  static final String RELAY = "eu.wohlben.qits.deployments.ingress-idp-mock";
 
   /** The library pointed at the mock server, with the service client the introspect states name. */
   public static class MockIdp implements QuarkusTestProfile {
@@ -127,8 +124,9 @@ class IngressIdpPactTest {
     PactVerificationResult result =
         ConsumerPactRunnerKt.runConsumerTest(
             Contracts.IDP.pact().pact(List.of(row)),
-            MockProviderConfig.Companion.httpConfig("127.0.0.1", port(), PactSpecVersion.V4),
+            MockProviderConfig.Companion.httpConfig("127.0.0.1", 0, PactSpecVersion.V4),
             (mockServer, context) -> {
+              PactMockRelay.target(RELAY, mockServer.getPort());
               body.run();
               return null;
             });
@@ -153,18 +151,11 @@ class IngressIdpPactTest {
         .split(":", 2);
   }
 
-  /** The port the pact mock server listens on: chosen free once per JVM, whichever loader asks. */
-  static synchronized int port() {
-    String parked = System.getProperty(PORT_PROPERTY);
-    if (parked != null) {
-      return Integer.parseInt(parked);
-    }
-    try (ServerSocket socket = new ServerSocket(0)) {
-      int port = socket.getLocalPort();
-      System.setProperty(PORT_PROPERTY, String.valueOf(port));
-      return port;
-    } catch (IOException e) {
-      throw new UncheckedIOException(e);
-    }
+  /**
+   * The port the application calls the mock idp on: a {@link PactMockRelay} held for the JVM's
+   * life, forwarding to whichever port the running test's mock server bound (qits-3681).
+   */
+  static int port() {
+    return PactMockRelay.port(RELAY);
   }
 }

@@ -12,9 +12,6 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
-import java.io.IOException;
-import java.io.UncheckedIOException;
-import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
@@ -27,8 +24,9 @@ import org.junit.jupiter.api.Test;
  * <b>The client-credentials token mint, as quarkus-oidc-client makes it</b> (qits-1149, qits-1331): the {@code
  * qits} named client, switched on and pointed at a pact mock server, asked for a token through the
  * one bean that spends it ({@link IdpGitHostBearer}). The row is {@link Contracts#TOKEN_MINT}; it runs
- * here because the oidc client only exists inside the application, on a port this profile picks
- * before the application starts, because the client reads its idp from config.
+ * here because the oidc client only exists inside the application. The client reads its idp from
+ * config before the application starts, so it is pointed at a {@link PactMockRelay} held from then
+ * on, and the mock server binds a port of its own (qits-3681).
  *
  * <p>The client authenticates with Basic as the state's client and sends {@code
  * grant_type=client_credentials&audience=qits-platform}, which is what qits-idp's {@code a service
@@ -45,25 +43,11 @@ class IdpTokenMintPactTest {
   }
 
   /**
-   * The port the pact mock server listens on, chosen free once per JVM and kept in a system
-   * property: a {@code QuarkusTestProfile} is instantiated in two classloaders, and a static field
-   * is not shared between them (the {@code PdPackagedSurfaceIT} note). Not a {@code qits.*} name:
+   * The {@link PactMockRelay} the profile points the client at: held from before the application
+   * starts, forwarding to whichever port the test's mock server bound. Not a {@code qits.*} name:
    * the application's {@code qits} config mapping would refuse an unknown key (SRCFG00050).
    */
-  static final int PORT = port();
-
-  private static int port() {
-    synchronized (System.class) {
-      String chosen = System.getProperty(PORT_PROPERTY);
-      if (chosen == null) {
-        chosen = Integer.toString(freePort());
-        System.setProperty(PORT_PROPERTY, chosen);
-      }
-      return Integer.parseInt(chosen);
-    }
-  }
-
-  private static final String PORT_PROPERTY = "pact.idp-token-mint-port";
+  private static final String RELAY = "pact.idp-token-mint";
 
   /** The {@code qits} client on, as the state's caller, against the mock server. */
   public static class MockIdp implements QuarkusTestProfile {
@@ -72,7 +56,7 @@ class IdpTokenMintPactTest {
       String[] caller = basicPair();
       return Map.of(
           "quarkus.oidc-client.qits.client-enabled", "true",
-          "quarkus.oidc-client.qits.auth-server-url", "http://127.0.0.1:" + PORT + "/idp",
+          "quarkus.oidc-client.qits.auth-server-url", "http://127.0.0.1:" + PactMockRelay.port(RELAY) + "/idp",
           "quarkus.oidc-client.qits.client-id", caller[0],
           "quarkus.oidc-client.qits.credentials.secret", caller[1]);
     }
@@ -90,8 +74,9 @@ class IdpTokenMintPactTest {
     PactVerificationResult result =
         ConsumerPactRunnerKt.runConsumerTest(
             pact.pact(List.of(Contracts.TOKEN_MINT)),
-            MockProviderConfig.httpConfig("127.0.0.1", PORT, PactSpecVersion.V4),
+            MockProviderConfig.httpConfig("127.0.0.1", 0, PactSpecVersion.V4),
             (mockServer, context) -> {
+              PactMockRelay.target(RELAY, mockServer.getPort());
               assertEquals(Optional.of(expected), bearer.token(), "the idp's access_token is the bearer");
               return null;
             });
@@ -115,13 +100,5 @@ class IdpTokenMintPactTest {
     String basic =
         Contracts.IDP_MASTERS.params(Contracts.A_PEER_CALLER).get("authorization").substring("Basic ".length());
     return new String(Base64.getDecoder().decode(basic), StandardCharsets.UTF_8).split(":", 2);
-  }
-
-  private static int freePort() {
-    try (ServerSocket socket = new ServerSocket(0)) {
-      return socket.getLocalPort();
-    } catch (IOException e) {
-      throw new UncheckedIOException(e);
-    }
   }
 }
