@@ -125,7 +125,7 @@
         <qits.bootstrap-cli-pacts-qits-deployments-service.version>2026.1205.160033</qits.bootstrap-cli-pacts-qits-deployments-service.version>
         <qits.orchestrator-service-pacts-qits-deployments-service.version>2026.1129.83914</qits.orchestrator-service-pacts-qits-deployments-service.version>
         <qits.projects-service-pacts-qits-deployments-service.version>2026.1117.95124</qits.projects-service-pacts-qits-deployments-service.version>
-        <qits.platform-access-monorepo-pacts-qits-deployments-service.version>2026.1209.152258</qits.platform-access-monorepo-pacts-qits-deployments-service.version>
+        <qits.platform-access-monorepo-pacts-qits-deployments-service.version>2026.1210.111655</qits.platform-access-monorepo-pacts-qits-deployments-service.version>
         <!-- qits-landing-app's Deployments › Requests page (ticket qits-2315):
              `pacts/qits-landing-app_qits-deployments-service.json`. -->
         <qits.landing-app-pacts-qits-deployments-service.version>2026.1209.204355</qits.landing-app-pacts-qits-deployments-service.version>
