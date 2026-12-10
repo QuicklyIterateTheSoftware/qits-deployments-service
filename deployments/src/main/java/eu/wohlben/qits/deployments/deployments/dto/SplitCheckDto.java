@@ -12,8 +12,8 @@ import java.util.List;
  *     or 421 on the public edge
  * @param bridged every service on both the flat network and the private one
  * @param misplaced every service whose attached networks are not exactly its placement label
- * @param privateApps every application in the private route table with a browser host, as the
- *     public edge answered for it
+ * @param privateApps always empty: the public edge it was probed on is retired (qits-3262,
+ *     qits-3261). Kept so the answer keeps its shape
  */
 public record SplitCheckDto(
     String checkedAt,

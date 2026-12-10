@@ -18,8 +18,8 @@ import org.jboss.logging.Logger;
  *   <li>{@link #fetch} fetches the certificate from qits-certificates ({@link
  *       PublicCertificateSource}) and returns it, or why it could not. What a deployment does
  *       without one is {@code DeployService}'s decision (qits-3261).
- *   <li>{@link #servedHosts} composes the full names from the same {@code host:} the route tables
- *       carry: {@code <host>.<project>.<domain>}, and {@code <project>.<domain>} for {@code host:
+ *   <li>{@link #servedHosts} composes the full names from the same {@code host:} labels the host rule
+ *       reads: {@code <host>.<project>.<domain>}, and {@code <project>.<domain>} for {@code host:
  *       landing}. For a project other than {@code qits} the environment form {@code
  *       <host>.<env>.<project>.<domain>} is listed too: this component does not know whether that
  *       project has environments, and a name too many only means one reload too many.

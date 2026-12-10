@@ -17,8 +17,6 @@ import org.junit.jupiter.api.Test;
  * sends:
  *
  * <ul>
- *   <li>qits-edge's route table follower ({@code GET /edge-routes/public|private}, wire alias): its
- *       client-credentials JWT ({@code qits:system}). Every edge's routes come from here.
  *   <li>qits-bootstrap ({@code PdApi}, wire alias): a {@code qits:system} JWT on the release event;
  *       its junk-bearer readiness probe still gets the 401 it waits for.
  *   <li>qits-artifacts' gc, qits-orchestrator and qits-maintenance ({@code GET /pins}): their
@@ -34,19 +32,6 @@ import org.junit.jupiter.api.Test;
 class IngressCallersTest extends IngressCallers {
 
   private static final String API = "/deployments/api";
-
-  @Test
-  void theEdgesReadTheirRouteTables() throws Exception {
-    Map<String, String> edge = bearer(jwt("qits:system"));
-    for (boolean ssl : PORTS) {
-      for (String table : new String[] {"public", "private"}) {
-        Answer answer = send(ssl, HttpMethod.GET, API + "/edge-routes/" + table, edge);
-        // The route's own answer: no table is built in this test, so it says 503 and why.
-        assertEquals(503, answer.status(), port(ssl) + " " + table + ": " + answer.text());
-        assertTrue(answer.text().contains("route table"), answer.text());
-      }
-    }
-  }
 
   @Test
   void theBootstrapsReleaseEventReachesTheRoute() throws Exception {

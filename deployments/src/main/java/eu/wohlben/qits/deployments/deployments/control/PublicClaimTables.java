@@ -53,7 +53,7 @@ import org.jboss.logging.Logger;
  *       one application on one prefix share it, with the union of their names.
  * </ul>
  *
- * <p>The version moves only when the content does ({@link EdgeRouteTables#nextVersion}).
+ * <p>The version moves only when the content does ({@link TableVersions#next}).
  */
 @ApplicationScoped
 public class PublicClaimTables {
@@ -201,7 +201,7 @@ public class PublicClaimTables {
       return PublicClaimTableDto.of(row, JSON);
     }
     Long previous = row == null ? null : row.version;
-    long version = EdgeRouteTables.nextVersion(previous, builtAt);
+    long version = TableVersions.next(previous, builtAt);
     PublicClaimTableDto table =
         new PublicClaimTableDto(version, content.claims(), content.refused());
     String body = json(table);

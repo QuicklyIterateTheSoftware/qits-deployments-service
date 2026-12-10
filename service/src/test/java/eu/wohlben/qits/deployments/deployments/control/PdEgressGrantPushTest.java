@@ -55,7 +55,7 @@ class PdEgressGrantPushTest {
 
     assertTrue(pusher.reconcile());
     assertEquals(List.of(version), egress.pushedVersions());
-    JsonNode body = EdgeRouteTables.mapper().readTree(egress.pushes().get(0));
+    JsonNode body = new com.fasterxml.jackson.databind.ObjectMapper().readTree(egress.pushes().get(0));
     assertEquals(
         List.of("version", "routes", "refused"),
         iterable(body.fieldNames()),

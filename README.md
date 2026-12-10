@@ -591,7 +591,7 @@ both networks.
 
 **The placement is written on the service as labels**, beside the bookkeeping ones and on the
 SERVICE only (`--label` on create, `--label-add` on update, never `--container-label`), so writing
-one never restarts a task. They are the one source the route tables and the network check read:
+one never restarts a task. They are the one source the host rule and the network check read:
 
 | label | value |
 |---|---|
@@ -616,11 +616,10 @@ qits-private` and `--network-rm qits-net`, never two with a bridged state betwee
 
 **The split is checked continuously, as the runtime shows it** (qits-2174, task
 qits-2215; `deployments/control/SplitCheck`). On the observation pass at most every
-`qits.deployments.split-check.every` (`10m`), and once after each deploy of `qits-edge` or one of
-its variants reaches healthy:
+`qits.deployments.split-check.every` (`10m`):
 
 - **Networks** (`NetworkCheck`): every labelled service's attached networks (all but `ingress`,
-  read like the drift check), off the same `service ls` the route tables were just built from.
+  read like the drift check), off one `service ls` of the labelled services.
   `bridged` is a service on both `qits-net` and `qits-private`; `misplaced` is one whose attached
   networks are not exactly its `qits.platform.deployments.placement` label. Nothing is exempt. One
   ERROR per finding: `network bridge: <svc> on [<nets>]`, `network misplaced: <svc> labelled <net>
@@ -652,45 +651,34 @@ leave every private service with a dead first resolver, so it must not stay:
   convergence timeout, the deployer re-applies the place's last `ACTIVE` deployment over it — the
   qits-2249 restore (`restoreLastActive`): that row's image under the failed spec's shape — marks the
   new deployment `FAILED` and logs ERROR `qits-dns <new> failed its health check; rolled back to
-  <prev>`. The previous row stays `ACTIVE`. Every other application, the edge variants included
-  since qits-3261, keeps the plain `FAILED`.
+  <prev>`. The previous row stays `ACTIVE`. Every other application keeps the plain `FAILED`.
 
-## Route tables and the resolver preference
+## Host claims and the resolver preference
 
-**Two tables are built and stored, and nothing is pushed** (`EdgeRouteTables`, qits-3261). A table
-is a `pd_edge_route_table` row (`public`, `private`), rebuilt from the services' labels after every
-apply, retirement, teardown and restore and on each observation pass, and answered by `GET
-/deployments/api/edge-routes/{edge}`. The private edge reads its table there at its own start. The
-deployer no longer pushes a table to `qits-edge-private` or `qits-edge-overlay`, no longer asks them
-about a table before an apply, and no longer reports what they hold (`GET
-/deployments/api/edge-routes` is gone). While the variants still run, their table is the one they
-read at their last start. `qits-edge` and every `qits-edge-<variant>` are edges by name: never handed
-resolvers, never in a table, and a deploy of one runs the split check.
+**No route tables any more** (qits-3261). The edges that read them are retired, so the deployer
+stores no table (`pd_edge_route_table` is dropped by V33) and `GET
+/deployments/api/edge-routes/{edge}` is gone.
 
-**A private service still on `ingress: edge` deploys, and says so.** A `private` service with
-routes and no `ingress: direct` goes `ACTIVE` as before, and its routes land in the stored private
-table. No edge is told: the private edge serves them only after its next start, and once it is
-retired nothing serves them, while qits-dns still points the name at the edge (target `edge`). Each
-such deployment logs one WARN naming the service, `ingress: edge` and qits-3261. The fix is
-`ingress: direct` with `tls: wildcard` in the repository's own file.
+**A private service with routes and no `ingress: direct` deploys, and says so.** It goes
+`ACTIVE`, but nothing serves its routes by name. Each such deployment logs one WARN naming the
+service, `no ingress: direct` and qits-3261. The fix is `ingress: direct` with `tls: wildcard` in
+the repository's own file.
 
-**A deployment that claims another application's host fails before its apply** (qits-3261, the
-check qits-edge made for qits-3186, now decided here). After the pull and before any move stops
-anything, `EdgeRouteTables.clash` reads every host claim from a fresh label read with this
-service's labels substituted (a renamed predecessor left out) and refuses when this deployment adds
-one of:
+**A deployment that claims another application's host fails before its apply** (qits-3261).
+After the pull and before any move stops anything, `HostClaims.clash` reads every host claim from
+a fresh label read with this service's labels substituted (a renamed predecessor left out) and
+refuses when this deployment adds one of:
 
-- an `(environment, host)` claimed by two applications, across both tables, since qits-dns serves
-  every host (`[the <env> host `<h>` is claimed by both <a> and <b>; nothing was changed]`);
+- an `(environment, host)` claimed by two applications, since qits-dns answers every host
+  (`[the <env> host `<h>` is claimed by both <a> and <b>; nothing was changed]`);
 - a host equal to an environment name, which would hide that environment's door;
 - a platform name (`registry`, `idp`) claimed by anything but its own application.
 
 A host claim is one per `(environment, application)`, routed or not: a `public_name` host with no
-routes (qits-public, qits-3523) is in no table, but qits-dns answers it, so it counts. A variant is
-an application of its own name and is held to the same rule. A path is unique within
-its application only (qits-3133), which the spec parser checks. A problem already there without
-this deployment is a WARN, not a refusal; the edges are never refused; and a runtime whose labels
-cannot be read is not checked.
+routes (qits-public, qits-3523) counts, because qits-dns answers it. A variant is an application of
+its own name and is held to the same rule. A path is unique within its application only
+(qits-3133), which the spec parser checks. A problem already there without this deployment is a
+WARN, not a refusal, and a runtime whose labels cannot be read is not checked.
 
 **Whose VIP a private service asks first is a preference list** (qits-2117, qits-2304). A
 `private` service is created with `--dns <vip> --dns <upstream>...`: the VIP on `qits-private` of the
@@ -914,13 +902,12 @@ held in memory: they are re-read every poll, and nothing about them is history.
 wrapper change can grant agents an application's credential, and no application's file a project's.
 The values are `pd_setting` rows (`secret: true`) of application `qits-egress`.
 
-The version follows the edge route tables' rule — it moves only when the content does, to
+The version moves only when the content does, to
 `max(stored + 1, epoch millis now)` — and is kept in `pd_egress_grant_table`.
 
 **The table is PUSHED to qits-egress, never pulled by it.** qits-egress is a public service (on
 qits-net, beside its first caller, qits-edge) and this one is private, and a public service cannot
-reach a private one. So this service carries the table across, the way it carries the route tables
-to the edges: `PUT https://egress.qits.<domain>/egress/api/grant-table` with exactly the body above,
+reach a private one. So this service carries the table across: `PUT https://egress.qits.<domain>/egress/api/grant-table` with exactly the body above,
 presenting its own `qits` client bearer — the one caller that door admits — and `GET` of the same
 path for the version qits-egress holds (`404` when it holds none). The address is
 `qits.deployments.egress.url` (`QITS_PLATFORM_DEPLOYMENTS_EGRESS_URL`, default
@@ -1156,7 +1143,7 @@ caller holds a `qits:system` JWT.
 **No anonymous path; session paths for swagger-ui.** `/deployments/q/swagger-ui` and
 `/deployments/q/openapi` open with the `qits-session` cookie alone, as the edge let them.
 
-**Blast radius, and why this one is released alone.** Every deploy, every edge's route table, every
+**Blast radius, and why this one is released alone.** Every deploy, every
 setting and every rollback goes through this service. A rollback is a call to this service itself,
 so a gate that wrongly answers 401 here cannot be rolled back through the platform. The way back is
 `QITS_INGRESS_AUTH_ENABLED=false` or `QITS_INGRESS_TLS_ENABLED=false` on the swarm service by
@@ -1173,7 +1160,6 @@ code sends:
 
 | Caller | Credential | What the test does |
 | --- | --- | --- |
-| qits-edge's route table follower (`GET /edge-routes/public|private`, wire alias) | its client-credentials JWT (`qits:system`) | both tables answer 200 |
 | qits-bootstrap (`PdApi`, wire alias) | `qits:system` JWT on the release event; a junk bearer as its readiness probe | the event reaches the route; the junk bearer still gets its 401 |
 | qits-artifacts' gc, qits-orchestrator, qits-maintenance (`GET /pins`) | `qits:system` JWT | 200 |
 | The landing app | a person's JWT, from the landing origin | CORS preflight and the environment list |

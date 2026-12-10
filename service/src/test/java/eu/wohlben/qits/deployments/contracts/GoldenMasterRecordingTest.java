@@ -504,15 +504,6 @@ class GoldenMasterRecordingTest {
               202,
               null,
               null),
-          // qits-2174: the route table the private edge fetches at its start.
-          new Interaction(
-              ProviderStates.TWO_EDGES_WITH_ROUTES,
-              "getEdgeRoutes",
-              "GET",
-              "/deployments/api/edge-routes/{edge}",
-              200,
-              null,
-              null),
           // qits-2523: the egress grant table qits-egress polls, with one route and empty.
           new Interaction(
               ProviderStates.AN_EGRESS_GRANT_TABLE_WITH_ONE_ROUTE,

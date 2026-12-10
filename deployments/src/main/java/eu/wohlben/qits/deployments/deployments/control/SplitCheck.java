@@ -28,10 +28,8 @@ import org.jboss.logging.Logger;
  * privateApps} stays in the answer and is always empty.
  *
  * <p><b>When.</b> On the observation pass, at most every {@code qits.deployments.split-check.every}
- * (10 minutes shipped), and once after each deploy of any of the three edges reaches healthy. Both on the
- * deploy worker, right after the route tables' own rebuild, whose label read this reuses ({@link
- * EdgeRouteTables#lastRead}) — so the check adds no {@code service ls} of its own. A pass whose
- * label read failed checks nothing and keeps the last result; the next pass tries again.
+ * (10 minutes shipped), on the deploy worker. Each check reads the services' labels once. A pass
+ * whose label read failed checks nothing and keeps the last result; the next pass tries again.
  *
  * <p>{@code GET /deployments/api/split-check} answers {@link #last()} and never runs a check.
  */
@@ -39,8 +37,6 @@ import org.jboss.logging.Logger;
 public class SplitCheck {
 
   private static final Logger LOG = Logger.getLogger(SplitCheck.class);
-
-  @Inject EdgeRouteTables tables;
 
   @Inject DeploymentDriver driver;
 
@@ -83,13 +79,6 @@ public class SplitCheck {
     runSafely(now);
   }
 
-  /** After a deploy of {@code application} reached healthy: a check when it is one of the edges. */
-  public void afterDeploy(String application) {
-    if (EdgeRouteTables.isEdgeApplication(application)) {
-      runSafely(Instant.now());
-    }
-  }
-
   private void runSafely(Instant now) {
     try {
       run(now);
@@ -104,7 +93,7 @@ public class SplitCheck {
    * golden-master states pin the instant.
    */
   public synchronized Optional<SplitCheckDto> run(Instant now) {
-    Optional<List<DeploymentDriver.LabelledService>> services = tables.lastRead();
+    Optional<List<DeploymentDriver.LabelledService>> services = driver.labelledServices();
     if (services.isEmpty()) {
       LOG.debug("The services' labels could not be read; the split check waits for the next pass");
       return Optional.empty();

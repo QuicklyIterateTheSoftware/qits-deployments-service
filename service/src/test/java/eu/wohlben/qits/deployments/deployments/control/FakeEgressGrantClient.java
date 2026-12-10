@@ -101,7 +101,7 @@ public class FakeEgressGrantClient implements EgressGrantClient {
 
   private static long versionOf(String tableJson) {
     try {
-      return EdgeRouteTables.mapper().readTree(tableJson).path("version").asLong();
+      return new com.fasterxml.jackson.databind.ObjectMapper().readTree(tableJson).path("version").asLong();
     } catch (com.fasterxml.jackson.core.JsonProcessingException unreadable) {
       throw new IllegalArgumentException("the pushed body is not JSON: " + tableJson, unreadable);
     }

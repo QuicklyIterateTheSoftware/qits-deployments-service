@@ -7,7 +7,6 @@ import eu.wohlben.qits.deployments.deployments.control.ArtifactPurge;
 import eu.wohlben.qits.deployments.deployments.control.DeployService;
 import eu.wohlben.qits.deployments.deployments.control.DeploymentDriver;
 import eu.wohlben.qits.deployments.deployments.control.DeploymentSpecParser;
-import eu.wohlben.qits.deployments.deployments.control.EdgeRouteTables;
 import eu.wohlben.qits.deployments.deployments.control.EgressDeclarations;
 import eu.wohlben.qits.deployments.deployments.control.EgressGrantTables;
 import eu.wohlben.qits.deployments.deployments.control.FakeArtifactPurge;
@@ -22,7 +21,6 @@ import eu.wohlben.qits.deployments.deployments.entity.PdDatabaseMove;
 import eu.wohlben.qits.deployments.deployments.entity.PdDatabaseMoveState;
 import eu.wohlben.qits.deployments.deployments.entity.PdDeployment;
 import eu.wohlben.qits.deployments.deployments.entity.PdDeploymentStatus;
-import eu.wohlben.qits.deployments.deployments.entity.PdEdgeRouteTable;
 import eu.wohlben.qits.deployments.deployments.entity.PdEgressDeclaration;
 import eu.wohlben.qits.deployments.deployments.entity.PdEgressGrantTable;
 import io.quarkus.narayana.jta.QuarkusTransaction;
@@ -178,15 +176,6 @@ public class ProviderStates {
   public static final String A_RUNNING_DATABASE_MOVE = "a database move that is running";
 
   /**
-   * Both edges' route tables built (epic qits-2174) from two labelled services: {@code
-   * contract-routes-public} (public, host {@code contract-pub}) and {@code contract-routes-private}
-   * (private, host {@code contract-priv}) in {@code dev}, at {@link #ROUTE_TABLES_BUILT_AT} — so the
-   * version is that instant's epoch millis, every run. {@code edge} is {@code private}: the private
-   * edge's fetch at its start is the one consumer of {@code getEdgeRoutes}.
-   */
-  public static final String TWO_EDGES_WITH_ROUTES = "two edges with routes";
-
-  /**
    * The egress grant table (epic qits-2523) holding one route: {@code qits-edge}, deployed ACTIVE at
    * {@link #EGRESS_VERSION} in a tier of its own, whose {@code egress.yml} grants {@code hetzner} →
    * {@code https://api.hetzner.cloud} with the secret {@code HETZNER_DNS} injected as a bearer, for
@@ -285,9 +274,6 @@ public class ProviderStates {
   /** When the split-check states ran their check. */
   static final Instant SPLIT_CHECKED_AT = Instant.parse("2025-11-16T09:30:00Z");
 
-  /** When the route-table state builds its tables: its version is this instant's epoch millis. */
-  static final Instant ROUTE_TABLES_BUILT_AT = Instant.parse("2025-11-13T09:20:00Z");
-
   /**
    * The machine gate is on: a bearer no idp issued answers 401. Only {@code
    * MachineGuardEnforcedProfile} runs the service gated, so only {@link
@@ -353,7 +339,6 @@ public class ProviderStates {
   @Inject FakeSpecSource specs;
   @Inject FakeArtifactPurge artifacts;
   @Inject DeployService deployService;
-  @Inject EdgeRouteTables edgeRouteTables;
   @Inject EgressDeclarations egressDeclarations;
   @Inject EgressGrantTables egressGrants;
   @Inject eu.wohlben.qits.deployments.deployments.control.PublicDeclarations publicDeclarations;
@@ -404,7 +389,6 @@ public class ProviderStates {
     states.put(AN_APPLICATION_HOLDING_A_DATABASE, this::anApplicationHoldingADatabase);
     states.put(A_FINISHED_DATABASE_MOVE, this::aFinishedDatabaseMove);
     states.put(A_RUNNING_DATABASE_MOVE, this::aRunningDatabaseMove);
-    states.put(TWO_EDGES_WITH_ROUTES, this::twoEdgesWithRoutes);
     states.put(AN_EGRESS_GRANT_TABLE_WITH_A_PROJECT_ROUTE, this::anEgressGrantTableWithAProjectRoute);
     states.put(AN_EGRESS_GRANT_TABLE_WITH_ONE_ROUTE, this::anEgressGrantTableWithOneRoute);
     states.put(AN_EMPTY_EGRESS_GRANT_TABLE, this::anEmptyEgressGrantTable);
@@ -488,21 +472,6 @@ public class ProviderStates {
                 }
               });
     }
-  }
-
-  /** See {@link #TWO_EDGES_WITH_ROUTES}: both tables rebuilt from nothing, at a fixed instant. */
-  private Setup twoEdgesWithRoutes() {
-    awaitIdle();
-    driver.reset();
-    driver.scriptLabelledServices(
-        List.of(
-            routed("contract-routes-public", "public", "contract-pub", "platform.Contract:40"),
-            routed("contract-routes-private", "private", "contract-priv", null)));
-    QuarkusTransaction.requiringNew().run(() -> PdEdgeRouteTable.deleteAll());
-    edgeRouteTables.rebuild(ROUTE_TABLES_BUILT_AT);
-    Map<String, String> params = new TreeMap<>();
-    params.put("edge", EdgeRouteTables.PRIVATE);
-    return new Setup(params, List.of());
   }
 
   /**
@@ -632,8 +601,6 @@ public class ProviderStates {
     driver.scriptAttachedNetworks(
         pub.service(), bridged ? Set.of("qits-net", "qits-private") : Set.of("qits-net"));
     driver.scriptAttachedNetworks(priv.service(), Set.of("qits-private"));
-    QuarkusTransaction.requiringNew().run(() -> PdEdgeRouteTable.deleteAll());
-    edgeRouteTables.rebuild(SPLIT_CHECKED_AT);
     splitCheck.run(SPLIT_CHECKED_AT);
     return new Setup(new TreeMap<>(), List.of());
   }

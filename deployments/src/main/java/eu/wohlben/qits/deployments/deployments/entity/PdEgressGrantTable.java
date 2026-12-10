@@ -14,7 +14,7 @@ import org.hibernate.annotations.ColumnTransformer;
  * and {@code EgressGrantTables}. {@link #body} is the table exactly as {@code GET
  * /deployments/api/egress-grants} answers it.
  *
- * <p><b>{@code @Uncaused} by decision</b>, {@link PdEdgeRouteTable}'s reason: a converging
+ * <p><b>{@code @Uncaused} by decision</b>, {@link PdResource}'s reason: a converging
  * projection of the deployment rows, rewritten in place whenever its content changes.
  */
 @Uncaused
@@ -27,7 +27,7 @@ public class PdEgressGrantTable extends PanacheEntityBase {
 
   @Id public String id;
 
-  /** Only ever goes up: see {@code EdgeRouteTables#nextVersion}. */
+  /** Only ever goes up: see {@code TableVersions#next}. */
   @Column(nullable = false)
   public long version;
 

@@ -421,11 +421,10 @@ public class BuildDeploymentIT {
     // declaration and (qits-3262) the public claims — eight questions to the orchestrator, one
     // read back and one store behind all of it (the settings the argv carries are rows in it).
     // Nothing else: this component asks nobody who qits-ci is — the bearer is judged on keys
-    // fetched once, at startup. One more since qits-2174 (task qits-2198): once live, the route
-    // tables are rebuilt off the services' labels — the `service ls` StorySwarm.ROUTE_TABLE_READ
-    // names, whose empty answer leaves nothing to inspect and nothing new to push.
-    // Two more since qits-3259 and qits-3262: the public claims' read and the local digest read.
-    ReportAssertions.assertEdgeCount(CATEGORY, CREATED_SLUG, 16);
+    // fetched once, at startup. Two more since qits-3259 and qits-3262: the public claims' read and
+    // the local digest read. The route tables' read after a deployment is gone with the tables
+    // (qits-3261).
+    ReportAssertions.assertEdgeCount(CATEGORY, CREATED_SLUG, 15);
     ReportAssertions.assertOnlyEdgesFrom(
         CATEGORY,
         CREATED_SLUG,

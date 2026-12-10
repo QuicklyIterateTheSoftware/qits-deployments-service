@@ -14,7 +14,7 @@ import org.hibernate.annotations.ColumnTransformer;
  * qits-2523) — see {@code V27__egress_declaration.sql} and {@code EgressDeclarations}. The grant
  * table joins it to each application's {@code ACTIVE} deployment on (application, version).
  *
- * <p><b>{@code @Uncaused} by decision</b>, {@link PdEdgeRouteTable}'s reason: a re-read of the same
+ * <p><b>{@code @Uncaused} by decision</b>, {@link PdResource}'s reason: a re-read of the same
  * version replaces the row in place, so a cause column would record whichever read wrote it last.
  */
 @Uncaused

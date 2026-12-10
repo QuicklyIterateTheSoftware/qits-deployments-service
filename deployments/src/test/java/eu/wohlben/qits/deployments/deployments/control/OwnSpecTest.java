@@ -114,18 +114,17 @@ class OwnSpecTest {
 
   @Test
   void theDeployerIsReachedDirectlyAndNeedsNoEdge() throws IOException {
-    // qits-3289 put `ingress: direct` here; qits-3261 stops telling any edge a route. Both together
-    // mean the deployer's own name must not depend on the private edge.
+    // qits-3289 put `ingress: direct` here; qits-3261 retired the edges. Both together mean the
+    // deployer's own routes must be served by its own name.
     DeploymentSpec spec = parsed();
     assertEquals(AccessShape.Ingress.DIRECT, spec.access().ingress());
     assertTrue(spec.access().tlsWildcard(), "ingress: direct needs tls: wildcard");
     assertTrue(
-        !DeployService.servedOnlyByThePrivateEdge(
-            spec.application(),
+        !DeployService.routedWithoutIngress(
             spec.exposure(),
             spec.access().ingress(),
             new DeploymentDriver.RouteLabels(
                 List.of(), spec.routes(), 0, null, null)),
-        "the deployer would be served by the retired private edge alone");
+        "nothing would serve the deployer's routes");
   }
 }

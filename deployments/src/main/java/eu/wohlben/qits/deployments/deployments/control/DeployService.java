@@ -230,12 +230,8 @@ public class DeployService implements ReleaseAnnouncements {
    */
   @Inject DatabaseMoves databaseMoves;
 
-  /**
-   * The route tables (epic qits-2174): rebuilt from the services' labels after every apply,
-   * retirement and teardown, and on each observation pass. Nothing is pushed (qits-3261): the
-   * private edge reads its table at its start.
-   */
-  @Inject EdgeRouteTables edgeRoutes;
+  /** Which application holds which host, checked before each apply (qits-3261). */
+  @Inject HostClaims hostClaims;
 
   @Inject EgressGrantPusher egressGrants;
 
@@ -487,9 +483,6 @@ public class DeployService implements ReleaseAnnouncements {
           removeLeftoverPlatformNetwork();
           // The seed stack's retired config volumes (qits-2266), once nothing uses them.
           removeRetiredVolumes();
-          // The route tables (qits-2174), once the labels are on: the private edge fetches its
-          // table from this process at its own start, and answers nothing until one is built.
-          edgeRoutes.rebuildQuietly();
           // The egress grant table (qits-2523): qits-egress cannot reach this private service,
           // so it holds nothing until it is pushed one.
           egressGrants.reconcile();
@@ -656,12 +649,10 @@ public class DeployService implements ReleaseAnnouncements {
           // The leftover qits-platform overlay (qits-2174): one inspect on a tick, and gone once
           // the last service left it.
           removeLeftoverPlatformNetwork();
-          // Last, the route tables (qits-2174), rebuilt off the labels; the split check reads them.
-          edgeRoutes.rebuildQuietly();
-          // ...and the egress grant table (qits-2523): built, compared with the version
+          // Last, the egress grant table (qits-2523): built, compared with the version
           // qits-egress holds, and pushed when the two differ. Never throws.
           egressGrants.reconcile();
-          // ...and the split check off the same label read, on its own slower cadence (qits-2215).
+          // ...and the split check, on its own slower cadence (qits-2215).
           splitCheck.observe();
         });
   }
@@ -4057,22 +4048,17 @@ public class DeployService implements ReleaseAnnouncements {
   }
 
   /**
-   * Whether a deployment depends on the private edge alone (qits-3261): a private service with
-   * routes and {@code ingress: edge}, which is not an edge itself. The private table is only read
-   * by the private edge at its start, and qits-dns answers such a name with that edge's address.
-   * A public name is not about the private edge: qits-dns points it at the node, and the push to
-   * the public edge already ended with qits-3262.
+   * Whether a deployment has routes that nothing serves (qits-3261): a private service with
+   * routes and no {@code ingress: direct}. The edges that served such routes are retired.
    */
-  static boolean servedOnlyByThePrivateEdge(
-      String application,
+  static boolean routedWithoutIngress(
       DeploymentDriver.Exposure exposure,
       AccessShape.Ingress ingress,
       DeploymentDriver.RouteLabels routing) {
     return exposure == DeploymentDriver.Exposure.PRIVATE
-        && (ingress == null || ingress == AccessShape.Ingress.UNSET)
+        && ingress != AccessShape.Ingress.DIRECT
         && routing != null
-        && !routing.routes().isEmpty()
-        && !EdgeRouteTables.isEdgeApplication(application);
+        && !routing.routes().isEmpty();
   }
 
   /**
@@ -4305,8 +4291,8 @@ public class DeployService implements ReleaseAnnouncements {
     // name or a platform name fails here, while nothing has been stopped or applied. Asked after
     // the pull, so a missing image is still IMAGE_MISSING, and before any move stops anything.
     String hostClash =
-        edgeRoutes.clash(
-            new EdgeRouteTables.Deploying(
+        hostClaims.clash(
+            new HostClaims.Deploying(
                 plan.wireAlias(),
                 plan.environmentId(),
                 plan.applicationName(),
@@ -4318,15 +4304,13 @@ public class DeployService implements ReleaseAnnouncements {
       finish(deploymentId, target, PdDeploymentStatus.FAILED, hostClash);
       return;
     }
-    // A private service still routed through the edge (qits-3261): it deploys as before, but no
-    // edge is told its routes any more, and qits-dns still answers its name with the private
-    // edge's address. Said here, so it is not silent.
-    if (servedOnlyByThePrivateEdge(
-        plan.applicationName(), plan.exposure(), plan.access().ingress(), plan.routeLabels())) {
+    // A private service with routes and no `ingress: direct` (qits-3261): it deploys, but no edge
+    // serves its routes any more. Said here, so it is not silent.
+    if (routedWithoutIngress(plan.exposure(), plan.access().ingress(), plan.routeLabels())) {
       LOG.warnf(
-          "%s is private with routes and ingress: edge; no edge is told its routes any more, and"
-              + " qits-dns points its name at the private edge. Declare ingress: direct"
-              + " (with tls: wildcard) to keep it reachable (qits-3261)",
+          "%s is private with routes and no ingress: direct; the edges are retired, so nothing"
+              + " serves its routes by name. Declare ingress: direct (with tls: wildcard) to make it"
+              + " reachable (qits-3261)",
           plan.wireAlias());
     }
 
@@ -4687,13 +4671,8 @@ public class DeployService implements ReleaseAnnouncements {
     // ...and last the settings this image now ships as its own defaults — only here, past the
     // cutover, so a FAILED, ROLLED_BACK or unconverged deployment returned above and retires none.
     retireImageDefaults(plan);
-    // ...and the route tables (qits-2174): this service's labels just changed. Never fails the
-    // deployment, which is live.
-    edgeRoutes.rebuildQuietly();
     // ...and the egress grant table (qits-2523): this version's egress.yml grants are in force now.
     egressGrants.afterDeploy();
-    // ...and, for either edge, the split check at once rather than on its cadence (qits-2215).
-    splitCheck.afterDeploy(plan.applicationName());
     // ...and the retired config volumes (qits-2266): a deployment that just shed /work/config may
     // have released the last user of one. We are on the worker, so no other docker write races it.
     removeRetiredVolumes();
@@ -5244,8 +5223,6 @@ public class DeployService implements ReleaseAnnouncements {
     } else {
       owedRetirements.remove(retirement.key());
     }
-    // The retired service is gone from the labels, so from the route tables too (qits-2174).
-    edgeRoutes.rebuildQuietly();
   }
 
   /**
@@ -6222,7 +6199,6 @@ public class DeployService implements ReleaseAnnouncements {
     LOG.errorf(
         "%s %s failed after its take-over; %s restored",
         plan.applicationName(), plan.version(), restored.row());
-    edgeRoutes.rebuildQuietly();
     return head
         + "; its last ACTIVE deployment "
         + restored.row()
@@ -6283,8 +6259,6 @@ public class DeployService implements ReleaseAnnouncements {
     LOG.errorf(
         "%s %s failed its health check; rolled back to %s",
         plan.applicationName(), plan.version(), restored.version());
-    // The restored version's labels are on the service again: the route tables follow them.
-    edgeRoutes.rebuildQuietly();
     // ...and its egress grants are the ones in force again (qits-2523).
     egressGrants.afterDeploy();
     return "[rolled back: "

@@ -245,7 +245,7 @@ public interface DeploymentDriver {
   //
   // Written as `--label` on create and `--label-add` on update, never as `--container-label`: a
   // service label is not part of the task template, so writing one never restarts a task. They are
-  // the single source the route tables and the network check read — once a service carries them,
+  // the single source the host rule and the network check read — once a service carries them,
   // nothing reads route data from pd_deployment.
 
   /** {@code public} or {@code private} — the service's {@link Exposure}, as {@link Exposure#wire()}. */
@@ -502,7 +502,7 @@ public interface DeploymentDriver {
 
   /**
    * One service this component deployed, by name, with every service label it carries — the input
-   * the route tables are built from (qits-2174, {@code EdgeRouteTables}).
+   * of the host rule ({@code HostClaims}) and the split check.
    */
   record LabelledService(String service, Map<String, String> labels) {
 
@@ -520,8 +520,8 @@ public interface DeploymentDriver {
   /**
    * Every service carrying {@link #APP_NAME_LABEL}, with all of its service labels (qits-2174): one
    * {@code service ls} and one {@code service inspect} of all of them. <b>Empty when the runtime
-   * could not be asked</b> — which is not the same answer as an empty list: a route table built from
-   * a failed read would withdraw every route the edges serve, so the caller builds nothing then.
+   * could not be asked</b> — which is not the same answer as an empty list: the caller checks
+   * nothing then.
    */
   default Optional<List<LabelledService>> labelledServices() {
     return Optional.empty();

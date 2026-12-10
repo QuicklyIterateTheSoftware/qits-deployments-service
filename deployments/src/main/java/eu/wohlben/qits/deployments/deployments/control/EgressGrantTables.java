@@ -51,7 +51,7 @@ import org.jboss.logging.Logger;
  *       project:<projectId>}. Routes sort by environment (none first), principal and name.
  * </ul>
  *
- * <p><b>The version moves only when the content does</b>, {@link EdgeRouteTables#nextVersion}'s
+ * <p><b>The version moves only when the content does</b>, {@link TableVersions#next}'s
  * rule: a changed content hash gives {@code max(stored + 1, epoch millis now)}, an unchanged one
  * keeps it. The table is built when it is ASKED for ({@link #current}) — cheap, two queries — so it
  * can never be behind the rows, and asking twice changes nothing; that idempotence is what lets the
@@ -105,7 +105,7 @@ public class EgressGrantTables {
       return EgressGrantTableDto.of(row, JSON);
     }
     Long previous = row == null ? null : row.version;
-    long version = EdgeRouteTables.nextVersion(previous, builtAt);
+    long version = TableVersions.next(previous, builtAt);
     EgressGrantTableDto table = new EgressGrantTableDto(version, content.routes(), content.refused());
     String body = json(table);
     if (row == null) {

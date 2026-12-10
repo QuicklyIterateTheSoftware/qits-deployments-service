@@ -127,8 +127,8 @@ public class FakeDeploymentDriver implements DeploymentDriver {
 
   /**
    * What {@link #labelledServices} answers (qits-2174) — an empty list by default, and null for
-   * "the runtime could not be asked". Not on the call log: a rebuild of the route tables follows
-   * every deployment, and the suites that assert a deployment's exact call sequence predate it.
+   * "the runtime could not be asked". Not on the call log: the host rule reads it before every
+   * apply, and the suites that assert a deployment's exact call sequence predate it.
    */
   private volatile List<LabelledService> labelledServices = List.of();
 
@@ -190,12 +190,12 @@ public class FakeDeploymentDriver implements DeploymentDriver {
 
   // --- scripting ---------------------------------------------------------------------------------
 
-  /** Script the services and labels the route tables are built from; null is an unreadable runtime. */
+  /** Script the services and labels the host rule reads; null is an unreadable runtime. */
   public void scriptLabelledServices(List<LabelledService> services) {
     this.labelledServices = services == null ? null : List.copyOf(services);
   }
 
-  /** How many times the route tables asked for the labels since the last reset. */
+  /** How many times the labels were asked for since the last reset. */
   public int labelReads() {
     return labelReads.get();
   }

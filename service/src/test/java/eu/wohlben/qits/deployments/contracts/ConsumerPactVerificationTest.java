@@ -268,11 +268,6 @@ class ConsumerPactVerificationTest {
     return states.params(ProviderStates.A_BRIDGED_SERVICE);
   }
 
-  @State(ProviderStates.TWO_EDGES_WITH_ROUTES)
-  Map<String, String> twoEdgesWithRoutes() {
-    return states.params(ProviderStates.TWO_EDGES_WITH_ROUTES);
-  }
-
   @State(ProviderStates.AN_EGRESS_GRANT_TABLE_WITH_ONE_ROUTE)
   Map<String, String> anEgressGrantTableWithOneRoute() {
     return states.params(ProviderStates.AN_EGRESS_GRANT_TABLE_WITH_ONE_ROUTE);

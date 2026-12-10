@@ -10,8 +10,8 @@ import java.util.TreeSet;
 
 /**
  * <b>The network half of the split check</b> (epic qits-2174, task qits-2215): which services sit
- * where they must not. Pure — the labels come from {@link DeploymentDriver#labelledServices()} (the
- * route tables' own read, so a check costs no second listing) and the attachments from {@link
+ * where they must not. Pure — the labels come from {@link DeploymentDriver#labelledServices()} and the
+ * attachments from {@link
  * DeploymentDriver#attachedNetworks}, every network but swarm's {@code ingress}.
  *
  * <ul>

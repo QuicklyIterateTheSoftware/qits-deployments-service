@@ -10,8 +10,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import eu.wohlben.qits.deployments.api.SuiteBearers;
 import eu.wohlben.qits.deployments.deployments.dto.SplitCheckDto;
-import eu.wohlben.qits.deployments.deployments.entity.PdEdgeRouteTable;
-import io.quarkus.narayana.jta.QuarkusTransaction;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import java.time.Duration;
@@ -39,7 +37,6 @@ class PdSplitCheckTest {
   private static final String SPLIT_CHECK = "/deployments/api/split-check";
 
   @Inject SplitCheck check;
-  @Inject EdgeRouteTables tables;
   @Inject FakeDeploymentDriver driver;
   @Inject DeployService deployService;
 
@@ -51,7 +48,6 @@ class PdSplitCheckTest {
     deployService.awaitIdle();
     driver.reset();
     check.forget();
-    QuarkusTransaction.requiringNew().run(() -> PdEdgeRouteTable.deleteAll());
   }
 
   private static DeploymentDriver.LabelledService service(
@@ -77,7 +73,6 @@ class PdSplitCheckTest {
     driver.scriptAttachedNetworks("dev-qits-sc-stt", Set.of("qits-private"));
     driver.scriptAttachedNetworks("dev-qits-sc-docs", Set.of("qits-private"));
     driver.scriptAttachedNetworks("dev-qits-sc-web", Set.of("qits-net"));
-    tables.rebuild(T1);
   }
 
   private static SplitCheckDto.PrivateApp app(SplitCheckDto result, String application) {
@@ -120,7 +115,6 @@ class PdSplitCheckTest {
     aCleanEstate();
     SplitCheckDto first = check.run(T1).orElseThrow();
     driver.scriptLabelledServices(null);
-    tables.rebuild(T1.plusSeconds(1));
 
     assertTrue(check.run(T1.plusSeconds(1)).isEmpty());
     assertEquals(first, check.last().orElseThrow());
@@ -137,18 +131,6 @@ class PdSplitCheckTest {
     check.observe(T1.plus(every));
     assertEquals(
         T1.plus(every).toString(), check.last().orElseThrow().checkedAt(), "the window is over");
-  }
-
-  @Test
-  void aDeployOfEitherEdgeChecksAtOnceAndAnyOtherDeployDoesNot() {
-    aCleanEstate();
-    check.observe(T1);
-    String first = check.last().orElseThrow().checkedAt();
-
-    check.afterDeploy("qits-sc-web");
-    assertEquals(first, check.last().orElseThrow().checkedAt(), "not an edge");
-    check.afterDeploy("qits-edge-private");
-    assertTrue(check.last().orElseThrow().checkedAt().compareTo(first) > 0, "an edge deploy checks");
   }
 
   @Test

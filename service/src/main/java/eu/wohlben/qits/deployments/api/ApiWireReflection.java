@@ -1,11 +1,9 @@
 package eu.wohlben.qits.deployments.api;
 
 import eu.wohlben.qits.deployments.deployments.control.ArtifactPurge;
-import eu.wohlben.qits.deployments.deployments.control.EdgeRouteTables;
 import eu.wohlben.qits.deployments.deployments.control.EgressDeclarationParser;
 import eu.wohlben.qits.deployments.deployments.control.EgressGrantTables;
 import eu.wohlben.qits.deployments.deployments.control.PublicClaimTables;
-import eu.wohlben.qits.deployments.deployments.dto.EdgeRouteTableDto;
 import eu.wohlben.qits.deployments.deployments.dto.EgressGrantTableDto;
 import eu.wohlben.qits.deployments.deployments.dto.ResolverDriftDto;
 import eu.wohlben.qits.deployments.deployments.dto.SplitCheckDto;
@@ -84,12 +82,6 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
       PdSettingsPreviewDto.PreviewEntry.class,
       PdSettingsPreviewDto.PreviewChange.class,
       PdQualityGate.class,
-      EdgeRouteTableDto.class,
-      EdgeRouteTableDto.Application.class,
-      EdgeRouteTableDto.Endpoint.class,
-      EdgeRouteTableDto.Navigation.class,
-      EdgeRouteTableDto.Withdrawn.class,
-      EdgeRouteTables.Content.class,
       EgressGrantTableDto.class,
       EgressGrantTableDto.Route.class,
       EgressGrantTableDto.Refused.class,
