@@ -57,6 +57,7 @@ import java.util.regex.Pattern;
  * public_name: true                    # default false; qits-dns writes the host as a public name
  * dns_resolver: true                   # default false; the service IS a resolver, never given --dns
  * takes_over_publishes_from: qits-edge-private   # that application gives up the ports first
+ * takes_host_from: qits-artifacts      # may claim that application's host beside it (direct only)
  * certificate_reload: restart          # default memory; restart = redeployed for a new certificate
  * </pre>
  *
@@ -215,7 +216,10 @@ import java.util.regex.Pattern;
  * both}, which joined the two and so made a bridge between them, is refused with a sentence of its
  * own rather than as a typo. The wire alias is set on the one network, and the class rides {@code
  * DeploymentActive.exposure}, which is what each edge filters its routes on. The values are
- * case-sensitive and anything else is refused, naming the two. A change of class on a live service
+ * case-sensitive and anything else is refused, naming them. {@code isolated} (qits-3523) joins NO
+ * overlay network: the service is reached only on its published port, and it takes no {@code
+ * routes}, {@code aliases}, {@code resources}, {@code ingress: direct} or {@code dns_resolver}. A
+ * change of class on a live service
  * is a {@code service rm} and a create — swarm restates no network on an update — so the deployer
  * recreates a service whose live networks lack its placement, once, and never its own.
  *
@@ -511,6 +515,14 @@ public final class DeploymentSpecParser {
   private static final String CERTIFICATE_RELOAD = "certificate_reload";
 
   /**
+   * The application whose host this one may claim beside it (qits-3560). A declaration, as {@code
+   * renamed_from} is: the deployer allows two {@code ingress: direct} claims of one host, or a
+   * direct claim of a platform label, only when one names the other here, and qits-dns answers the
+   * first by application name. Never for {@code idp}.
+   */
+  private static final String TAKES_HOST_FROM = "takes_host_from";
+
+  /**
    * The capabilities {@code cap_add} may grant. Closed, and one word long on purpose: every entry
    * is a privilege a repository's own review hands its container, and {@code NET_ADMIN} is the one
    * the platform has a reason for — wireguard-go in the private edge.
@@ -766,7 +778,8 @@ public final class DeploymentSpecParser {
     boolean publicName = false;
     boolean dnsResolver = false;
     String takesOverPublishesFrom = null;
-    AccessShape.CertificateReload certificateReload = AccessShape.CertificateReload.MEMORY;
+    String takesHostFrom = null;
+    AccessShape.CertificateReload certificateReload = AccessShape.CertificateReload.UNSET;
     int ingressLine = 0;
     int certificateReloadLine = 0;
     Set<String> seen = new HashSet<>();
@@ -853,6 +866,13 @@ public final class DeploymentSpecParser {
             throw error(source, lineNumber, e.getMessage());
           }
         }
+        case TAKES_HOST_FROM -> {
+          try {
+            takesHostFrom = PdIdentifiers.requireName(value, TAKES_HOST_FROM);
+          } catch (RuntimeException e) {
+            throw error(source, lineNumber, e.getMessage());
+          }
+        }
         default ->
             throw error(
                 source,
@@ -929,6 +949,8 @@ public final class DeploymentSpecParser {
                     + DNS_RESOLVER
                     + ", "
                     + TAKES_OVER_PUBLISHES_FROM
+                    + ", "
+                    + TAKES_HOST_FROM
                     + " and "
                     + CERTIFICATE_RELOAD);
       }
@@ -958,6 +980,31 @@ public final class DeploymentSpecParser {
               + TLS_WILDCARD
               + "` — only such a service is handed the certificate (qits-3258)");
     }
+    if (exposure == DeploymentDriver.Exposure.ISOLATED) {
+      // On no overlay network (qits-3523): nothing in the platform reaches it and it reaches
+      // nothing, so every key that is a statement about the networks is refused.
+      String needsANetwork =
+          !routes.isEmpty()
+              ? ROUTES + "` (no edge reaches it)"
+              : !aliases.isEmpty()
+                  ? ALIASES + "` (it is on no network to be named on)"
+                  : !resources.isEmpty()
+                      ? RESOURCES + "` (it can reach no database and no idp)"
+                      : ingress != AccessShape.Ingress.EDGE
+                          ? INGRESS + "` (it has no address for qits-dns to answer)"
+                          : dnsResolver ? DNS_RESOLVER + "` (no service can reach it)" : null;
+      if (needsANetwork != null) {
+        throw new SpecException(
+            source
+                + ": `"
+                + EXPOSURE
+                + ": "
+                + DeploymentDriver.Exposure.ISOLATED.wire()
+                + "` is attached to no network, so it takes no `"
+                + needsANetwork
+                + " (qits-3523)");
+      }
+    }
     if (takesOverPublishesFrom != null && publishes.isEmpty()) {
       throw new SpecException(
           source
@@ -966,6 +1013,22 @@ public final class DeploymentSpecParser {
               + "` needs `"
               + PUBLISHES
               + "` — there is no port to take over (qits-3259)");
+    }
+    if (takesHostFrom != null) {
+      String why = null;
+      if (takesHostFrom.equals(application)) {
+        why = "names the application itself";
+      } else if (host == null) {
+        why = "needs `" + HOST + "`: there is no host to take";
+      } else if (ingress != AccessShape.Ingress.DIRECT || publicName) {
+        why = "needs `" + INGRESS + ": direct` and no `" + PUBLIC_NAME + "`: only qits-dns can hand a"
+            + " name over, the edges cannot";
+      } else if ("idp".equals(host) || "qits-idp".equals(takesHostFrom)) {
+        why = "is never allowed for the identity provider";
+      }
+      if (why != null) {
+        throw new SpecException(source + ": `" + TAKES_HOST_FROM + "` " + why + " (qits-3560)");
+      }
     }
     if (takesOverPublishesFrom != null && takesOverPublishesFrom.equals(application)) {
       throw new SpecException(
@@ -1066,7 +1129,9 @@ public final class DeploymentSpecParser {
               + ROUTES
               + "` entry — navigation has to lead to a published route");
     }
-    if (host != null && routes.isEmpty()) {
+    // A public name needs no route (qits-3523): qits-dns writes it, and the service itself answers
+    // on its published port.
+    if (host != null && routes.isEmpty() && !publicName) {
       throw new SpecException(
           source
               + ": `"
@@ -1115,7 +1180,8 @@ public final class DeploymentSpecParser {
         imageDefaults,
         new DeploymentDriver.InheritedSettings(null, inheritSettings),
         new AccessShape(ingress, tlsWildcard, publicName, dnsResolver, takesOverPublishesFrom)
-            .withCertificateReload(certificateReload));
+            .withCertificateReload(certificateReload)
+            .withTakesHostFrom(takesHostFrom));
   }
 
   /**
@@ -1984,8 +2050,10 @@ public final class DeploymentSpecParser {
             + EXPOSURE
             + "` must be `"
             + DeploymentDriver.Exposure.PUBLIC.wire()
-            + "` or `"
+            + "`, `"
             + DeploymentDriver.Exposure.PRIVATE.wire()
+            + "` or `"
+            + DeploymentDriver.Exposure.ISOLATED.wire()
             + "`, got: "
             + value);
   }

@@ -223,6 +223,11 @@ class ConsumerPactVerificationTest {
     return states.params(ProviderStates.A_DECOMMISSIONED_APPLICATION);
   }
 
+  @State(ProviderStates.AN_APPLICATION_NEVER_DEPLOYED)
+  Map<String, String> anApplicationNeverDeployed() {
+    return states.params(ProviderStates.AN_APPLICATION_NEVER_DEPLOYED);
+  }
+
   @State(ProviderStates.A_SERVICE_LINKED_INTO_AN_ENVIRONMENT)
   Map<String, String> aServiceLinkedIntoAnEnvironment() {
     return states.params(ProviderStates.A_SERVICE_LINKED_INTO_AN_ENVIRONMENT);
@@ -266,11 +271,6 @@ class ConsumerPactVerificationTest {
   @State(ProviderStates.TWO_EDGES_WITH_ROUTES)
   Map<String, String> twoEdgesWithRoutes() {
     return states.params(ProviderStates.TWO_EDGES_WITH_ROUTES);
-  }
-
-  @State(ProviderStates.TWO_EDGES_HOLDING_THEIR_ROUTE_TABLES)
-  Map<String, String> twoEdgesHoldingTheirRouteTables() {
-    return states.params(ProviderStates.TWO_EDGES_HOLDING_THEIR_ROUTE_TABLES);
   }
 
   @State(ProviderStates.AN_EGRESS_GRANT_TABLE_WITH_ONE_ROUTE)

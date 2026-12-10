@@ -346,7 +346,8 @@ public class PdDeployPublishTest {
   public void aHostTheFileDoesNotStateIsDerivedFromTheApplicationName() {
     // The derivation the parser cannot do, because it never knows which application it read for:
     // the name without its platform prefix. It happens at registration, where the name is in hand.
-    String environmentId = createEnvironment("pub-derived");
+    // The environment is not named like the host: that host would hide its door (qits-3261).
+    String environmentId = createEnvironment("pub-derived-env");
     specs.script(
         "qits-platform-pub-derived",
         spec(
@@ -361,6 +362,53 @@ public class PdDeployPublishTest {
     assertTrue(
         only("DeploymentActive").payload.contains("\"browserHost\":\"pub-derived\""),
         only("DeploymentActive").payload);
+  }
+
+  @Test
+  public void anIsolatedPublicNameIsAnnouncedWithItsHostAndNoEndpoints() {
+    // qits-3523: qits-public routes nothing, so its frame has no endpoints; with `publicName` and
+    // its host it is still a public name for qits-dns.
+    String environmentId = createEnvironment("pub-isolated");
+    specs.script(
+        "repo-pub-isolated",
+        eu.wohlben.qits.deployments.deployments.control.DeploymentSpecParser.parse(
+            "application: qits-pub-isolated\nhost: pubiso\npublic_name: true\n"
+                + "exposure: isolated\npublishes: 44443:8443\npublish_mode: ingress\n",
+            "deployments.yml"));
+
+    postRelease("run-pub-isolated", "repo-pub-isolated", null);
+    awaitSettled(environmentId, 1);
+
+    String payload = only("DeploymentActive").payload;
+    assertTrue(payload.contains("\"browserHost\":\"pubiso\""), payload);
+    assertTrue(payload.contains("\"endpoints\":[]"), payload);
+    assertTrue(payload.contains("\"exposure\":\"isolated\""), payload);
+    assertTrue(payload.contains("\"publicName\":true"), payload);
+
+    // It is handed its environment's claim table, and only that environment's rows.
+    String table = driver.applied().get(0).access().publicClaimTable();
+    assertNotNull(table);
+    assertTrue(table.startsWith("{\"version\":"), table);
+    java.util.regex.Matcher environments =
+        java.util.regex.Pattern.compile("\"environment\":\"([^\"]*)\"").matcher(table);
+    while (environments.find()) {
+      assertEquals("pub-isolated", environments.group(1), table);
+    }
+  }
+
+  @Test
+  public void aServiceWithoutAPublicNameIsHandedNoClaimTable() {
+    String environmentId = createEnvironment("pub-no-table");
+    specs.script(
+        "repo-pub-no-table",
+        eu.wohlben.qits.deployments.deployments.control.DeploymentSpecParser.parse(
+            "application: qits-pub-no-table\nhost: notable\nroutes: /notable\n",
+            "deployments.yml"));
+
+    postRelease("run-pub-no-table", "repo-pub-no-table", null);
+    awaitSettled(environmentId, 1);
+
+    assertNull(driver.applied().get(0).access().publicClaimTable());
   }
 
   @Test

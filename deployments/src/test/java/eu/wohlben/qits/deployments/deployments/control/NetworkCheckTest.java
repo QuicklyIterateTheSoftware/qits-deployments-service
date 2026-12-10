@@ -95,4 +95,39 @@ class NetworkCheckTest {
 
     assertTrue(findings.clean());
   }
+
+  private static DeploymentDriver.LabelledService isolated(String service) {
+    return new DeploymentDriver.LabelledService(
+        service,
+        Map.of(
+            DeploymentDriver.APP_NAME_LABEL, service,
+            DeploymentDriver.EXPOSURE_LABEL, DeploymentDriver.Exposure.ISOLATED.wire()));
+  }
+
+  @Test
+  void anIsolatedServiceOnNoNetworkIsClean() {
+    // qits-3523: its attachments read as nothing (the ingress mesh is left out).
+    NetworkCheck.Findings findings =
+        NetworkCheck.check(
+            List.of(isolated("dev-qits-public")),
+            Map.of("dev-qits-public", Set.of()),
+            FLAT,
+            PRIVATE);
+
+    assertTrue(findings.clean(), findings.toString());
+  }
+
+  @Test
+  void anIsolatedServiceOnAnyNetworkIsMisplaced() {
+    NetworkCheck.Findings findings =
+        NetworkCheck.check(
+            List.of(isolated("dev-qits-public")),
+            Map.of("dev-qits-public", Set.of(PRIVATE)),
+            FLAT,
+            PRIVATE);
+
+    assertEquals(
+        List.of(new SplitCheckDto.Misplaced("dev-qits-public", NetworkCheck.NONE, List.of(PRIVATE))),
+        findings.misplaced());
+  }
 }

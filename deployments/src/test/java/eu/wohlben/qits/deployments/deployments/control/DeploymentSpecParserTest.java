@@ -1289,7 +1289,9 @@ class DeploymentSpecParserTest {
     assertEquals(DeploymentDriver.Exposure.PRIVATE, parse("exposure: private\n").exposure());
     assertEquals("public", DeploymentDriver.Exposure.PUBLIC.wire());
     assertEquals("private", DeploymentDriver.Exposure.PRIVATE.wire());
-    assertEquals(2, DeploymentDriver.Exposure.values().length);
+    assertEquals(DeploymentDriver.Exposure.ISOLATED, parse("exposure: isolated\n").exposure());
+    assertEquals("isolated", DeploymentDriver.Exposure.ISOLATED.wire());
+    assertEquals(3, DeploymentDriver.Exposure.values().length);
   }
 
   @Test
@@ -1310,10 +1312,80 @@ class DeploymentSpecParserTest {
     // A typo read as `public` would put an application meant for the tunnel alone on the public
     // edge, so it is a refusal rather than a default.
     String message = messageOf("exposure: internal\n");
-    assertTrue(message.contains("`exposure` must be `public` or `private`"), message);
+    assertTrue(message.contains("`exposure` must be `public`, `private` or `isolated`"), message);
     assertTrue(message.contains("internal"), message);
     assertTrue(messageOf("exposure: Private\n").contains("`exposure`"));
     assertTrue(messageOf("exposure:\n").contains("`exposure`"));
+  }
+
+  // --- exposure: isolated (qits-3523) ----------------------------------------------------------
+
+  @Test
+  void theIsolatedPublicHostParses() {
+    // qits-public's own file: a public name, no routes, one ingress-mode port.
+    DeploymentSpec spec =
+        parse(
+            "application: qits-public\nhost: public\npublic_name: true\nexposure: isolated\n"
+                + "publishes: 443:8443\npublish_mode: ingress\ntls: wildcard\n"
+                + "certificate_reload: restart\n");
+    assertEquals(DeploymentDriver.Exposure.ISOLATED, spec.exposure());
+    assertEquals("public", spec.host());
+    assertEquals(List.of(), spec.routes());
+    assertTrue(spec.access().publicName());
+  }
+
+  /** qits-public-service's .config/qits/deployments.yml (branch epic/qits-3262-443), keys only. */
+  static final String QITS_PUBLIC =
+      String.join(
+          "\n",
+          "application: qits-public",
+          "host: public",
+          "public_name: true",
+          "health_path: /q/health/ready",
+          "exposure: isolated",
+          "cap_add: NET_ADMIN",
+          "publishes: 443:8443",
+          "publish_mode: host",
+          "update_order: stop-first",
+          "stop_grace_period: 15s",
+          "memory: 320m",
+          "tls: wildcard",
+          "certificate_reload: restart",
+          "");
+
+  @Test
+  void qitsPublicsOwnFileParsesWithNetAdminHostModeAndStopFirst() {
+    // qits-3523: the egress lock needs NET_ADMIN, port 443 in host mode and a stop-first update.
+    DeploymentSpec spec =
+        DeploymentSpecParser.parse(QITS_PUBLIC, ".config/qits/deployments.yml of qits-public@abc1234");
+    assertEquals(DeploymentDriver.Exposure.ISOLATED, spec.exposure());
+    assertEquals(List.of("NET_ADMIN"), spec.shape().capAdd());
+    assertEquals(List.of("443:8443"), spec.shape().publishes());
+    assertEquals(DeploymentDriver.PublishMode.HOST, spec.publishMode());
+    assertEquals(DeploymentDriver.UpdateOrder.STOP_FIRST, spec.updateOrder());
+    assertEquals("320m", spec.shape().memory());
+  }
+
+  @Test
+  void anIsolatedServiceTakesNothingThatNeedsANetwork() {
+    for (String key :
+        List.of(
+            "routes: /x\n",
+            "aliases: other\n",
+            "resources: idp:client\n",
+            "ingress: direct\ntls: wildcard\n",
+            "dns_resolver: true\n")) {
+      String message = messageOf("exposure: isolated\n" + key);
+      assertTrue(message.contains("`exposure: isolated` is attached to no network"), key + message);
+      assertTrue(message.contains("`" + key.substring(0, key.indexOf(':')) + "`"), message);
+    }
+  }
+
+  @Test
+  void aHostWithoutRoutesNeedsAPublicName() {
+    assertTrue(
+        messageOf("host: lonely\nexposure: isolated\n").contains("a host with nothing behind it"));
+    assertEquals("lonely", parse("host: lonely\npublic_name: true\n").host());
   }
 
   @Test
@@ -1803,11 +1875,18 @@ class DeploymentSpecParserTest {
     AccessShape restart = parse("tls: wildcard\ncertificate_reload: restart\n").access();
     assertEquals(AccessShape.CertificateReload.RESTART, restart.certificateReload());
     assertTrue(restart.restartsForCertificate());
+    assertFalse(restart.reloadsInMemory());
     AccessShape memory = parse("tls: wildcard\ncertificate_reload: memory\n").access();
+    assertEquals(AccessShape.CertificateReload.MEMORY, memory.certificateReload());
     assertFalse(memory.restartsForCertificate());
+    assertTrue(memory.reloadsInMemory());
+    // Absent is its own value (qits-3258): redeployed for a new certificate, unlike `memory`.
     AccessShape absent = parse("tls: wildcard\n").access();
-    assertEquals(AccessShape.CertificateReload.MEMORY, absent.certificateReload());
-    assertEquals(AccessShape.CertificateReload.MEMORY, parse("").access().certificateReload());
+    assertEquals(AccessShape.CertificateReload.UNSET, absent.certificateReload());
+    assertFalse(absent.reloadsInMemory());
+    assertFalse(absent.restartsForCertificate());
+    assertEquals(AccessShape.CertificateReload.UNSET, parse("").access().certificateReload());
+    assertNull(AccessShape.CertificateReload.of(null));
   }
 
   @Test
@@ -1900,6 +1979,30 @@ class DeploymentSpecParserTest {
                     + "takes_over_publishes_from: qits-gateway\n")
             .contains("names the application itself"));
     assertTrue(messageOf("publishes: 1:1\ntakes_over_publishes_from: Bad_Name\n").contains("line 2"));
+  }
+
+  @Test
+  void takesHostFromNeedsAHostAndDirectIngressAndNeverTheIdentityProvider() {
+    String direct = "exposure: private\nroutes: /artifacts\ningress: direct\ntls: wildcard\n";
+    assertEquals(
+        "qits-artifacts",
+        parse(direct + "host: registry\ntakes_host_from: qits-artifacts\n").access().takesHostFrom());
+    assertNull(parse(direct + "host: registry\n").access().takesHostFrom());
+    assertTrue(messageOf(direct + "takes_host_from: qits-artifacts\n").contains("needs `host`"));
+    assertTrue(
+        messageOf("exposure: private\nroutes: /a\nhost: registry\ntakes_host_from: qits-artifacts\n")
+            .contains("needs `ingress: direct`"));
+    assertTrue(
+        messageOf(direct + "host: registry\npublic_name: true\ntakes_host_from: qits-artifacts\n")
+            .contains("needs `ingress: direct`"));
+    assertTrue(
+        messageOf(direct + "host: idp\ntakes_host_from: qits-x\n").contains("never allowed"));
+    assertTrue(
+        messageOf(direct + "host: login\ntakes_host_from: qits-idp\n").contains("never allowed"));
+    assertTrue(
+        messageOf("application: qits-a\n" + direct + "host: a\ntakes_host_from: qits-a\n")
+            .contains("names the application itself"));
+    assertTrue(messageOf(direct + "host: a\ntakes_host_from: Bad_Name\n").contains("line 6"));
   }
 
   @Test

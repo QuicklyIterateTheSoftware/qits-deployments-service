@@ -7,7 +7,7 @@
     <parent>
         <groupId>eu.wohlben.qits</groupId>
         <artifactId>qits-platform-deployments</artifactId>
-        <version>2026.1208.203749</version>
+        <version>2026.1210.926</version>
         <relativePath>../pom.xml</relativePath>
     </parent>
 
@@ -288,12 +288,6 @@
             <scope>test</scope>
         </dependency>
         <dependency>
-            <!-- qits-edge's golden masters, for the route-table push and read (epic qits-2174). -->
-            <groupId>${project.groupId}</groupId>
-            <artifactId>qits-edge-golden-masters</artifactId>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
             <!-- qits-egress's golden masters, for the grant-table push and read (epic qits-2523). -->
             <groupId>${project.groupId}</groupId>
             <artifactId>qits-egress-golden-masters</artifactId>
@@ -356,6 +350,13 @@
                  qits-2315); the jar carries pacts/qits-landing-app_qits-deployments-service.json. -->
             <groupId>${project.groupId}</groupId>
             <artifactId>qits-public-service-pacts-qits-deployments-service</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <!-- ConsumerPactVerificationTest: qits-landing-app's Deployments › Requests page (ticket
+                 qits-2315); the jar carries pacts/qits-landing-app_qits-deployments-service.json. -->
+            <groupId>${project.groupId}</groupId>
+            <artifactId>qits-artifacts-goservice-pacts-qits-deployments-service</artifactId>
             <scope>test</scope>
         </dependency>
         <dependency>

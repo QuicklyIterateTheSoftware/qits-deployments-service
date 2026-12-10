@@ -24,6 +24,7 @@ import eu.wohlben.qits.deployments.deployments.control.SelfMove;
 import eu.wohlben.qits.deployments.deployments.control.ServiceExtras;
 import eu.wohlben.qits.deployments.environments.control.PdIdentifiers;
 import eu.wohlben.qits.deployments.environments.control.PdNetworks;
+import eu.wohlben.qits.deployments.deployments.control.PublicClaimTables;
 import eu.wohlben.qits.trust.TrustAnchors;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -347,9 +348,9 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
   static final String EXT_SERVERS = "# ExtServers:";
 
   /**
-   * The public edge's application name. With {@link #privateEdgeApplication} it is the pair that
-   * never gets the private edge as resolver: the private edge would resolve through itself, and
-   * the public one resolves the world for the world.
+   * The public edge's application name. It and its variants ({@code qits-edge-<variant>}) never
+   * get resolvers: the edge resolves the world for the world, and its variants resolve for
+   * themselves until they are retired (qits-3261).
    */
   static final String PUBLIC_EDGE_APPLICATION = "qits-edge";
 
@@ -573,6 +574,15 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
    *
    * <p>The narrowness rule is unchanged: anything neither list recognises is {@code ERROR}.
    */
+  /**
+   * What the node's own image store says when it failed while unpacking (qits-3261): a containerd
+   * snapshot race reads {@code failed to cleanup "extract-…": snapshot … does not exist: not found},
+   * which carries {@link #IMAGE_MISSING_MARKERS}' {@code not found} but is a transient ERROR of this
+   * node, not an answer of the registry. Read before that list.
+   */
+  private static final List<String> LOCAL_STORE_MARKERS =
+      List.of("failed to register layer", "failed to extract layer", "failed to cleanup", "snapshot");
+
   private static final List<String> AUTH_REFUSED_MARKERS =
       List.of(
           "pull access denied",
@@ -633,24 +643,14 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
   String privateNetworkSubnet;
 
   /**
-   * The private edge's application name (qits-2117) — the WireGuard tunnel edge, {@code
-   * qits-edge-private} shipped. Since qits-2304 it names the edge's IDENTITY — an edge, so never
-   * handed resolvers; its {@link #updateMonitor} floor; its VIP-move re-apply — and no longer decides
-   * whose VIP a private service asks first: that is {@link #resolverApplications}' answer, which
-   * lists this application last, as the fallback.
-   */
-  @ConfigProperty(name = "qits.deployments.swarm.private-edge.application")
-  String privateEdgeApplication;
-
-  /**
    * The applications a private service may resolve through, in order of preference (qits-2304) —
-   * {@code qits-edge-overlay,qits-edge-private} shipped. The first that has a swarm service labelled
+   * {@code qits-dns} shipped (qits-3261). The first that has a swarm service labelled
    * {@link DeploymentDriver#APP_NAME_LABEL}{@code =<it>} with a VIP on {@link #privateNetwork} is the
    * private service's first resolver ({@link #resolverVip}); an application with no such service is
    * skipped. qits-containers' {@code PrivateEdgeResolver} and the runner's {@code PrivateEdge} must
-   * look in the same order. Every one of them is an edge: never handed resolvers, its VIP move
-   * re-applies the services behind it, its monitor is floored at its start period. Empty: {@link
-   * #privateEdgeApplication} alone, the qits-2117 behaviour.
+   * look in the same order. Every one of them is a resolver: never handed resolvers, its VIP move
+   * re-applies the services behind it, its monitor is floored at its start period. Empty: no
+   * resolver, and no {@code --dns}.
    */
   @ConfigProperty(name = "qits.deployments.swarm.private-edge.resolver-applications")
   Optional<List<String>> resolverApplications;
@@ -1203,7 +1203,7 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     // rolling update (qits-2174), so `extraNetworks` is what the update argv removes.
     NetworkDrift networkState =
         exists && !self && missingVolume == null && missingAlias == null
-            ? networkDrift(target, networks)
+            ? networkDrift(target, networks, spec.exposure() == Exposure.ISOLATED)
             : NetworkDrift.NONE;
     String drift = networkState.recreate();
     // The private edge as resolver (qits-2117): asked once, for a private service that is not an
@@ -1285,7 +1285,9 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     }
     if (updating && !self) {
       for (String extra : networkState.extras()) {
-        LOG.warnf("%s leaves %s: a service sits on %s alone", target, extra, networks.get(0));
+        LOG.warnf(
+            "%s leaves %s: a service sits on %s alone",
+            target, extra, networks.isEmpty() ? "no network" : networks.get(0));
       }
     }
     // `takes_over_publishes_from:` (qits-3259 T1.3): the image is already pulled (by digest when
@@ -2916,11 +2918,54 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     }
     String output = safe(result.output());
     String lowered = output.toLowerCase(Locale.ROOT);
+    // The detail starts with the error, never with the first progress line (qits-3261): a row's
+    // detail is read by its first line, and `<tag>: Pulling from qits/<app>` says nothing.
+    String detail =
+        result.timedOut()
+            ? "docker pull timed out after " + pullTimeoutSeconds + "s\n" + output
+            : pullError(output);
     if (AUTH_REFUSED_MARKERS.stream().anyMatch(lowered::contains)) {
-      return new PullResult(PullOutcome.AUTH_REFUSED, output);
+      return new PullResult(PullOutcome.AUTH_REFUSED, detail);
     }
-    boolean missing = IMAGE_MISSING_MARKERS.stream().anyMatch(lowered::contains);
-    return new PullResult(missing ? PullOutcome.IMAGE_MISSING : PullOutcome.ERROR, output);
+    boolean missing =
+        LOCAL_STORE_MARKERS.stream().noneMatch(lowered::contains)
+            && IMAGE_MISSING_MARKERS.stream().anyMatch(lowered::contains);
+    return new PullResult(missing ? PullOutcome.IMAGE_MISSING : PullOutcome.ERROR, detail);
+  }
+
+  /** A line of {@code docker pull}'s progress: a layer's state, or the summary at the end. */
+  private static final java.util.regex.Pattern PULL_PROGRESS =
+      java.util.regex.Pattern.compile(
+          "^(?:\\S+: (?:Pulling from .*|Pulling fs layer|Waiting|Downloading.*|Verifying Checksum"
+              + "|Download complete|Extracting.*|Pull complete|Already exists|Retrying in .*)"
+              + "|Digest: .*|Status: .*)$");
+
+  /**
+   * What a failed {@code docker pull} printed, error first: the lines that are not progress, then
+   * the whole output for the record. The CLI prints the daemon's {@code errorDetail} as a line of
+   * its own; when no such line is there, the last line stands in for it. Package-private.
+   */
+  static String pullError(String output) {
+    List<String> errors = new ArrayList<>();
+    String last = null;
+    for (String line : output.split("\\R")) {
+      String stripped = line.strip();
+      if (stripped.isEmpty()) {
+        continue;
+      }
+      last = stripped;
+      if (!PULL_PROGRESS.matcher(stripped).matches()) {
+        errors.add(stripped);
+      }
+    }
+    if (errors.isEmpty()) {
+      if (last == null) {
+        return "docker pull failed and printed nothing";
+      }
+      errors.add(last);
+    }
+    String error = String.join("\n", errors);
+    return error.equals(output.strip()) ? error : error + "\n--- docker pull output ---\n" + output.strip();
   }
 
   /** The registry digests of a local image, one {@code <repo>@sha256:…} per line. */
@@ -3013,7 +3058,7 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     // `docker ps --filter label=` still reads the platform the way a person and the environment
     // teardown both expect.
     service.labels(labels(spec));
-    healthFlags(service, spec);
+    healthFlags(service, spec, extras.env());
     updateFlags(service, spec);
     service.env(environment(spec));
     // The repository's own volumes first, and what they cover is what deployment config no longer
@@ -3024,7 +3069,7 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     return withFlagsAfterDetach(
         withServiceLabels(
             withUpdateParallelism(SwarmArgv.serviceCreate(runtime, service.build()), spec),
-            serviceLabels(spec, networks),
+            labelsOf(spec, networks),
             "--label",
             List.of()),
         // The certificate's chain and key as swarm secrets, files under /run/secrets (qits-3258).
@@ -3303,13 +3348,18 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
    * the world for the world — none of the three gets one.
    */
   boolean wantsPrivateEdgeResolvers(ServiceSpec spec) {
-    return spec.exposure() != Exposure.PUBLIC && !isEdge(spec);
+    return spec.exposure() == Exposure.PRIVATE && !isEdge(spec);
   }
 
   private boolean isEdge(ServiceSpec spec) {
-    return PUBLIC_EDGE_APPLICATION.equals(spec.applicationName())
-        || isPrivateEdge(spec)
-        || isResolverEdge(spec);
+    return isEdgeApplication(spec.applicationName()) || isResolverEdge(spec);
+  }
+
+  /** {@code qits-edge} or one of its variants, {@code qits-edge-<variant>}. */
+  static boolean isEdgeApplication(String application) {
+    return application != null
+        && (application.equals(PUBLIC_EDGE_APPLICATION)
+            || application.startsWith(PUBLIC_EDGE_APPLICATION + "-"));
   }
 
   /**
@@ -3321,26 +3371,18 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     return spec.access().dnsResolver();
   }
 
-  private boolean isPrivateEdge(ServiceSpec spec) {
-    return privateEdgeApplication != null
-        && !privateEdgeApplication.isBlank()
-        && privateEdgeApplication.strip().equals(spec.applicationName());
-  }
-
   /**
-   * Whether this spec deploys an edge private services resolve through — the private edge or any
-   * of {@link #resolverApplications} (qits-2304): the ones whose VIP move re-applies the services
-   * behind them, and whose monitor is floored at their start period.
+   * Whether this spec deploys a resolver private services ask — one of {@link
+   * #resolverApplications} (qits-2304) or a {@code dns_resolver: true} service: the ones whose VIP
+   * move re-applies the services behind them, and whose monitor is floored at their start period.
    */
   private boolean isResolverEdge(ServiceSpec spec) {
-    return isPrivateEdge(spec)
-        || declaresResolver(spec)
+    return declaresResolver(spec)
         || resolverApplications().contains(spec.applicationName());
   }
 
   /**
-   * {@link #resolverApplications}, stripped and without blanks, in order — or {@link
-   * #privateEdgeApplication} alone when it names none.
+   * {@link #resolverApplications}, stripped and without blanks, in order.
    */
   List<String> resolverApplications() {
     List<String> listed = new ArrayList<>();
@@ -3350,9 +3392,6 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
       if (application != null && !application.isBlank() && !listed.contains(application.strip())) {
         listed.add(application.strip());
       }
-    }
-    if (listed.isEmpty() && privateEdgeApplication != null && !privateEdgeApplication.isBlank()) {
-      listed.add(privateEdgeApplication.strip());
     }
     return List.copyOf(listed);
   }
@@ -3434,10 +3473,6 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
               List.of()));
     }
     Set<String> edges = new HashSet<>(resolverApplications());
-    edges.add(PUBLIC_EDGE_APPLICATION);
-    if (privateEdgeApplication != null && !privateEdgeApplication.isBlank()) {
-      edges.add(privateEdgeApplication.strip());
-    }
     List<LabelledService> ordered = new ArrayList<>(services.get());
     ordered.sort(java.util.Comparator.comparing(LabelledService::service));
     List<eu.wohlben.qits.deployments.deployments.dto.ResolverDriftDto.DriftedService> rows =
@@ -3446,7 +3481,9 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
       String application = service.label(APP_NAME_LABEL);
       if (application == null
           || edges.contains(application)
-          || Exposure.PUBLIC.wire().equals(service.label(EXPOSURE_LABEL))) {
+          || isEdgeApplication(application)
+          || Exposure.PUBLIC.wire().equals(service.label(EXPOSURE_LABEL))
+          || Exposure.ISOLATED.wire().equals(service.label(EXPOSURE_LABEL))) {
         continue;
       }
       Optional<List<String>> live = liveNameservers(service.service());
@@ -3545,8 +3582,7 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     if (applications.isEmpty()) {
       return new EdgeVip(
           null,
-          "neither qits.deployments.swarm.private-edge.resolver-applications nor"
-              + " qits.deployments.swarm.private-edge.application names anything");
+          "qits.deployments.swarm.private-edge.resolver-applications names nothing");
     }
     String network = privateNetwork.strip();
     ContainerProcess.Result inspected =
@@ -4159,7 +4195,7 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
                 withServiceLabels(
                     withUpdateParallelism(
                         SwarmArgv.serviceUpdate(runtime, service, delta.build()), spec),
-                    serviceLabels(spec, networks),
+                    labelsOf(spec, networks),
                     "--label-add",
                     absentLabels(spec)),
                 mounts.removals()),
@@ -4338,7 +4374,7 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
                 withServiceLabels(
                     withUpdateParallelism(
                         SwarmArgv.serviceUpdate(runtime, service, delta.build()), spec),
-                    serviceLabels(spec, collapse(spec)),
+                    labelsOf(spec, collapse(spec)),
                     "--label-add",
                     absentLabels(spec)),
                 mounts.removals()),
@@ -4422,9 +4458,8 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     // An edge owns the volume: never touched here, whatever a snapshot read says.
     String application = spec.applicationName();
     if (application == null
-        || application.startsWith(PUBLIC_EDGE_APPLICATION)
-        || resolverApplications().contains(application)
-        || (privateEdgeApplication != null && application.equals(privateEdgeApplication.strip()))) {
+        || isEdgeApplication(application)
+        || resolverApplications().contains(application)) {
       return found;
     }
     for (String line : live) {
@@ -4644,7 +4679,10 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
             .withRegistryAuth(registryAuth)
             // --label-add and --container-label-add, each.
             .labels(labels(spec));
-    healthFlags(service, spec);
+    // One snapshot for this argv, as the create's is — read here because the health gate needs
+    // its TLS switch (qits-3603); everything else reads it further down.
+    ServiceExtras extras = extrasOf(spec);
+    healthFlags(service, spec, extras.env());
     updateFlags(service, spec);
     // Unconditional, same as the create and for the same reason — see that flag's own comment: a
     // service created before this line shipped is still running its old PID 1, so the update has
@@ -4667,7 +4705,6 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     // else, so this is the whole of what deployment config contributes here. Rendered after this
     // component's own, which is the precedence rule: the last assignment of a key wins, so what
     // config says outranks what this component defaults.
-    ServiceExtras extras = extrasOf(spec);
     service.envOverrides(extras.env());
     // ...and what the service still carries that nothing above states any more. See envRemovals:
     // an update that only ever added is why a deleted entry outlived every deployment.
@@ -4754,6 +4791,13 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
   }
 
   /**
+   * The settings variable that switches a {@code tls: wildcard} service's in-process TLS off
+   * (qits-ingress-core's {@code DirectIngress.active}): off when its value, stripped and lower-cased,
+   * is {@code false}. Read here only to know whether there is a 443 to probe (qits-3603).
+   */
+  static final String INGRESS_TLS_ENABLED_VARIABLE = "QITS_INGRESS_TLS_ENABLED";
+
+  /**
    * The gate, enforced by docker inside the container — either the repository's own command,
    * passed through as ONE argv element, or the curl template over an allowlist-validated path.
    *
@@ -4761,21 +4805,54 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
    * the probe alone. The deadline is not among them: the window is these plus {@code
    * --update-monitor}, and both want measuring per application rather than deriving from one
    * platform-wide number.
+   *
+   * <p><b>A service that terminates TLS itself is probed on 443 too</b> (qits-3603). A {@code tls:
+   * wildcard} service handed a certificate serves its callers on 443 alone, and the plain 8080
+   * probe never touches that listener — so when qits-3558's OOM inside Netty's TLS engine left
+   * every later TLS response a {@code bad record MAC}, the task stayed green and swarm never
+   * replaced it. The second curl asks for the first served name ({@code --resolve} pins it to the
+   * task itself; any other Host is a 421) with {@code -k}, because what is probed is the handshake
+   * and the record layer, not trust. It is ANDed onto the plain probe, which stays in every case.
+   * A declared {@code 443:<target>} publish moves the probe to the target port, where TLS listens
+   * in the container; and for the public host ({@code public_name: true}, qits-3523), whose public
+   * port serves only claimed paths, the probe asks for a handshake and any HTTP status, not health.
+   * Not added when the service has no certificate (it starts without TLS, qits-3261), serves no
+   * name, or its settings switch TLS off ({@value #INGRESS_TLS_ENABLED_VARIABLE}{@code =false});
+   * a {@code health_cmd} replaces both, as it always replaced the path-shaped probe.
+   *
+   * @param env the deployment config's own {@code env} entries of this argv's one snapshot, read
+   *     for the TLS switch alone
    */
   private void healthFlags(
-      eu.wohlben.qits.containers.driver.swarm.ServiceSpec.Builder service, ServiceSpec spec) {
+      eu.wohlben.qits.containers.driver.swarm.ServiceSpec.Builder service,
+      ServiceSpec spec,
+      List<String> env) {
     // Re-validated here, at the last line before the argv, because this is the value that lands
     // inside a shell string the CONTAINER runs. Which value that is depends on the gate: a
     // repository that named a health_cmd replaced the path-shaped probe, so the path is neither
-    // used nor checked.
+    // used nor checked. The served host is the same kind of value and gets the same belt.
     String command;
     if (spec.healthCmd() != null) {
       command = DeploymentIdentifiers.requireHealthCmd(spec.healthCmd());
     } else {
-      command =
-          "curl -fsS http://localhost:8080"
-              + PdIdentifiers.requireHealthPath(spec.healthPath())
-              + " || exit 1";
+      String path = PdIdentifiers.requireHealthPath(spec.healthPath());
+      String plain = "curl -fsS http://localhost:8080" + path;
+      if (probesTls(spec, env)) {
+        String host = DeploymentIdentifiers.requireServedHost(spec.access().servedHosts().get(0));
+        // Where TLS listens in the container (qits-3523): a declared 443:<target> mapping moves it.
+        int port = tlsContainerPort(spec);
+        String authority = port == 443 ? host : host + ":" + port;
+        String resolve = " --resolve " + host + ":" + port + ":127.0.0.1 https://" + authority;
+        command =
+            spec.access().publicName()
+                // The public host serves no health on its public port (`/q` is reserved there and
+                // every unclaimed path is a 404): a handshake with the right name and any HTTP
+                // status passes; a failed handshake does not.
+                ? plain + " && curl -sSk -o /dev/null --max-time 5" + resolve + "/ || exit 1"
+                : plain + " && curl -fsSk --max-time 5" + resolve + path + " || exit 1";
+      } else {
+        command = plain + " || exit 1";
+      }
     }
     service.health(
         new Health(
@@ -4783,6 +4860,40 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
             Duration.ofSeconds(healthIntervalSeconds),
             healthRetries,
             startPeriod(spec)));
+  }
+
+  /**
+   * Whether the service serves TLS on 443 for {@link #healthFlags} to probe: the certificate rule
+   * {@link #environment} writes the TLS variables under, a served name to ask for, and no settings
+   * row switching TLS off — the LAST entry of that key, the one the container gets.
+   */
+  static boolean probesTls(ServiceSpec spec, List<String> env) {
+    if (!spec.access().tlsWildcard()
+        || certificateBinding(spec) == null
+        || spec.access().servedHosts().isEmpty()) {
+      return false;
+    }
+    String enabled = null;
+    for (String variable : env) {
+      if (variable.startsWith(INGRESS_TLS_ENABLED_VARIABLE + "=")) {
+        enabled = variable.substring(INGRESS_TLS_ENABLED_VARIABLE.length() + 1);
+      }
+    }
+    return enabled == null || !"false".equals(enabled.strip().toLowerCase(Locale.ROOT));
+  }
+
+  /**
+   * The container port the service's TLS listens on (qits-3523): the target of the repository's own
+   * TCP publish of host port 443, else 443. qits-public publishes {@code 443:8443}.
+   */
+  int tlsContainerPort(ServiceSpec spec) {
+    for (ServiceExtras.Publish publish : spec.shape().publishesFor(qitsPort)) {
+      if (publish.published() == 443
+          && (publish.protocol() == null || "tcp".equals(publish.protocol()))) {
+        return publish.target();
+      }
+    }
+    return 443;
   }
 
   /** The {@code --health-start-period} of a spec's service. */
@@ -4798,12 +4909,10 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
 
   /**
    * The {@code --update-monitor} of a spec's service: {@code qits.deployments.swarm.update-monitor-seconds},
-   * and for the private edge ({@link #privateEdgeApplication}) and every other resolver edge ({@link
-   * #resolverApplications}, so qits-edge-overlay, qits-2304) never less than its health start
-   * period (qits-2215). The private edge is healthy only once it holds a route table, so a release
-   * that cannot load one must still be inside the monitor when its health check gives up — or
-   * swarm calls the update complete before the task is ever judged, and {@code
-   * --update-failure-action rollback} never fires.
+   * and for a resolver ({@link #resolverApplications}, qits-dns) never less than its health start
+   * period (qits-2215): a release that cannot start must still be inside the monitor when its
+   * health check gives up — or swarm calls the update complete before the task is ever judged, and
+   * {@code --update-failure-action rollback} never fires.
    */
   Duration updateMonitor(ServiceSpec spec) {
     Duration monitor = Duration.ofSeconds(updateMonitorSeconds);
@@ -4918,9 +5027,14 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     if (spec.access().publicName()) {
       labels.add(PUBLIC_NAME_LABEL + "=true");
     }
+    if (spec.access().takesHostFrom() != null) {
+      labels.add(TAKES_HOST_FROM_LABEL + "=" + spec.access().takesHostFrom());
+    }
     // The certificate labels (qits-3258): what the restart rollout reads back.
     if (spec.access().restartsForCertificate()) {
       labels.add(CERTIFICATE_RELOAD_LABEL + "=restart");
+    } else if (spec.access().reloadsInMemory()) {
+      labels.add(CERTIFICATE_RELOAD_LABEL + "=memory");
     }
     if (spec.access().tlsWildcard() && !spec.access().servedHosts().isEmpty()) {
       labels.add(SERVED_HOSTS_LABEL + "=" + String.join(",", spec.access().servedHosts()));
@@ -4929,7 +5043,51 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     if (spec.access().tlsWildcard() && serial != null) {
       labels.add(CERTIFICATE_SERIAL_LABEL + "=" + serial);
     }
+    // The claim table handed out (qits-3523): what PublicNameRollout compares. Kept when this
+    // deployment hands none, like the variable.
+    String claims =
+        spec.access().publicName()
+            ? PublicClaimTables.digestOfBody(spec.access().publicClaimTable())
+            : null;
+    if (claims != null) {
+      labels.add(PUBLIC_CLAIMS_LABEL + "=" + claims);
+    }
     return List.copyOf(labels);
+  }
+
+  /**
+   * {@link #serviceLabels} and, for a {@code public_name} service, the digest of the trust-anchor
+   * bundle this deployment hands it (qits-3523).
+   */
+  List<String> labelsOf(ServiceSpec spec, List<String> networks) {
+    List<String> labels = new ArrayList<>(serviceLabels(spec, networks));
+    if (spec.access().publicName()) {
+      trustAnchorsDigest().ifPresent(digest -> labels.add(TRUST_ANCHORS_LABEL + "=" + digest));
+    }
+    return List.copyOf(labels);
+  }
+
+  @Override
+  public Optional<String> trustAnchorsDigest() {
+    if (trustAnchors == null) {
+      return Optional.empty();
+    }
+    return trustAnchors
+        .envEntry()
+        .map(java.util.Map.Entry::getValue)
+        .filter(value -> value != null && !value.isBlank())
+        .map(SwarmDeploymentDriver::sha256);
+  }
+
+  private static String sha256(String value) {
+    try {
+      return java.util.HexFormat.of()
+          .formatHex(
+              java.security.MessageDigest.getInstance("SHA-256")
+                  .digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    } catch (java.security.NoSuchAlgorithmException e) {
+      throw new IllegalStateException(e);
+    }
   }
 
   /** The serial of the certificate this spec hands the service, or null when it hands none. */
@@ -4949,6 +5107,10 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
    */
   static List<String> absentLabels(ServiceSpec spec) {
     List<String> absent = new ArrayList<>(spec.routing().absent());
+    if (spec.exposure() == Exposure.ISOLATED) {
+      // On no network, so the placement a former deployment wrote is no longer true (qits-3523).
+      absent.add(PLACEMENT_LABEL);
+    }
     if (spec.access().ingressWire() == null) {
       absent.add(INGRESS_LABEL);
     }
@@ -4957,9 +5119,14 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     }
     if (!spec.access().publicName()) {
       absent.add(PUBLIC_NAME_LABEL);
+      absent.add(PUBLIC_CLAIMS_LABEL);
+      absent.add(TRUST_ANCHORS_LABEL);
     }
-    if (!spec.access().restartsForCertificate()) {
+    if (!spec.access().restartsForCertificate() && !spec.access().reloadsInMemory()) {
       absent.add(CERTIFICATE_RELOAD_LABEL);
+    }
+    if (spec.access().takesHostFrom() == null) {
+      absent.add(TAKES_HOST_FROM_LABEL);
     }
     if (!spec.access().tlsWildcard() || spec.access().servedHosts().isEmpty()) {
       absent.add(SERVED_HOSTS_LABEL);
@@ -5240,6 +5407,12 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
           .envEntry()
           .filter(entry -> entry.getValue() != null && !entry.getValue().isBlank())
           .ifPresent(entry -> variables.add(TRUST_ANCHORS_VARIABLE + "=" + entry.getValue()));
+    }
+    // QITS_PUBLIC_CLAIM_TABLE (qits-3523): the public_name service is on no network, so it is
+    // handed its environment's claim table. Absent when this deployment could not build one: the
+    // variable is the deployer's own, so the service keeps the table it holds.
+    if (spec.access().publicName() && spec.access().publicClaimTable() != null) {
+      variables.add(PUBLIC_CLAIM_TABLE_VARIABLE + "=" + spec.access().publicClaimTable());
     }
     String identity =
         DeployedIdentity.resourceAttributes(
@@ -5646,8 +5819,14 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
     return List.copyOf(networks);
   }
 
-  /** The network an exposure places a service on — null when that network is not configured. */
+  /**
+   * The network an exposure places a service on — null when that network is not configured, and
+   * always for {@code isolated}, which is on none (qits-3523).
+   */
   private String placement(Exposure exposure) {
+    if (exposure == Exposure.ISOLATED) {
+      return null;
+    }
     String network = exposure == Exposure.PRIVATE ? privateNetwork : flatNetwork;
     return network == null || network.isBlank() ? null : network.strip();
   }
@@ -5791,8 +5970,8 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
    *
    * <p>Never asked for a self-update — {@link #apply} guards that, as for its siblings.
    */
-  private NetworkDrift networkDrift(String service, List<String> desired) {
-    if (desired.isEmpty()) {
+  private NetworkDrift networkDrift(String service, List<String> desired, boolean isolated) {
+    if (desired.isEmpty() && !isolated) {
       return NetworkDrift.NONE;
     }
     Map<String, String> ids = managedNetworkIds();
@@ -5816,7 +5995,9 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
           List.of());
     }
     // On its placement and on others besides (qits-2174): it leaves each other one by a rolling
-    // update rather than a recreate.
+    // update rather than a recreate. An `isolated` service has no placement, so it leaves every
+    // network it is on the same way (qits-3523): a move from private to isolated is a start-first
+    // update with --network-rm, never a remove and create.
     List<String> extras = live.get().stream().filter(net -> !wanted.contains(net)).toList();
     return new NetworkDrift(null, extras);
   }

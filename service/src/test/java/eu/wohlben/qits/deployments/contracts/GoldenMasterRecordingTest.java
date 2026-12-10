@@ -412,6 +412,14 @@ class GoldenMasterRecordingTest {
               "/deployments/api/applications/{applicationId}/decommission",
               200,
               "{}"),
+          // qits-3629: a name never deployed is purged when the body names a repository.
+          write(
+              ProviderStates.AN_APPLICATION_NEVER_DEPLOYED,
+              "decommissionApplication",
+              "POST",
+              "/deployments/api/applications/{applicationId}/decommission",
+              200,
+              "{\"repositories\":[\"{repositoryName}\"]}"),
           new Interaction(
               ProviderStates.A_DECOMMISSIONED_APPLICATION,
               "listDecommissions",
@@ -502,15 +510,6 @@ class GoldenMasterRecordingTest {
               "getEdgeRoutes",
               "GET",
               "/deployments/api/edge-routes/{edge}",
-              200,
-              null,
-              null),
-          // qits-3186: whether each push target holds the route table it was sent.
-          new Interaction(
-              ProviderStates.TWO_EDGES_HOLDING_THEIR_ROUTE_TABLES,
-              "getEdgeRouteStatus",
-              "GET",
-              "/deployments/api/edge-routes",
               200,
               null,
               null),

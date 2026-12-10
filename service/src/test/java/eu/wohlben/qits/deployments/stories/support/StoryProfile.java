@@ -88,8 +88,8 @@ public class StoryProfile extends PdPackagedSurfaceIT.PackagedUnderTarget {
   private static final String EVENTSTREAM_PROPERTY = "qits.test.stories.eventstream-url";
 
   /**
-   * Where every edge's route-table push goes: a loopback literal on port 1 (tcpmux, never bound on
-   * a build machine), refused in one attempt with no lookup and no retry.
+   * Where the pushes and reads to other services go: a loopback literal on port 1 (tcpmux, never
+   * bound on a build machine), refused in one attempt with no lookup and no retry.
    */
   static final String EDGE_NOBODY_LISTENS = "http://127.0.0.1:1";
 
@@ -135,26 +135,15 @@ public class StoryProfile extends PdPackagedSurfaceIT.PackagedUnderTarget {
     // The timer whose pass a recording cannot tell from a deployment's own. See the class javadoc.
     overrides.put("qits.deployments.observe-interval-seconds", "0");
 
-    // The three edges' route-table door (qits-2174), at a closed loopback port. EdgeRoutePusher
-    // pushes on the deploy worker — the boot's first rebuild included — and the shipped addresses
-    // are wire aliases (http://dev-qits-edge-private:80, …-overlay:80) that a build machine may
-    // well resolve: on a CI lease they did, every connect timed out, and qits-http-core's
-    // RetryPolicy rode each one for its whole budget, ~35 s apiece, holding the ONE deploy worker
-    // past StoryPlatform's settle wait. A loopback literal is never retried (RetryPolicy.loopback)
-    // and is refused at once, so every push is one WARN in milliseconds, as the public edge's
-    // *.localhost name already was. No recorder sits behind these sockets, so no story's diagram
-    // moves: the rebuild's `service ls` is StorySwarm's, and that is unchanged.
-    overrides.put("qits.deployments.edges.public-url", EDGE_NOBODY_LISTENS);
-    overrides.put("qits.deployments.edges.private-url", EDGE_NOBODY_LISTENS);
-    overrides.put("qits.deployments.edges.overlay-url", EDGE_NOBODY_LISTENS);
-
-    // qits-egress's grant-table door (qits-2523), the same closed port for the same reason: the
-    // push runs on the deploy worker at boot and after every ACTIVE, and the shipped address is
-    // https://egress.qits.${QITS_DOMAIN}. Refused at once, one WARN, and nothing recorded.
+    // qits-egress's grant-table door (qits-2523), at the closed port: the push runs on the one
+    // deploy worker at boot and after every ACTIVE, and a lookup of the shipped address
+    // (https://egress.qits.${QITS_DOMAIN}) could ride the retry budget and hold that worker.
+    // Refused at once, one WARN, and nothing recorded.
     overrides.put("qits.deployments.egress.url", EDGE_NOBODY_LISTENS + "/egress/api");
 
     // qits-certificates' A1 (qits-3258), the same closed port: a `tls: wildcard` deployment asks
-    // for the certificate once and goes on without it when nobody answers.
+    // for the certificate once; nobody answers and no service holds one, so it is a cold boot and
+    // goes on without it.
     overrides.put(
         "qits.deployments.certificates.url",
         EDGE_NOBODY_LISTENS + "/certificates/api/public-certificate");

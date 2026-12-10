@@ -2,6 +2,1357 @@
 # Run `./mvnw -pl service -am test -Dtest=OpenApiSchemaExportTest -Dsurefire.failIfNoSpecifiedTests=false` to regenerate.
 ---
 openapi: 3.1.0
+paths:
+  /deployments/api/applications:
+    get:
+      summary: Every application deployed here — environment applications and platform
+        services
+      operationId: listApplications
+      responses:
+        "200":
+          description: "The applications, one entry per tier"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListApplicationsResponse"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Application Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+        - qits:agent
+  /deployments/api/applications/{applicationId}/decommission:
+    post:
+      summary: Retire an application — its current row becomes DECOMMISSIONED and
+        its published artifacts are purged
+      operationId: decommissionApplication
+      parameters:
+      - name: applicationId
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        description: Repositories to purge beside the ones the release ledger knows;
+          may be omitted. Naming at least one lets a never-deployed application be
+          purged
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DecommissionRequest"
+        required: false
+      responses:
+        "200":
+          description: "Retired; the rows it settled and the artifacts it purged are\
+            \ named. For a name never deployed, only the purge ran: no current deployment,\
+            \ no settled rows"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RetirementResponse"
+        "400":
+          description: "Not an application id, or a repository that is not a repository\
+            \ name"
+        "404":
+          description: "Nothing has ever been deployed for this application, and the\
+            \ body names no repository"
+        "409":
+          description: "It is still deployed, or the deploy worker still has work\
+            \ for it, or it was never deployed here but has deployments or a request\
+            \ waiting for approval elsewhere"
+        "502":
+          description: "Retired, but qits-artifacts could not purge its artifacts;\
+            \ call again to retry"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Application Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+  /deployments/api/applications/{applicationId}/decommissions:
+    get:
+      summary: "Every decommission run of an application, oldest first, and what its\
+        \ artifact purge came to"
+      operationId: listDecommissions
+      parameters:
+      - name: applicationId
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          description: "The runs, oldest first; empty when none is on record"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListDecommissionsResponse"
+        "400":
+          description: Not an application id
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Application Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+        - qits:agent
+  /deployments/api/applications/{applicationId}/redeploy:
+    post:
+      summary: "Deploy one application in one tier again at its serving version, with\
+        \ its current settings — no build, no new release"
+      operationId: redeployApplication
+      parameters:
+      - name: applicationId
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        "202":
+          description: Queued on the deploy worker; the new deployment and the version
+            it deploys again are named
+        "400":
+          description: Not an application id
+        "404":
+          description: "Nothing has ever been deployed for this application, or its\
+            \ tier is gone"
+        "409":
+          description: "A deployment or a database move of it is in flight, nothing\
+            \ of it is ACTIVE, no request is on record for its version, or it is this\
+            \ deployer itself"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Application Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+  /deployments/api/applications/{applicationId}/restart:
+    post:
+      summary: "Restart an application in place — its tasks are replaced, its deployment\
+        \ is not"
+      operationId: restartApplication
+      parameters:
+      - name: applicationId
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        "202":
+          description: Queued on the deploy worker
+        "400":
+          description: Not an application id
+        "404":
+          description: Nothing has ever been deployed for this application
+        "409":
+          description: Its newest deployment never reached the orchestrator
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Application Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+  /deployments/api/applications/{applicationId}/retire:
+    post:
+      summary: "Retire an application with no successor — service, routes, catalogue\
+        \ row, settings and idp client removed, databases kept"
+      operationId: retireApplication
+      parameters:
+      - name: applicationId
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        "202":
+          description: Queued on the deploy worker; the rows it will settle and the
+            service it will remove are named
+        "400":
+          description: Not an application id
+        "404":
+          description: "Nothing has ever been deployed for this application, or its\
+            \ tier is gone"
+        "409":
+          description: "The deploy worker still has work for it, or it is this deployer's\
+            \ own service"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Application Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+  /deployments/api/applications/{applicationId}/rollback:
+    post:
+      summary: "Roll one application in one tier back to an earlier version that served\
+        \ there — no build, start-first only"
+      operationId: rollbackApplication
+      parameters:
+      - name: applicationId
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RollbackRequest"
+        required: true
+      responses:
+        "202":
+          description: Queued on the deploy worker; the versions it moves between
+            and the ACTIVE deployment it replaces are named
+        "400":
+          description: "Not an application id, no version or reason, or a reason over\
+            \ 500 characters"
+        "404":
+          description: "Nothing has ever been deployed for this application, or its\
+            \ tier is gone"
+        "409":
+          description: "A deployment or database move of it is in flight, nothing\
+            \ of it is ACTIVE, the version never served here or is serving now, it\
+            \ is stop-first or undeclared at that version, no request is on record\
+            \ for it, or it is this deployer itself"
+        "502":
+          description: The git host could not be asked how the version is updated
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Application Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+  /deployments/api/applications/{applicationId}/scale:
+    post:
+      summary: "Scale an application's workload — 0 stops it, 1 runs it"
+      operationId: scaleApplication
+      parameters:
+      - name: applicationId
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ScaleRequest"
+        required: true
+      responses:
+        "202":
+          description: Queued on the deploy worker
+        "400":
+          description: "No replica count, a negative one, or one above the single\
+            \ task every application here is deployed as"
+        "404":
+          description: Nothing has ever been deployed for this application
+        "409":
+          description: Its newest deployment never reached the orchestrator
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Application Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+  /deployments/api/applications/{applicationId}/start:
+    post:
+      summary: "Start an application on its current database claims — its newest ACTIVE\
+        \ version redeployed, no database move planned"
+      operationId: startApplication
+      parameters:
+      - name: applicationId
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        "202":
+          description: Queued on the deploy worker; the ACTIVE deployment and the
+            version it redeploys are named
+        "400":
+          description: Not an application id
+        "404":
+          description: "Nothing has ever been deployed for this application, or its\
+            \ tier is gone"
+        "409":
+          description: "A deployment or a database move of it is in flight, it has\
+            \ no ACTIVE deployment to start, or it is this deployer itself"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Application Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+  /deployments/api/claims/idp-clients:
+    get:
+      summary: "Every idp-client row this component holds, ordered by clientId — qits-idp's\
+        \ read for telling a claimed client id apart from an orphaned one"
+      operationId: listIdpClientClaims
+      responses:
+        "200":
+          description: "One entry per pd_resource row of type idp-client, including\
+            \ the deployer's own boot row; never a secret"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListIdpClientClaimsResponse"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Idp Client Claim Controller
+      security:
+      - SecurityScheme:
+        - qits:system
+        - qits:agent
+  /deployments/api/database-moves:
+    post:
+      summary: "Move an application's database to another server or name — queued\
+        \ as a redeploy of its live version whose provisioning copies, verifies and\
+        \ switches it"
+      operationId: moveDatabase
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MoveRequest"
+        required: true
+      responses:
+        "202":
+          description: Queued on the deploy worker; the move is named
+        "400":
+          description: "No application, a malformed name, an unknown server, or no\
+            \ resource named for an application holding several databases"
+        "404":
+          description: The application holds no such database
+        "409":
+          description: "Already there, the deployer's own database, a target another\
+            \ application holds, or nothing serving to redeploy"
+        "502":
+          description: The live version's spec could not be read
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Database Move Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+        - qits:agent
+    get:
+      summary: "The database moves, newest first — of one application, or of every\
+        \ one"
+      operationId: listDatabaseMoves
+      parameters:
+      - name: application
+        in: query
+        schema:
+          type: string
+      responses:
+        "200":
+          description: "The moves, newest first; at most 200"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListMovesResponse"
+        "400":
+          description: A malformed application name
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Database Move Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+        - qits:agent
+  /deployments/api/database-moves/{id}:
+    get:
+      summary: "One database move: its state, both sides' counts, and when its kept\
+        \ copy goes"
+      operationId: getDatabaseMove
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          description: The move
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MoveResponse"
+        "404":
+          description: No move of that id
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Database Move Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+        - qits:agent
+  /deployments/api/database-moves/{id}/abort:
+    post:
+      summary: "Abort a running database move — its extract or ingest killed, the\
+        \ target dropped, the source re-opened and its service scaled back up"
+      operationId: abortDatabaseMove
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        "202":
+          description: The abort is asked for; the move ends ABORTED once its running
+            step is killed
+        "404":
+          description: No move of that id
+        "409":
+          description: "The move is queued (nothing runs yet), already finished, or\
+            \ at its switch or later, where an abort would strand the claim"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Database Move Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+  /deployments/api/deployment-requests:
+    get:
+      summary: "Deployment requests, newest-first — by environment, by project, or\
+        \ by (repository, version)"
+      operationId: listDeploymentRequests
+      parameters:
+      - name: applicationName
+        in: query
+        schema:
+          type: string
+      - name: environmentId
+        in: query
+        schema:
+          type: string
+      - description: "With the repoId/version pair: also list the release's VARIANTS'\
+          \ requests (qits-2296), newest-first beside the main application's. Default\
+          \ false — the main application's rows alone. Ignored by the other filters."
+        name: includeVariants
+        in: query
+        schema:
+          type: boolean
+      - name: projectId
+        in: query
+        schema:
+          type: string
+      - name: repoId
+        in: query
+        schema:
+          type: string
+      - name: version
+        in: query
+        schema:
+          type: string
+      responses:
+        "200":
+          description: The requests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListDeploymentRequestsResponse"
+        "400":
+          description: "No filter, or half of the repoId/version pair"
+        "404":
+          description: No such environment
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Deployment Request Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+        - qits:agent
+        - qits:system
+  /deployments/api/deployment-requests/{id}:
+    get:
+      summary: "One deployment request, with the deployment it produced"
+      operationId: getDeploymentRequest
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          description: The request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeploymentRequestResponse"
+        "404":
+          description: No such deployment request
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Deployment Request Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+        - qits:agent
+        - qits:system
+  /deployments/api/deployment-requests/{id}/approve:
+    post:
+      summary: Approve a deployment request held for manual approval — its deployment
+        is queued and runs on the worker
+      operationId: approveDeploymentRequest
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          description: Approved; the request and its queued deployment
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeploymentRequestResponse"
+        "404":
+          description: No such deployment request
+        "409":
+          description: "The request is not held, its gate already settled, or its\
+            \ version is no longer the application's newest release (approving it\
+            \ would be a rollback)"
+        "502":
+          description: The released spec could not be read
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Deployment Request Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+        - qits:agent
+  /deployments/api/deployment-requests/{id}/decline:
+    post:
+      summary: Decline a deployment request held for manual approval — nothing deploys
+      description: "Settles the held request UNMET with declinedBy/declinedAt, together\
+        \ with every other still-held deployment request of the same release request;\
+        \ nothing is queued. A decline is final: to ship the work again, push a branch\
+        \ made from the release's tag and open a new release request."
+      operationId: declineDeploymentRequest
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        description: An optional note recorded with the decline; may be omitted
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeclineRequest"
+        required: false
+      responses:
+        "200":
+          description: "Declined; the settled request, which has no deployment"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeploymentRequestResponse"
+        "400":
+          description: "The body is not {\"note\": string} or absent"
+        "404":
+          description: No such deployment request
+        "409":
+          description: "The request is not held, its gate already settled, or a deployment\
+            \ request of the same release request was already approved"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Deployment Request Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+        - qits:agent
+  /deployments/api/deployments:
+    get:
+      summary: "One tier's recorded deployments, newest-first"
+      operationId: listDeployments
+      parameters:
+      - name: environmentId
+        in: query
+        schema:
+          type: string
+      responses:
+        "200":
+          description: The deployments
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListDeploymentsResponse"
+        "400":
+          description: environmentId was not given
+        "404":
+          description: No such environment
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Deployment Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+        - qits:agent
+  /deployments/api/edge-routes/{edge}:
+    get:
+      summary: "The route table built for one edge: `public` (qits-edge) or `private`"
+      operationId: getEdgeRoutes
+      parameters:
+      - name: edge
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          description: The stored table
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EdgeRouteTableDto"
+        "404":
+          description: No edge of that name
+        "503":
+          description: No table has been built for that edge yet
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Edge Route Controller
+      security:
+      - SecurityScheme:
+        - qits:system
+        - qits:admin
+        - qits:agent
+  /deployments/api/egress-grants:
+    get:
+      summary: "The egress grant table in force: the routes each ACTIVE deployment's\
+        \ egress.yml grants"
+      operationId: getEgressGrants
+      responses:
+        "200":
+          description: "The table, versioned; the version moves only when the content\
+            \ does"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EgressGrantTableDto"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Egress Grant Controller
+      security:
+      - SecurityScheme:
+        - qits:system
+        - qits:admin
+        - qits:agent
+  /deployments/api/environments:
+    get:
+      summary: List environments
+      operationId: listEnvironments
+      responses:
+        "200":
+          description: The environments
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListEnvironmentsResponse"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Environment Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+        - qits:agent
+    post:
+      summary: "Create an environment: a name and a bundle network"
+      operationId: createEnvironment
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateEnvironmentRequest"
+        required: true
+      responses:
+        "201":
+          description: Created; a release may now be deployed into it
+        "400":
+          description: A name or network failed validation
+        "409":
+          description: An environment of that name already exists
+        "401":
+          description: Gate on and no machine token presented
+        "403":
+          description: Gate on and the token is for another service
+      tags:
+      - Pd Environment Controller
+      security:
+      - SecurityScheme:
+        - qits:system
+  /deployments/api/environments/{environmentId}:
+    patch:
+      summary: "Rename an environment, or designate it the platform environment"
+      operationId: updateEnvironment
+      parameters:
+      - name: environmentId
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateEnvironmentRequest"
+        required: true
+      responses:
+        "200":
+          description: The updated environment
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvironmentResponse"
+        "400":
+          description: A name failed validation
+        "404":
+          description: No such environment
+        "409":
+          description: "Another environment already has that name, or the platform\
+            \ designation was cleared rather than moved"
+        "401":
+          description: Gate on and no machine token presented
+        "403":
+          description: Gate on and the token is for another service
+      tags:
+      - Pd Environment Controller
+      security:
+      - SecurityScheme:
+        - qits:system
+    get:
+      summary: One environment with the applications it tracks
+      operationId: getEnvironment
+      parameters:
+      - name: environmentId
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          description: The environment
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvironmentResponse"
+        "404":
+          description: No such environment
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Environment Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+        - qits:agent
+    delete:
+      summary: "Tear an environment down (rows, containers, networks)"
+      operationId: deleteEnvironment
+      parameters:
+      - name: environmentId
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        "204":
+          description: Torn down
+        "404":
+          description: No such environment
+        "409":
+          description: This is the platform environment
+        "401":
+          description: Gate on and no machine token presented
+        "403":
+          description: Gate on and the token is for another service
+      tags:
+      - Pd Environment Controller
+      security:
+      - SecurityScheme:
+        - qits:system
+  /deployments/api/environments/{environmentId}/links:
+    get:
+      summary: "Every service present in this environment: its links, plus every platform\
+        \ service"
+      operationId: listEnvironmentLinks
+      parameters:
+      - name: environmentId
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          description: The services present in this environment
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListLinksResponse"
+        "404":
+          description: No such environment
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Environment Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+        - qits:agent
+  /deployments/api/events/software-released:
+    post:
+      summary: Announce one released version of one application; it deploys on the
+        worker
+      operationId: softwareReleased
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SoftwareReleasedEvent"
+        required: true
+      responses:
+        "202":
+          description: Accepted; the deployment runs on the worker
+        "400":
+          description: No repoId or no version
+        "401":
+          description: Gate on and no machine token presented
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Event Controller
+      security:
+      - SecurityScheme:
+        - qits:system
+  /deployments/api/pins:
+    get:
+      summary: "The image shas deployments pin: what serves, and what a rollback restores"
+      operationId: listPins
+      responses:
+        "200":
+          description: One entry per application name serving somewhere; an application
+            with no ACTIVE deployment pins nothing and is absent
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListPinsResponse"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Pin Controller
+      security:
+      - SecurityScheme:
+        - qits:system
+        - qits:agent
+  /deployments/api/public-claims:
+    get:
+      summary: "The public claim table in force: the path prefixes each application\
+        \ may claim"
+      operationId: getPublicClaims
+      parameters:
+      - name: If-None-Match
+        in: header
+        schema:
+          type: string
+      responses:
+        "200":
+          description: "The table, versioned; the ETag is the version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicClaimTableDto"
+        "304":
+          description: If-None-Match names the version in force
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Public Claim Controller
+      security:
+      - SecurityScheme:
+        - qits:system
+        - qits:admin
+        - qits:agent
+  /deployments/api/resolver-drift:
+    get:
+      summary: Private services whose resolvers differ from what a deployment hands
+        out now
+      operationId: getResolverDrift
+      responses:
+        "200":
+          description: "The report, made now"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResolverDriftDto"
+        "503":
+          description: This runtime hands out no resolvers
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Resolver Drift Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+        - qits:agent
+  /deployments/api/resolver-drift/align:
+    post:
+      summary: Move every drifting private service to the current resolver list by
+        a rolling update
+      operationId: alignResolvers
+      responses:
+        "202":
+          description: Queued on the deploy worker; the report before the move
+        "503":
+          description: This runtime hands out no resolvers
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Resolver Drift Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+        - qits:system
+  /deployments/api/services:
+    get:
+      summary: "Every service, with the environments each is linked into"
+      operationId: listServices
+      responses:
+        "200":
+          description: The services
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListServicesResponse"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Service Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+        - qits:agent
+  /deployments/api/services/{name}:
+    put:
+      summary: "Register or update one service, replacing its environment links"
+      operationId: upsertService
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpsertServiceRequest"
+        required: true
+      responses:
+        "200":
+          description: The updated service
+          content:
+            application/json:
+              schema: {}
+        "201":
+          description: The newly registered service
+        "400":
+          description: Validation failed
+        "404":
+          description: An environmentId names no environment
+        "401":
+          description: Gate on and no machine token presented
+        "403":
+          description: Gate on and the token is for another service
+      tags:
+      - Pd Service Controller
+      security:
+      - SecurityScheme:
+        - qits:system
+    delete:
+      summary: Remove a service and its links
+      operationId: deleteService
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        "204":
+          description: Removed
+        "404":
+          description: No such service
+        "401":
+          description: Gate on and no machine token presented
+        "403":
+          description: Gate on and the token is for another service
+      tags:
+      - Pd Service Controller
+      security:
+      - SecurityScheme:
+        - qits:system
+  /deployments/api/settings:
+    get:
+      summary: "Every setting, optionally filtered by application and environment;\
+        \ secret values are null"
+      operationId: listSettings
+      parameters:
+      - name: application
+        in: query
+        schema:
+          type: string
+      - name: environment
+        in: query
+        schema:
+          type: string
+      responses:
+        "200":
+          description: "The settings, ordered by application, environment and key"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListSettingsResponse"
+        "400":
+          description: A filter is not a valid name
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Setting Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:system
+        - qits:agent
+  /deployments/api/settings/preview/{application}/{environment}:
+    get:
+      summary: What the next deployment would change on the live service
+      description: "Compares the environment the next deployment would set with the\
+        \ live service's: the variables the deployer injects itself (QITS_ENVIRONMENT,\
+        \ QITS_APPLICATION, QITS_DOMAIN, the OTEL identity, QITS_RESOURCE_*) plus\
+        \ the settings rows, which are the deployer's only source of an application's\
+        \ environment. The extras parameter is accepted for compatibility and changes\
+        \ nothing: include, exclude and absent answer identically (qits-configuration,\
+        \ which include used to read, is gone), and extrasIncluded is always false.\
+        \ added/removed/changed compare the two sides; kept lists live keys the next\
+        \ deployment does not state but an update never removes (the deployer's own\
+        \ variables and QITS_RESOURCE_*), so removed is exactly what an update would\
+        \ --env-rm. A value is null on both sides when the key is a secret setting\
+        \ or its name contains SECRET, TOKEN, PASSWORD or CREDENTIAL, or ends with\
+        \ _AUTH. A service that is not running makes everything added."
+      operationId: previewSettings
+      parameters:
+      - name: application
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: environment
+        in: path
+        required: true
+        schema:
+          type: string
+      - description: Accepted for compatibility; include and exclude answer identically
+        name: extras
+        in: query
+        schema:
+          type: string
+      responses:
+        "200":
+          description: The difference
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PdSettingsPreviewDto"
+        "400":
+          description: "A name is invalid, or extras is neither include nor exclude"
+        "404":
+          description: "No such environment, or an application the deployer does not\
+            \ know"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Setting Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:system
+        - qits:agent
+  /deployments/api/settings/{application}/{environment}/{key}:
+    put:
+      summary: "Insert or replace one setting; answers the stored row, its value null\
+        \ if secret"
+      operationId: putSetting
+      parameters:
+      - name: application
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: environment
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: key
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PutSettingRequest"
+        required: true
+      responses:
+        "200":
+          description: The stored setting
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PdSettingDto"
+        "400":
+          description: "The key is not an environment variable name, a name is invalid,\
+            \ or no value"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Setting Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:system
+    delete:
+      summary: Remove one setting
+      operationId: deleteSetting
+      parameters:
+      - name: application
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: environment
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: key
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        "204":
+          description: Removed
+        "400":
+          description: The key or a name is invalid
+        "404":
+          description: No such setting
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Setting Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:system
+  /deployments/api/split-check:
+    get:
+      summary: "The last check that public and private are split: networks and the\
+        \ public edge"
+      operationId: getSplitCheck
+      responses:
+        "200":
+          description: The last result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SplitCheckDto"
+        "503":
+          description: No split check has run since this process started
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Split Check Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+        - qits:agent
 components:
   schemas:
     Application:
@@ -62,6 +1413,10 @@ components:
           type: string
         prefix:
           type: string
+        cookies:
+          type: array
+          items:
+            type: string
     CreateEnvironmentRequest:
       type: object
       required:
@@ -114,15 +1469,6 @@ components:
             type: string
         verdict:
           type: string
-    EdgeRouteStatusDto:
-      type: object
-      properties:
-        healthy:
-          type: boolean
-        targets:
-          type: array
-          items:
-            $ref: "#/components/schemas/EdgeTarget"
     EdgeRouteTableDto:
       type: object
       properties:
@@ -141,27 +1487,6 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Withdrawn"
-    EdgeTarget:
-      type: object
-      properties:
-        target:
-          type: string
-        table:
-          type: string
-        version:
-          type: integer
-          format: int64
-        held:
-          type: integer
-          format: int64
-        state:
-          type: string
-        healthy:
-          type: boolean
-        reason:
-          type: string
-        checkedAt:
-          type: string
     EgressGrantTableDto:
       type: object
       properties:
@@ -897,1377 +2222,6 @@ components:
       type: openIdConnect
       openIdConnectUrl: http://dev-qits-idp:8080/idp/.well-known/openid-configuration
       description: Authentication
-paths:
-  /deployments/api/applications:
-    get:
-      summary: Every application deployed here — environment applications and platform
-        services
-      operationId: listApplications
-      responses:
-        "200":
-          description: "The applications, one entry per tier"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ListApplicationsResponse"
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Application Controller
-      security:
-      - SecurityScheme:
-        - qits:admin
-        - qits:admin-agent
-        - qits:desk-admin
-        - qits:desk
-        - qits:agent
-  /deployments/api/applications/{applicationId}/decommission:
-    post:
-      summary: Retire an application — its current row becomes DECOMMISSIONED and
-        its published artifacts are purged
-      operationId: decommissionApplication
-      parameters:
-      - name: applicationId
-        in: path
-        required: true
-        schema:
-          type: string
-      requestBody:
-        description: Repositories to purge beside the ones the release ledger knows;
-          may be omitted
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/DecommissionRequest"
-        required: false
-      responses:
-        "200":
-          description: Retired; the rows it settled and the artifacts it purged are
-            named
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/RetirementResponse"
-        "400":
-          description: "Not an application id, or a repository that is not a repository\
-            \ name"
-        "404":
-          description: Nothing has ever been deployed for this application
-        "409":
-          description: "It is still deployed, or the deploy worker still has work\
-            \ for it"
-        "502":
-          description: "Retired, but qits-artifacts could not purge its artifacts;\
-            \ call again to retry"
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Application Controller
-      security:
-      - SecurityScheme:
-        - qits:admin
-        - qits:admin-agent
-        - qits:desk-admin
-        - qits:desk
-  /deployments/api/applications/{applicationId}/decommissions:
-    get:
-      summary: "Every decommission run of an application, oldest first, and what its\
-        \ artifact purge came to"
-      operationId: listDecommissions
-      parameters:
-      - name: applicationId
-        in: path
-        required: true
-        schema:
-          type: string
-      responses:
-        "200":
-          description: "The runs, oldest first; empty when none is on record"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ListDecommissionsResponse"
-        "400":
-          description: Not an application id
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Application Controller
-      security:
-      - SecurityScheme:
-        - qits:admin
-        - qits:admin-agent
-        - qits:desk-admin
-        - qits:desk
-        - qits:agent
-  /deployments/api/applications/{applicationId}/redeploy:
-    post:
-      summary: "Deploy one application in one tier again at its serving version, with\
-        \ its current settings — no build, no new release"
-      operationId: redeployApplication
-      parameters:
-      - name: applicationId
-        in: path
-        required: true
-        schema:
-          type: string
-      responses:
-        "202":
-          description: Queued on the deploy worker; the new deployment and the
-            version it deploys again are named
-        "400":
-          description: Not an application id
-        "404":
-          description: "Nothing has ever been deployed for this application, or its\
-            \ tier is gone"
-        "409":
-          description: "A deployment or a database move of it is in flight, nothing\
-            \ of it is ACTIVE, no request is on record for its version, or it is this\
-            \ deployer itself"
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Application Controller
-      security:
-      - SecurityScheme:
-        - qits:admin
-        - qits:admin-agent
-        - qits:desk-admin
-        - qits:desk
-  /deployments/api/applications/{applicationId}/restart:
-    post:
-      summary: "Restart an application in place — its tasks are replaced, its deployment\
-        \ is not"
-      operationId: restartApplication
-      parameters:
-      - name: applicationId
-        in: path
-        required: true
-        schema:
-          type: string
-      responses:
-        "202":
-          description: Queued on the deploy worker
-        "400":
-          description: Not an application id
-        "404":
-          description: Nothing has ever been deployed for this application
-        "409":
-          description: Its newest deployment never reached the orchestrator
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Application Controller
-      security:
-      - SecurityScheme:
-        - qits:admin
-        - qits:admin-agent
-        - qits:desk-admin
-        - qits:desk
-  /deployments/api/applications/{applicationId}/retire:
-    post:
-      summary: "Retire an application with no successor — service, routes, catalogue\
-        \ row, settings and idp client removed, databases kept"
-      operationId: retireApplication
-      parameters:
-      - name: applicationId
-        in: path
-        required: true
-        schema:
-          type: string
-      responses:
-        "202":
-          description: Queued on the deploy worker; the rows it will settle and the
-            service it will remove are named
-        "400":
-          description: Not an application id
-        "404":
-          description: "Nothing has ever been deployed for this application, or its\
-            \ tier is gone"
-        "409":
-          description: "The deploy worker still has work for it, or it is this deployer's\
-            \ own service"
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Application Controller
-      security:
-      - SecurityScheme:
-        - qits:admin
-        - qits:admin-agent
-        - qits:desk-admin
-        - qits:desk
-  /deployments/api/applications/{applicationId}/rollback:
-    post:
-      summary: "Roll one application in one tier back to an earlier version that served\
-        \ there — no build, start-first only"
-      operationId: rollbackApplication
-      parameters:
-      - name: applicationId
-        in: path
-        required: true
-        schema:
-          type: string
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/RollbackRequest"
-        required: true
-      responses:
-        "202":
-          description: Queued on the deploy worker; the versions it moves between
-            and the ACTIVE deployment it replaces are named
-        "400":
-          description: "Not an application id, no version or reason, or a reason over\
-            \ 500 characters"
-        "404":
-          description: "Nothing has ever been deployed for this application, or its\
-            \ tier is gone"
-        "409":
-          description: "A deployment or database move of it is in flight, nothing\
-            \ of it is ACTIVE, the version never served here or is serving now, it\
-            \ is stop-first or undeclared at that version, no request is on record\
-            \ for it, or it is this deployer itself"
-        "502":
-          description: The git host could not be asked how the version is updated
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Application Controller
-      security:
-      - SecurityScheme:
-        - qits:admin
-        - qits:admin-agent
-        - qits:desk-admin
-        - qits:desk
-  /deployments/api/applications/{applicationId}/scale:
-    post:
-      summary: "Scale an application's workload — 0 stops it, 1 runs it"
-      operationId: scaleApplication
-      parameters:
-      - name: applicationId
-        in: path
-        required: true
-        schema:
-          type: string
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/ScaleRequest"
-        required: true
-      responses:
-        "202":
-          description: Queued on the deploy worker
-        "400":
-          description: "No replica count, a negative one, or one above the single\
-            \ task every application here is deployed as"
-        "404":
-          description: Nothing has ever been deployed for this application
-        "409":
-          description: Its newest deployment never reached the orchestrator
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Application Controller
-      security:
-      - SecurityScheme:
-        - qits:admin
-        - qits:admin-agent
-        - qits:desk-admin
-        - qits:desk
-  /deployments/api/applications/{applicationId}/start:
-    post:
-      summary: "Start an application on its current database claims — its newest ACTIVE\
-        \ version redeployed, no database move planned"
-      operationId: startApplication
-      parameters:
-      - name: applicationId
-        in: path
-        required: true
-        schema:
-          type: string
-      responses:
-        "202":
-          description: Queued on the deploy worker; the ACTIVE deployment and the
-            version it redeploys are named
-        "400":
-          description: Not an application id
-        "404":
-          description: "Nothing has ever been deployed for this application, or its\
-            \ tier is gone"
-        "409":
-          description: "A deployment or a database move of it is in flight, it has\
-            \ no ACTIVE deployment to start, or it is this deployer itself"
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Application Controller
-      security:
-      - SecurityScheme:
-        - qits:admin
-        - qits:admin-agent
-        - qits:desk-admin
-        - qits:desk
-  /deployments/api/claims/idp-clients:
-    get:
-      summary: "Every idp-client row this component holds, ordered by clientId — qits-idp's\
-        \ read for telling a claimed client id apart from an orphaned one"
-      operationId: listIdpClientClaims
-      responses:
-        "200":
-          description: "One entry per pd_resource row of type idp-client, including\
-            \ the deployer's own boot row; never a secret"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ListIdpClientClaimsResponse"
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Idp Client Claim Controller
-      security:
-      - SecurityScheme:
-        - qits:system
-        - qits:agent
-  /deployments/api/database-moves:
-    post:
-      summary: "Move an application's database to another server or name — queued\
-        \ as a redeploy of its live version whose provisioning copies, verifies and\
-        \ switches it"
-      operationId: moveDatabase
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/MoveRequest"
-        required: true
-      responses:
-        "202":
-          description: Queued on the deploy worker; the move is named
-        "400":
-          description: "No application, a malformed name, an unknown server, or no\
-            \ resource named for an application holding several databases"
-        "404":
-          description: The application holds no such database
-        "409":
-          description: "Already there, the deployer's own database, a target another\
-            \ application holds, or nothing serving to redeploy"
-        "502":
-          description: The live version's spec could not be read
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Database Move Controller
-      security:
-      - SecurityScheme:
-        - qits:admin
-        - qits:admin-agent
-        - qits:desk-admin
-        - qits:desk
-        - qits:agent
-    get:
-      summary: "The database moves, newest first — of one application, or of every\
-        \ one"
-      operationId: listDatabaseMoves
-      parameters:
-      - name: application
-        in: query
-        schema:
-          type: string
-      responses:
-        "200":
-          description: "The moves, newest first; at most 200"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ListMovesResponse"
-        "400":
-          description: A malformed application name
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Database Move Controller
-      security:
-      - SecurityScheme:
-        - qits:admin
-        - qits:admin-agent
-        - qits:desk-admin
-        - qits:desk
-        - qits:agent
-  /deployments/api/database-moves/{id}:
-    get:
-      summary: "One database move: its state, both sides' counts, and when its kept\
-        \ copy goes"
-      operationId: getDatabaseMove
-      parameters:
-      - name: id
-        in: path
-        required: true
-        schema:
-          type: string
-      responses:
-        "200":
-          description: The move
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/MoveResponse"
-        "404":
-          description: No move of that id
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Database Move Controller
-      security:
-      - SecurityScheme:
-        - qits:admin
-        - qits:admin-agent
-        - qits:desk-admin
-        - qits:desk
-        - qits:agent
-  /deployments/api/database-moves/{id}/abort:
-    post:
-      summary: "Abort a running database move — its extract or ingest killed, the\
-        \ target dropped, the source re-opened and its service scaled back up"
-      operationId: abortDatabaseMove
-      parameters:
-      - name: id
-        in: path
-        required: true
-        schema:
-          type: string
-      responses:
-        "202":
-          description: The abort is asked for; the move ends ABORTED once its running
-            step is killed
-        "404":
-          description: No move of that id
-        "409":
-          description: "The move is queued (nothing runs yet), already finished, or\
-            \ at its switch or later, where an abort would strand the claim"
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Database Move Controller
-      security:
-      - SecurityScheme:
-        - qits:admin
-        - qits:admin-agent
-        - qits:desk-admin
-        - qits:desk
-  /deployments/api/deployment-requests:
-    get:
-      summary: "Deployment requests, newest-first — by environment, by project, or\
-        \ by (repository, version)"
-      operationId: listDeploymentRequests
-      parameters:
-      - name: applicationName
-        in: query
-        schema:
-          type: string
-      - name: environmentId
-        in: query
-        schema:
-          type: string
-      - description: "With the repoId/version pair: also list the release's VARIANTS'\
-          \ requests (qits-2296), newest-first beside the main application's. Default\
-          \ false — the main application's rows alone. Ignored by the other filters."
-        name: includeVariants
-        in: query
-        schema:
-          type: boolean
-      - name: projectId
-        in: query
-        schema:
-          type: string
-      - name: repoId
-        in: query
-        schema:
-          type: string
-      - name: version
-        in: query
-        schema:
-          type: string
-      responses:
-        "200":
-          description: The requests
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ListDeploymentRequestsResponse"
-        "400":
-          description: "No filter, or half of the repoId/version pair"
-        "404":
-          description: No such environment
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Deployment Request Controller
-      security:
-      - SecurityScheme:
-        - qits:admin
-        - qits:admin-agent
-        - qits:desk-admin
-        - qits:desk
-        - qits:agent
-        - qits:system
-  /deployments/api/deployment-requests/{id}:
-    get:
-      summary: "One deployment request, with the deployment it produced"
-      operationId: getDeploymentRequest
-      parameters:
-      - name: id
-        in: path
-        required: true
-        schema:
-          type: string
-      responses:
-        "200":
-          description: The request
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/DeploymentRequestResponse"
-        "404":
-          description: No such deployment request
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Deployment Request Controller
-      security:
-      - SecurityScheme:
-        - qits:admin
-        - qits:admin-agent
-        - qits:desk-admin
-        - qits:desk
-        - qits:agent
-        - qits:system
-  /deployments/api/deployment-requests/{id}/approve:
-    post:
-      summary: Approve a deployment request held for manual approval — its deployment
-        is queued and runs on the worker
-      operationId: approveDeploymentRequest
-      parameters:
-      - name: id
-        in: path
-        required: true
-        schema:
-          type: string
-      responses:
-        "200":
-          description: Approved; the request and its queued deployment
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/DeploymentRequestResponse"
-        "404":
-          description: No such deployment request
-        "409":
-          description: "The request is not held, its gate already settled, or its\
-            \ version is no longer the application's newest release (approving it\
-            \ would be a rollback)"
-        "502":
-          description: The released spec could not be read
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Deployment Request Controller
-      security:
-      - SecurityScheme:
-        - qits:admin
-        - qits:admin-agent
-        - qits:desk-admin
-        - qits:desk
-        - qits:agent
-  /deployments/api/deployment-requests/{id}/decline:
-    post:
-      summary: Decline a deployment request held for manual approval — nothing deploys
-      description: "Settles the held request UNMET with declinedBy/declinedAt, together\
-        \ with every other still-held deployment request of the same release request;\
-        \ nothing is queued. A decline is final: to ship the work again, push a branch\
-        \ made from the release's tag and open a new release request."
-      operationId: declineDeploymentRequest
-      parameters:
-      - name: id
-        in: path
-        required: true
-        schema:
-          type: string
-      requestBody:
-        description: An optional note recorded with the decline; may be omitted
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/DeclineRequest"
-        required: false
-      responses:
-        "200":
-          description: "Declined; the settled request, which has no deployment"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/DeploymentRequestResponse"
-        "400":
-          description: "The body is not {\"note\": string} or absent"
-        "404":
-          description: No such deployment request
-        "409":
-          description: "The request is not held, its gate already settled, or a deployment\
-            \ request of the same release request was already approved"
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Deployment Request Controller
-      security:
-      - SecurityScheme:
-        - qits:admin
-        - qits:admin-agent
-        - qits:desk-admin
-        - qits:desk
-        - qits:agent
-  /deployments/api/deployments:
-    get:
-      summary: "One tier's recorded deployments, newest-first"
-      operationId: listDeployments
-      parameters:
-      - name: environmentId
-        in: query
-        schema:
-          type: string
-      responses:
-        "200":
-          description: The deployments
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ListDeploymentsResponse"
-        "400":
-          description: environmentId was not given
-        "404":
-          description: No such environment
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Deployment Controller
-      security:
-      - SecurityScheme:
-        - qits:admin
-        - qits:admin-agent
-        - qits:desk-admin
-        - qits:desk
-        - qits:agent
-  /deployments/api/edge-routes:
-    get:
-      summary: "Whether each edge holds the route table this component sent it; an\
-        \ edge that holds an older table, or refused it, is unhealthy"
-      operationId: getEdgeRouteStatus
-      responses:
-        "200":
-          description: "Every push target, from the last push and read of each; no\
-            \ edge is asked"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/EdgeRouteStatusDto"
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Edge Route Controller
-      security:
-      - SecurityScheme:
-        - qits:system
-        - qits:admin
-        - qits:agent
-  /deployments/api/edge-routes/{edge}:
-    get:
-      summary: "The route table built for one edge: `public` (qits-edge) or `private`"
-      operationId: getEdgeRoutes
-      parameters:
-      - name: edge
-        in: path
-        required: true
-        schema:
-          type: string
-      responses:
-        "200":
-          description: "The stored table, as it is pushed to the edge"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/EdgeRouteTableDto"
-        "404":
-          description: No edge of that name
-        "503":
-          description: No table has been built for that edge yet
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Edge Route Controller
-      security:
-      - SecurityScheme:
-        - qits:system
-        - qits:admin
-        - qits:agent
-  /deployments/api/egress-grants:
-    get:
-      summary: "The egress grant table in force: the routes each ACTIVE deployment's\
-        \ egress.yml grants"
-      operationId: getEgressGrants
-      responses:
-        "200":
-          description: "The table, versioned; the version moves only when the content\
-            \ does"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/EgressGrantTableDto"
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Egress Grant Controller
-      security:
-      - SecurityScheme:
-        - qits:system
-        - qits:admin
-        - qits:agent
-  /deployments/api/environments:
-    get:
-      summary: List environments
-      operationId: listEnvironments
-      responses:
-        "200":
-          description: The environments
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ListEnvironmentsResponse"
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Environment Controller
-      security:
-      - SecurityScheme:
-        - qits:admin
-        - qits:admin-agent
-        - qits:desk-admin
-        - qits:desk
-        - qits:agent
-    post:
-      summary: "Create an environment: a name and a bundle network"
-      operationId: createEnvironment
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CreateEnvironmentRequest"
-        required: true
-      responses:
-        "201":
-          description: Created; a release may now be deployed into it
-        "400":
-          description: A name or network failed validation
-        "409":
-          description: An environment of that name already exists
-        "401":
-          description: Gate on and no machine token presented
-        "403":
-          description: Gate on and the token is for another service
-      tags:
-      - Pd Environment Controller
-      security:
-      - SecurityScheme:
-        - qits:system
-  /deployments/api/environments/{environmentId}:
-    patch:
-      summary: "Rename an environment, or designate it the platform environment"
-      operationId: updateEnvironment
-      parameters:
-      - name: environmentId
-        in: path
-        required: true
-        schema:
-          type: string
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/UpdateEnvironmentRequest"
-        required: true
-      responses:
-        "200":
-          description: The updated environment
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/EnvironmentResponse"
-        "400":
-          description: A name failed validation
-        "404":
-          description: No such environment
-        "409":
-          description: "Another environment already has that name, or the platform\
-            \ designation was cleared rather than moved"
-        "401":
-          description: Gate on and no machine token presented
-        "403":
-          description: Gate on and the token is for another service
-      tags:
-      - Pd Environment Controller
-      security:
-      - SecurityScheme:
-        - qits:system
-    get:
-      summary: One environment with the applications it tracks
-      operationId: getEnvironment
-      parameters:
-      - name: environmentId
-        in: path
-        required: true
-        schema:
-          type: string
-      responses:
-        "200":
-          description: The environment
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/EnvironmentResponse"
-        "404":
-          description: No such environment
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Environment Controller
-      security:
-      - SecurityScheme:
-        - qits:admin
-        - qits:admin-agent
-        - qits:desk-admin
-        - qits:desk
-        - qits:agent
-    delete:
-      summary: "Tear an environment down (rows, containers, networks)"
-      operationId: deleteEnvironment
-      parameters:
-      - name: environmentId
-        in: path
-        required: true
-        schema:
-          type: string
-      responses:
-        "204":
-          description: Torn down
-        "404":
-          description: No such environment
-        "409":
-          description: This is the platform environment
-        "401":
-          description: Gate on and no machine token presented
-        "403":
-          description: Gate on and the token is for another service
-      tags:
-      - Pd Environment Controller
-      security:
-      - SecurityScheme:
-        - qits:system
-  /deployments/api/environments/{environmentId}/links:
-    get:
-      summary: "Every service present in this environment: its links, plus every platform\
-        \ service"
-      operationId: listEnvironmentLinks
-      parameters:
-      - name: environmentId
-        in: path
-        required: true
-        schema:
-          type: string
-      responses:
-        "200":
-          description: The services present in this environment
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ListLinksResponse"
-        "404":
-          description: No such environment
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Environment Controller
-      security:
-      - SecurityScheme:
-        - qits:admin
-        - qits:admin-agent
-        - qits:desk-admin
-        - qits:desk
-        - qits:agent
-  /deployments/api/events/software-released:
-    post:
-      summary: Announce one released version of one application; it deploys on the
-        worker
-      operationId: softwareReleased
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/SoftwareReleasedEvent"
-        required: true
-      responses:
-        "202":
-          description: Accepted; the deployment runs on the worker
-        "400":
-          description: No repoId or no version
-        "401":
-          description: Gate on and no machine token presented
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Event Controller
-      security:
-      - SecurityScheme:
-        - qits:system
-  /deployments/api/pins:
-    get:
-      summary: "The image shas deployments pin: what serves, and what a rollback restores"
-      operationId: listPins
-      responses:
-        "200":
-          description: One entry per application name serving somewhere; an application
-            with no ACTIVE deployment pins nothing and is absent
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ListPinsResponse"
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Pin Controller
-      security:
-      - SecurityScheme:
-        - qits:system
-        - qits:agent
-  /deployments/api/public-claims:
-    get:
-      summary: "The public claim table in force: the path prefixes each application\
-        \ may claim"
-      operationId: getPublicClaims
-      parameters:
-      - name: If-None-Match
-        in: header
-        schema:
-          type: string
-      responses:
-        "200":
-          description: "The table, versioned; the ETag is the version"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/PublicClaimTableDto"
-        "304":
-          description: If-None-Match names the version in force
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Public Claim Controller
-      security:
-      - SecurityScheme:
-        - qits:system
-        - qits:admin
-        - qits:agent
-  /deployments/api/resolver-drift:
-    get:
-      summary: Private services whose resolvers differ from what a deployment hands
-        out now
-      operationId: getResolverDrift
-      responses:
-        "200":
-          description: "The report, made now"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ResolverDriftDto"
-        "503":
-          description: This runtime hands out no resolvers
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Resolver Drift Controller
-      security:
-      - SecurityScheme:
-        - qits:admin
-        - qits:admin-agent
-        - qits:desk-admin
-        - qits:desk
-        - qits:agent
-  /deployments/api/resolver-drift/align:
-    post:
-      summary: Move every drifting private service to the current resolver list by
-        a rolling update
-      operationId: alignResolvers
-      responses:
-        "202":
-          description: Queued on the deploy worker; the report before the move
-        "503":
-          description: This runtime hands out no resolvers
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Resolver Drift Controller
-      security:
-      - SecurityScheme:
-        - qits:admin
-        - qits:admin-agent
-        - qits:desk-admin
-        - qits:desk
-        - qits:system
-  /deployments/api/services:
-    get:
-      summary: "Every service, with the environments each is linked into"
-      operationId: listServices
-      responses:
-        "200":
-          description: The services
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ListServicesResponse"
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Service Controller
-      security:
-      - SecurityScheme:
-        - qits:admin
-        - qits:admin-agent
-        - qits:desk-admin
-        - qits:desk
-        - qits:agent
-  /deployments/api/services/{name}:
-    put:
-      summary: "Register or update one service, replacing its environment links"
-      operationId: upsertService
-      parameters:
-      - name: name
-        in: path
-        required: true
-        schema:
-          type: string
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/UpsertServiceRequest"
-        required: true
-      responses:
-        "200":
-          description: The updated service
-          content:
-            application/json:
-              schema: {}
-        "201":
-          description: The newly registered service
-        "400":
-          description: Validation failed
-        "404":
-          description: An environmentId names no environment
-        "401":
-          description: Gate on and no machine token presented
-        "403":
-          description: Gate on and the token is for another service
-      tags:
-      - Pd Service Controller
-      security:
-      - SecurityScheme:
-        - qits:system
-    delete:
-      summary: Remove a service and its links
-      operationId: deleteService
-      parameters:
-      - name: name
-        in: path
-        required: true
-        schema:
-          type: string
-      responses:
-        "204":
-          description: Removed
-        "404":
-          description: No such service
-        "401":
-          description: Gate on and no machine token presented
-        "403":
-          description: Gate on and the token is for another service
-      tags:
-      - Pd Service Controller
-      security:
-      - SecurityScheme:
-        - qits:system
-  /deployments/api/settings:
-    get:
-      summary: "Every setting, optionally filtered by application and environment;\
-        \ secret values are null"
-      operationId: listSettings
-      parameters:
-      - name: application
-        in: query
-        schema:
-          type: string
-      - name: environment
-        in: query
-        schema:
-          type: string
-      responses:
-        "200":
-          description: "The settings, ordered by application, environment and key"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ListSettingsResponse"
-        "400":
-          description: A filter is not a valid name
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Setting Controller
-      security:
-      - SecurityScheme:
-        - qits:admin
-        - qits:admin-agent
-        - qits:desk-admin
-        - qits:system
-        - qits:agent
-  /deployments/api/settings/preview/{application}/{environment}:
-    get:
-      summary: What the next deployment would change on the live service
-      description: "Compares the environment the next deployment would set with the\
-        \ live service's: the variables the deployer injects itself (QITS_ENVIRONMENT,\
-        \ QITS_APPLICATION, QITS_DOMAIN, the OTEL identity, QITS_RESOURCE_*) plus\
-        \ the settings rows, which are the deployer's only source of an application's\
-        \ environment. The extras parameter is accepted for compatibility and changes\
-        \ nothing: include, exclude and absent answer identically (qits-configuration,\
-        \ which include used to read, is gone), and extrasIncluded is always false.\
-        \ added/removed/changed compare the two sides; kept lists live keys the next\
-        \ deployment does not state but an update never removes (the deployer's own\
-        \ variables and QITS_RESOURCE_*), so removed is exactly what an update would\
-        \ --env-rm. A value is null on both sides when the key is a secret setting\
-        \ or its name contains SECRET, TOKEN, PASSWORD or CREDENTIAL, or ends with\
-        \ _AUTH. A service that is not running makes everything added."
-      operationId: previewSettings
-      parameters:
-      - name: application
-        in: path
-        required: true
-        schema:
-          type: string
-      - name: environment
-        in: path
-        required: true
-        schema:
-          type: string
-      - description: Accepted for compatibility; include and exclude answer identically
-        name: extras
-        in: query
-        schema:
-          type: string
-      responses:
-        "200":
-          description: The difference
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/PdSettingsPreviewDto"
-        "400":
-          description: "A name is invalid, or extras is neither include nor exclude"
-        "404":
-          description: "No such environment, or an application the deployer does not\
-            \ know"
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Setting Controller
-      security:
-      - SecurityScheme:
-        - qits:admin
-        - qits:admin-agent
-        - qits:desk-admin
-        - qits:system
-        - qits:agent
-  /deployments/api/settings/{application}/{environment}/{key}:
-    put:
-      summary: "Insert or replace one setting; answers the stored row, its value null\
-        \ if secret"
-      operationId: putSetting
-      parameters:
-      - name: application
-        in: path
-        required: true
-        schema:
-          type: string
-      - name: environment
-        in: path
-        required: true
-        schema:
-          type: string
-      - name: key
-        in: path
-        required: true
-        schema:
-          type: string
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/PutSettingRequest"
-        required: true
-      responses:
-        "200":
-          description: The stored setting
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/PdSettingDto"
-        "400":
-          description: "The key is not an environment variable name, a name is invalid,\
-            \ or no value"
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Setting Controller
-      security:
-      - SecurityScheme:
-        - qits:admin
-        - qits:system
-    delete:
-      summary: Remove one setting
-      operationId: deleteSetting
-      parameters:
-      - name: application
-        in: path
-        required: true
-        schema:
-          type: string
-      - name: environment
-        in: path
-        required: true
-        schema:
-          type: string
-      - name: key
-        in: path
-        required: true
-        schema:
-          type: string
-      responses:
-        "204":
-          description: Removed
-        "400":
-          description: The key or a name is invalid
-        "404":
-          description: No such setting
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Setting Controller
-      security:
-      - SecurityScheme:
-        - qits:admin
-        - qits:system
-  /deployments/api/split-check:
-    get:
-      summary: "The last check that public and private are split: networks and the\
-        \ public edge"
-      operationId: getSplitCheck
-      responses:
-        "200":
-          description: The last result
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/SplitCheckDto"
-        "503":
-          description: No split check has run since this process started
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Split Check Controller
-      security:
-      - SecurityScheme:
-        - qits:admin
-        - qits:admin-agent
-        - qits:desk-admin
-        - qits:desk
-        - qits:agent
 info:
   title: qits-platform-deployments API
-  version: 2026.1207.31644
+  version: 2026.1209.115509

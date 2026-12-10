@@ -135,7 +135,6 @@ class SwarmDeploymentDriverDockerTest {
     driver.outputMaxChars = 65536;
     driver.platformDomain = Optional.empty();
     driver.qitsPort = 8080;
-    driver.privateEdgeApplication = PREFIX + "no-edge";
     driver.resolverApplications = Optional.of(List.of(PREFIX + "no-edge"));
     Path resolv = scratch.resolve("resolv.conf");
     Files.writeString(resolv, "nameserver 127.0.0.11\n");

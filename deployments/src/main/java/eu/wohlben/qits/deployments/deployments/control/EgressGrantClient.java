@@ -10,7 +10,7 @@ import java.util.OptionalLong;
  *
  * <p><b>Pushed, never pulled</b>: qits-egress is a public service and this one is private, so
  * qits-egress cannot reach {@code GET /deployments/api/egress-grants}. This side carries the table
- * to it, the way {@link EdgeRouteClient} carries the route tables to the edges.
+ * to it.
  *
  * <p>Both calls throw {@link EgressGrantException} when qits-egress could not be reached or
  * answered anything the door does not promise; {@link EgressGrantPusher} turns that into one WARN

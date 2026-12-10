@@ -64,6 +64,30 @@ class DeploymentIdentifiersTest {
   }
 
   @Test
+  void servedHostsAreLowerCaseDnsNames() {
+    // qits-3603: the name is spliced into the TLS health probe's shell string, twice.
+    assertEquals(
+        "gateway.qits.wohlben.eu", DeploymentIdentifiers.requireServedHost("gateway.qits.wohlben.eu"));
+    assertEquals("localhost", DeploymentIdentifiers.requireServedHost("localhost"));
+    assertEquals("a-1.b2", DeploymentIdentifiers.requireServedHost("a-1.b2"));
+    String label = "a".repeat(63);
+    String longest = label + "." + label + "." + label + "." + "a".repeat(61);
+    assertEquals(253, longest.length());
+    assertEquals(longest, DeploymentIdentifiers.requireServedHost(longest));
+    for (String hostile :
+        new String[] {
+          null, "", "Gateway.qits.wohlben.eu", "gateway.qits.wohlben.eu.", ".gateway", "a..b",
+          "-a.b", "a-.b", "*.qits.wohlben.eu", "gateway:443", "gate way", "a;id", "a$(id)",
+          "a`id`", "a&&b", "a|b", "a\nb", "a/b", "a_b", "a".repeat(64), longest + "a"
+        }) {
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> DeploymentIdentifiers.requireServedHost(hostile),
+          String.valueOf(hostile));
+    }
+  }
+
+  @Test
   void theImageReferenceConventionIsTheOneSpelled() {
     // Pins the exact shape a publisher has to tag: <registry>/<repository>/<application>:<sha>.
     assertEquals(

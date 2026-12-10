@@ -116,6 +116,9 @@ public class PdApplicationController {
    * <p>{@code decommissionedIds} is every row this call wrote, newest first: the current one, and
    * any {@code SPEC_UNREADABLE} row whose retry it stopped. {@code removedArtifacts} is what
    * qits-artifacts reported it purged (qits-1941) — empty on a second call, when nothing was left.
+   *
+   * <p>For a name that was never deployed (qits-3629), {@code currentDeploymentId} and {@code
+   * previousStatus} are null and {@code decommissionedIds} is empty: only the purge ran.
    */
   public record RetirementResponse(
       String applicationId,
@@ -412,20 +415,24 @@ public class PdApplicationController {
    * the application name and the repositories it was published from — the body's, and every one
    * the release ledger accepted a {@code qits/<name>} release from. The answer names what went. A
    * purge that fails is a 502 with the relabel already committed; calling the door again retries.
+   *
+   * <p><b>A name that was never deployed</b> — a daemon's or a library's — is purged too when the
+   * body names at least one repository (qits-3629): no row is relabelled, the run is recorded like
+   * any other. With no repository named it stays a 404.
    */
   @POST
   @Path("/{applicationId}/decommission")
   @Operation(operationId = "decommissionApplication", summary = "Retire an application — its current row becomes DECOMMISSIONED and its published artifacts are purged")
-  @APIResponse(responseCode = "200", description = "Retired; the rows it settled and the artifacts it purged are named")
+  @APIResponse(responseCode = "200", description = "Retired; the rows it settled and the artifacts it purged are named. For a name never deployed, only the purge ran: no current deployment, no settled rows")
   @APIResponse(responseCode = "400", description = "Not an application id, or a repository that is not a repository name")
-  @APIResponse(responseCode = "404", description = "Nothing has ever been deployed for this application")
-  @APIResponse(responseCode = "409", description = "It is still deployed, or the deploy worker still has work for it")
+  @APIResponse(responseCode = "404", description = "Nothing has ever been deployed for this application, and the body names no repository")
+  @APIResponse(responseCode = "409", description = "It is still deployed, or the deploy worker still has work for it, or it was never deployed here but has deployments or a request waiting for approval elsewhere")
   @APIResponse(responseCode = "502", description = "Retired, but qits-artifacts could not purge its artifacts; call again to retry")
   public RetirementResponse decommission(
       @PathParam("applicationId") String applicationId,
       @RequestBody(
               required = false,
-              description = "Repositories to purge beside the ones the release ledger knows; may be omitted",
+              description = "Repositories to purge beside the ones the release ledger knows; may be omitted. Naming at least one lets a never-deployed application be purged",
               content =
                   @Content(
                       mediaType = MediaType.APPLICATION_JSON,

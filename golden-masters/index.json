@@ -1042,6 +1042,43 @@
       ]
     },
     {
+      "name": "an application that was never deployed",
+      "slug": "an-application-that-was-never-deployed",
+      "params": {
+        "applicationId": "00000000-0000-4000-8000-000000000001:contract-app-00000001",
+        "applicationName": "contract-app-00000001",
+        "environmentId": "00000000-0000-4000-8000-000000000001",
+        "repositoryName": "contract-app-00000001-daemon"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "decommissionApplication",
+          "method": "POST",
+          "path": "/deployments/api/applications/{applicationId}/decommission",
+          "body": {
+            "repositories": [
+              "{repositoryName}"
+            ]
+          },
+          "status": 200,
+          "file": "an-application-that-was-never-deployed/decommissionApplication.json",
+          "frozen": {
+            "ids": [
+              "$.environmentId"
+            ],
+            "instants": [],
+            "strings": [
+              "$.applicationId",
+              "$.applicationName",
+              "$.removedArtifacts[*].name"
+            ],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
       "name": "an application whose only deployment failed",
       "slug": "an-application-whose-only-deployment-failed",
       "params": {
@@ -1424,29 +1461,6 @@
               "$.environment.name",
               "$.environment.network"
             ],
-            "listFilteredTo": null
-          }
-        }
-      ]
-    },
-    {
-      "name": "two edges holding their route tables",
-      "slug": "two-edges-holding-their-route-tables",
-      "params": {},
-      "dependsOn": [],
-      "operations": [
-        {
-          "operationId": "getEdgeRouteStatus",
-          "method": "GET",
-          "path": "/deployments/api/edge-routes",
-          "status": 200,
-          "file": "two-edges-holding-their-route-tables/getEdgeRouteStatus.json",
-          "frozen": {
-            "ids": [],
-            "instants": [
-              "$.targets[*].checkedAt"
-            ],
-            "strings": [],
             "listFilteredTo": null
           }
         }

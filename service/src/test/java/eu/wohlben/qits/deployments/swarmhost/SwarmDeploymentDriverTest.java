@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import eu.wohlben.qits.containers.driver.docker.ContainerProcess;
 import eu.wohlben.qits.deployments.deployments.control.AccessShape;
+import eu.wohlben.qits.deployments.deployments.control.PublicClaimTables;
 import eu.wohlben.qits.deployments.deployments.control.DeclaredShape;
 import eu.wohlben.qits.deployments.deployments.control.DeploymentDriver;
 import eu.wohlben.qits.deployments.deployments.control.DeploymentExtrasSource;
@@ -133,12 +134,12 @@ class SwarmDeploymentDriverTest {
     driver.platformDomain = Optional.empty();
     // The shipped `qits.deployments.qits-port`: what ${QITS_PORT} in a declared publish becomes.
     driver.qitsPort = 8080;
-    // The shipped private-edge keys (qits-2117). The resolv.conf is the suite's own: no lookup ever
-    // gets that far unless a test scripts the private edge, so every other argv is unchanged.
-    driver.privateEdgeApplication = "qits-edge-private";
-    // The shipped preference (qits-2304): the overlay edge first, the private edge as fallback. No
-    // test scripts the overlay edge unless it is about it, so its `service ls` answers nothing and
-    // every lookup falls through to qits-edge-private exactly as before.
+    // The resolver preference (qits-2304). Shipped it is qits-dns alone (qits-3261); the suite
+    // keeps two names so the walk past an absent first one stays tested. The names are only
+    // configuration here. No test scripts the first one unless it is about it, so its `service ls`
+    // answers nothing and every lookup falls through to the second. The resolv.conf is the suite's
+    // own: no lookup gets that far unless a test scripts a resolver, so every other argv is
+    // unchanged.
     driver.resolverApplications = Optional.of(List.of("qits-edge-overlay", "qits-edge-private"));
     driver.resolvConf = resolvConf("nameserver 127.0.0.11\n").toString();
     cli = new ScriptedCli();
@@ -1657,6 +1658,42 @@ class SwarmDeploymentDriverTest {
     cli.script("pull", result(1, "Cannot connect to the Docker daemon at unix:///var/run/docker.sock"));
 
     assertEquals(DeploymentDriver.PullOutcome.ERROR, driver.pull(IMAGE).outcome());
+  }
+
+  @Test
+  void aFailedPullReportsTheErrorLineNotTheFirstProgressLine() {
+    // qits-3261: twice a deployment ended `FAILED: <version>: Pulling from qits/<app>`, which is
+    // the first progress line; the daemon's error was further down.
+    SwarmDeploymentDriver driver = driver();
+    String error =
+        "failed to register layer: failed to cleanup \"extract-123\": snapshot extract-123 does"
+            + " not exist: not found";
+    cli.script(
+        "pull",
+        result(
+            1,
+            "2026.1208.1: Pulling from qits/qits-ci\n"
+                + "a1b2c3: Pulling fs layer\n"
+                + "a1b2c3: Downloading  1.2MB/3.4MB\n"
+                + "a1b2c3: Download complete\n"
+                + "a1b2c3: Extracting  3.4MB/3.4MB\n"
+                + error
+                + "\n"));
+
+    DeploymentDriver.PullResult pulled = driver.pull(IMAGE);
+
+    assertEquals(DeploymentDriver.PullOutcome.ERROR, pulled.outcome());
+    assertEquals(error, pulled.detail().lines().findFirst().orElseThrow(), pulled.detail());
+    assertTrue(pulled.detail().contains("Pulling from qits/qits-ci"), "the output is kept below it");
+  }
+
+  @Test
+  void aPullThatPrintedOnlyProgressNamesItsLastLine() {
+    assertEquals(
+        "b: Waiting\n--- docker pull output ---\nv: Pulling from qits/x\nb: Waiting",
+        SwarmDeploymentDriver.pullError("v: Pulling from qits/x\nb: Waiting\n"));
+    assertEquals("docker pull failed and printed nothing", SwarmDeploymentDriver.pullError(""));
+    assertEquals("Error response from daemon: boom", SwarmDeploymentDriver.pullError("Error response from daemon: boom\n"));
   }
 
   @Test
@@ -4143,11 +4180,12 @@ class SwarmDeploymentDriverTest {
   }
 
   @Test
-  void aServiceSitsOnExactlyOneNetworkWhateverItsExposure() {
-    // qits-2174: there is no third value any more, so the collapse is one network for each.
+  void aServiceSitsOnAtMostOneNetworkWhateverItsExposure() {
+    // qits-2174: never two networks, so no bridge. `isolated` (qits-3523) is on none.
     SwarmDeploymentDriver driver = driverWithAnAlias();
     for (DeploymentDriver.Exposure exposure : DeploymentDriver.Exposure.values()) {
-      assertEquals(1, driver.collapse(exposed(exposure)).size(), exposure.toString());
+      int expected = exposure == DeploymentDriver.Exposure.ISOLATED ? 0 : 1;
+      assertEquals(expected, driver.collapse(exposed(exposure)).size(), exposure.toString());
     }
     assertEquals(List.of("qits-net"), driver.collapse(exposed(DeploymentDriver.Exposure.PUBLIC)));
     assertEquals(
@@ -4389,6 +4427,221 @@ class SwarmDeploymentDriverTest {
   }
 
 
+
+  // --- exposure: isolated (qits-3523) ----------------------------------------------------------
+
+  /** qits-public's shape: isolated, a public name, `tls: wildcard`, handed a certificate. */
+  private DeploymentDriver.ServiceSpec isolatedPublicHost() {
+    return exposed(DeploymentDriver.Exposure.ISOLATED)
+        .withResources(List.of(CERTIFICATE))
+        .withAccess(
+            new AccessShape(AccessShape.Ingress.EDGE, true, true, false, null)
+                .withCertificateReload(AccessShape.CertificateReload.RESTART)
+                .withServedHosts(List.of("public.qits.wohlben.eu")));
+  }
+
+  @Test
+  void anIsolatedServiceIsCreatedOnNoNetwork() {
+    SwarmDeploymentDriver driver = driver();
+    DeploymentDriver.ServiceSpec spec = isolatedPublicHost();
+
+    assertEquals(List.of(), driver.collapse(spec));
+    List<String> argv = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+
+    assertEquals(List.of(), networkArguments(argv), argv.toString());
+    List<String> labels = after(argv, "--label");
+    assertTrue(labels.contains("qits.platform.deployments.exposure=isolated"), labels.toString());
+    assertTrue(
+        labels.stream().noneMatch(l -> l.startsWith(DeploymentDriver.PLACEMENT_LABEL)),
+        labels.toString());
+  }
+
+  @Test
+  void anIsolatedTlsServiceGetsItsCertificateAsSwarmSecrets() {
+    // No network is needed: the secrets travel with the task, through the Docker API.
+    SwarmDeploymentDriver driver = driver();
+    DeploymentDriver.ServiceSpec spec = isolatedPublicHost();
+
+    List<String> argv = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+
+    assertEquals(
+        List.of(
+            "source=qits-tls-4a1f-crt,target=qits-tls.crt,uid=0,gid=0,mode=0440",
+            "source=qits-tls-4a1f-key,target=qits-tls.key,uid=0,gid=0,mode=0440"),
+        afterEach(argv, "--secret"),
+        argv.toString());
+    assertTrue(
+        after(argv, "--env")
+            .containsAll(
+                List.of(
+                    "QITS_TLS_CERT_FILE=/run/secrets/qits-tls.crt",
+                    "QITS_TLS_KEY_FILE=/run/secrets/qits-tls.key")),
+        argv.toString());
+  }
+
+  @Test
+  void anIsolatedSpecHoldsNoReferenceIntoThePlatform() {
+    // A resolver is there to be handed out, and an isolated service still gets none.
+    SwarmDeploymentDriver driver = dnsFirstDriver();
+    scriptQitsDns("10.231.0.12");
+    scriptPrivateEdge("10.231.0.5");
+    DeploymentDriver.ServiceSpec spec = isolatedPublicHost();
+
+    List<String> argv = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+
+    assertFalse(driver.wantsPrivateEdgeResolvers(spec));
+    for (String flag : List.of("--dns", "--network", "--network-add", "--host")) {
+      assertFalse(argv.contains(flag), flag + " in " + argv);
+    }
+    for (String entry : afterEach(argv, "--env")) {
+      String key = entry.substring(0, entry.indexOf('='));
+      String value = entry.substring(entry.indexOf('=') + 1);
+      assertFalse(
+          key.startsWith("QITS_RESOURCE_") && !key.equals("QITS_RESOURCE_CERTIFICATE_SERIAL"),
+          "no resource but the certificate's serial: " + entry);
+      assertFalse(key.contains("OTEL_EXPORTER") || key.contains("_URL"), "no endpoint: " + entry);
+      for (String internal : List.of("http://", "tasks.", "qits-private", "qits-net", "10.231.")) {
+        assertFalse(value.contains(internal), "no internal address: " + entry);
+      }
+    }
+  }
+
+  @Test
+  void aServiceMovedFromPrivateToIsolatedLeavesItsNetworkByAStartFirstUpdate() {
+    // qits-3523: no remove and create, so the published port is never without a task. Its old
+    // placement label goes with the network.
+    SwarmDeploymentDriver driver = driver();
+    scriptLiveNetworks("privnetid0000000000000002\n");
+
+    DeploymentDriver.ApplyResult applied = driver.apply(exposed(DeploymentDriver.Exposure.ISOLATED));
+
+    assertEquals(DeploymentDriver.ApplyOutcome.APPLIED, applied.outcome());
+    assertTrue(cli.matching("service rm").isEmpty(), "not a recreate");
+    assertTrue(cli.matching("service create").isEmpty());
+    List<String> update = cli.matching("service update");
+    assertEquals(List.of("qits-private"), dnsArguments(update, "--network-rm"), update.toString());
+    assertEquals(List.of(), dnsArguments(update, "--network-add"));
+    assertTrue(update.containsAll(List.of("--update-order", "start-first")), update.toString());
+    assertTrue(
+        dnsArguments(update, "--label-rm").contains(DeploymentDriver.PLACEMENT_LABEL),
+        update.toString());
+  }
+
+  // --- QITS_PUBLIC_CLAIM_TABLE (qits-3523) -------------------------------------------------------
+
+  private static final String TABLE =
+      "{\"version\":7,\"claims\":[{\"principal\":\"application:qits-docs\","
+          + "\"application\":\"qits-docs\",\"environment\":\"dev\","
+          + "\"deployedVersion\":\"2026.1208.1\",\"prefix\":\"/docs\"}],\"refused\":[]}";
+
+  @Test
+  void thePublicNameServiceIsHandedItsClaimTableAndBothDigestsAsLabels() {
+    SwarmDeploymentDriver driver = driver();
+    driver.trustAnchors = anchors(new AtomicReference<>(BUNDLE));
+    DeploymentDriver.ServiceSpec spec = isolatedPublicHost();
+    spec = spec.withAccess(spec.access().withPublicClaimTable(TABLE));
+
+    List<String> create = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+    assertTrue(create.contains("QITS_PUBLIC_CLAIM_TABLE=" + TABLE), create.toString());
+    List<String> labels = after(create, "--label");
+    assertTrue(
+        labels.contains(
+            DeploymentDriver.PUBLIC_CLAIMS_LABEL + "=" + PublicClaimTables.digestOfBody(TABLE)),
+        labels.toString());
+    assertTrue(
+        labels.contains(
+            DeploymentDriver.TRUST_ANCHORS_LABEL + "=" + driver.trustAnchorsDigest().orElseThrow()),
+        labels.toString());
+
+    List<String> update = driver.buildUpdateArgv(spec, "dev-qits-gateway");
+    assertTrue(
+        update.containsAll(List.of("--env-add", "QITS_PUBLIC_CLAIM_TABLE=" + TABLE)),
+        update.toString());
+  }
+
+  @Test
+  void theTableIsTheDeployersOwnSoAnUpdateWithoutOneKeepsIt() {
+    assertTrue(DeploymentDriver.DEPLOYER_OWN_VARIABLES.contains("QITS_PUBLIC_CLAIM_TABLE"));
+    assertTrue(driver().keptWhenUnstated("QITS_PUBLIC_CLAIM_TABLE"));
+    SwarmDeploymentDriver driver = driver();
+    List<String> update = driver.buildUpdateArgv(isolatedPublicHost(), "dev-qits-gateway");
+    assertFalse(update.stream().anyMatch(a -> a.startsWith("QITS_PUBLIC_CLAIM_TABLE")));
+    assertFalse(dnsArguments(update, "--label-rm").contains(DeploymentDriver.PUBLIC_CLAIMS_LABEL));
+  }
+
+  @Test
+  void noOtherServiceIsHandedATableAndALeftoverLabelIsRemoved() {
+    SwarmDeploymentDriver driver = driver();
+    DeploymentDriver.ServiceSpec spec = spec();
+    spec = spec.withAccess(spec.access().withPublicClaimTable(TABLE));
+
+    List<String> update = driver.buildUpdateArgv(spec, "dev-qits-gateway");
+    assertFalse(update.stream().anyMatch(a -> a.startsWith("QITS_PUBLIC_CLAIM_TABLE")));
+    assertTrue(dnsArguments(update, "--label-rm").contains(DeploymentDriver.PUBLIC_CLAIMS_LABEL));
+    assertTrue(dnsArguments(update, "--label-rm").contains(DeploymentDriver.TRUST_ANCHORS_LABEL));
+  }
+
+  @Test
+  void qitsPublicGetsNetAdminItsHostPortStopFirstAndNoUserOfOurs() {
+    // qits-3523: the host locks its own egress at start. It needs NET_ADMIN (cap_add), its port 443
+    // in host mode, and a stop-first update; it runs as its image's user, so the deployer must set
+    // none (it never sets --user on any service).
+    DeploymentDriver.ServiceSpec base = isolatedPublicHost();
+    DeploymentDriver.ServiceSpec spec =
+        new DeploymentDriver.ServiceSpec(
+                base.environmentId(),
+                base.environmentName(),
+                base.applicationId(),
+                base.applicationName(),
+                base.deploymentId(),
+                base.commitSha(),
+                base.version(),
+                base.deploymentName(),
+                base.wireAlias(),
+                base.networks(),
+                base.imageRef(),
+                base.healthPath(),
+                base.healthCmd(),
+                base.availableOnEnv(),
+                DeploymentDriver.UpdateOrder.STOP_FIRST,
+                DeploymentDriver.PublishMode.HOST,
+                base.resources(),
+                base.volumes(),
+                base.stopGracePeriod(),
+                new DeclaredShape(List.of(), List.of("443:8443"), List.of(), List.of("NET_ADMIN")),
+                base.renamedFrom(),
+                base.takesOverPredecessor(),
+                DeploymentDriver.Exposure.ISOLATED)
+            .withResources(base.resources())
+            .withAccess(base.access());
+    SwarmDeploymentDriver driver = driver();
+
+    List<String> create = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+    assertEquals(List.of("NET_ADMIN"), afterEach(create, "--cap-add"), create.toString());
+    assertTrue(
+        create.containsAll(List.of("--publish", "published=443,target=8443,mode=host")),
+        create.toString());
+    assertTrue(create.containsAll(List.of("--update-order", "stop-first")), create.toString());
+    for (String flag : List.of("--user", "-u", "--group", "--cap-drop")) {
+      assertFalse(create.contains(flag), flag + " in " + create);
+    }
+
+    List<String> update = driver.buildUpdateArgv(spec, "dev-qits-gateway");
+    assertEquals(List.of("NET_ADMIN"), afterEach(update, "--cap-add"), update.toString());
+    assertTrue(update.containsAll(List.of("--update-order", "stop-first")), update.toString());
+    assertFalse(update.contains("--user"), update.toString());
+  }
+
+  @Test
+  void anIsolatedServiceAlreadyOnNoNetworkIsAPlainUpdate() {
+    SwarmDeploymentDriver driver = driver();
+    scriptLiveNetworks("");
+
+    driver.apply(exposed(DeploymentDriver.Exposure.ISOLATED));
+
+    assertTrue(cli.matching("service rm").isEmpty());
+    assertEquals(List.of(), dnsArguments(cli.matching("service update"), "--network-rm"));
+  }
 
   @Test
   void aNetworkInspectThatCannotAnswerRecreatesNothing() {
@@ -4864,6 +5117,28 @@ class SwarmDeploymentDriverTest {
     }
   }
 
+  @Test
+  void theEdgeVariantsGetNoResolverOnceTheyAreNoResolver() {
+    // qits-3261: shipped, only qits-dns is a resolver; a variant still running is an edge by its
+    // name and must not be handed qits-dns, which would be a change of its own resolvers.
+    SwarmDeploymentDriver driver = dnsFirstDriver();
+    driver.resolverApplications = Optional.of(List.of("qits-dns"));
+    scriptQitsDns("10.231.0.12");
+    // The network's id; the private edge's own answers are never asked.
+    scriptPrivateEdge("10.231.0.5");
+
+    for (String variant : List.of("qits-edge-private", "qits-edge-overlay", "qits-edge-next")) {
+      DeploymentDriver.ServiceSpec edge =
+          shaped(variant, "dev-" + variant, DeploymentDriver.Exposure.PRIVATE);
+      List<String> argv = driver.buildCreateArgv(edge, edge.wireAlias(), driver.collapse(edge));
+      assertEquals(List.of(), dnsArguments(argv, "--dns"), variant);
+      assertFalse(driver.wantsPrivateEdgeResolvers(edge), variant);
+    }
+    DeploymentDriver.ServiceSpec other = exposed(DeploymentDriver.Exposure.PRIVATE);
+    List<String> argv = driver.buildCreateArgv(other, "dev-qits-gateway", driver.collapse(other));
+    assertEquals("10.231.0.12", dnsArguments(argv, "--dns").get(0), argv.toString());
+  }
+
   // --- qits-2304: the overlay edge is the preferred resolver -----------------------------------
 
   private static final String OVERLAY_LS =
@@ -5009,10 +5284,15 @@ class SwarmDeploymentDriverTest {
   }
 
   @Test
-  void anEmptyPreferenceListIsThePrivateEdgeAlone() {
+  void anEmptyPreferenceListIsNoResolver() {
+    // qits-3261: no private edge stands in for an empty list any more.
     SwarmDeploymentDriver driver = driverWithUpstreams();
+    scriptPrivateEdge("10.231.0.5");
     driver.resolverApplications = Optional.empty();
-    assertEquals(List.of("qits-edge-private"), driver.resolverApplications());
+    assertEquals(List.of(), driver.resolverApplications());
+    DeploymentDriver.ServiceSpec spec = exposed(DeploymentDriver.Exposure.PRIVATE);
+    List<String> argv = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+    assertEquals(List.of(), dnsArguments(argv, "--dns"), argv.toString());
     driver.resolverApplications = Optional.of(List.of(" qits-edge-overlay ", "", "qits-edge-private"));
     assertEquals(List.of("qits-edge-overlay", "qits-edge-private"), driver.resolverApplications());
   }
@@ -5886,7 +6166,10 @@ class SwarmDeploymentDriverTest {
             "qits.platform.deployments.ingress",
             "qits.platform.deployments.tls",
             "qits.platform.deployments.public-name",
+            "qits.platform.deployments.public-claims",
+            "qits.platform.deployments.trust-anchors",
             "qits.platform.deployments.certificate-reload",
+            "qits.platform.deployments.takes-host-from",
             "qits.platform.deployments.served-hosts",
             "qits.platform.deployments.certificate-serial"),
         after(routed, "--label-rm"),
@@ -5900,7 +6183,10 @@ class SwarmDeploymentDriverTest {
             "qits.platform.deployments.ingress",
             "qits.platform.deployments.tls",
             "qits.platform.deployments.public-name",
+            "qits.platform.deployments.public-claims",
+            "qits.platform.deployments.trust-anchors",
             "qits.platform.deployments.certificate-reload",
+            "qits.platform.deployments.takes-host-from",
             "qits.platform.deployments.served-hosts",
             "qits.platform.deployments.certificate-serial"),
         after(bare, "--label-rm"));
@@ -6349,6 +6635,24 @@ class SwarmDeploymentDriverTest {
   }
 
   @Test
+  void takesHostFromIsALabelThatAnUpdateRemovesWhenTheFileDropsIt() {
+    // qits-3560: the clash check reads the link off the live labels.
+    SwarmDeploymentDriver driver = driver();
+    DeploymentDriver.ServiceSpec linked =
+        spec().withAccess(DIRECT.withTakesHostFrom("qits-artifacts"));
+
+    List<String> argv = driver.buildCreateArgv(linked, "dev-qits-gateway", driver.collapse(linked));
+
+    assertTrue(
+        after(argv, "--label").contains("qits.platform.deployments.takes-host-from=qits-artifacts"),
+        argv.toString());
+    assertFalse(SwarmDeploymentDriver.absentLabels(linked).contains(DeploymentDriver.TAKES_HOST_FROM_LABEL));
+    assertTrue(
+        SwarmDeploymentDriver.absentLabels(spec().withAccess(DIRECT))
+            .contains(DeploymentDriver.TAKES_HOST_FROM_LABEL));
+  }
+
+  @Test
   void aServiceWithoutTheKeysCarriesNoneOfIt() {
     SwarmDeploymentDriver driver = driver();
     List<String> argv = driver.buildCreateArgv(spec(), "dev-qits-gateway", driver.collapse(spec()));
@@ -6780,7 +7084,8 @@ class SwarmDeploymentDriverTest {
         found.add(shipped.getProperty(key));
       }
     }
-    assertEquals(List.of("qits-dns,qits-edge-overlay,qits-edge-private"), found);
+    // qits-3261: the edge variants are no fallback any more.
+    assertEquals(List.of("qits-dns"), found);
   }
 
   @Test
@@ -7004,6 +7309,251 @@ class SwarmDeploymentDriverTest {
                     "qits.platform.deployments.certificate-serial=4a1f",
                     "qits.platform.deployments.served-hosts=gateway.qits.wohlben.eu")),
         argv.toString());
+  }
+
+  // --- the TLS health probe (qits-3603) ----------------------------------------------------------
+
+  private static final String TWO_CURLS =
+      "curl -fsS http://localhost:8080/q/health/ready"
+          + " && curl -fsSk --max-time 5 --resolve gateway.qits.wohlben.eu:443:127.0.0.1"
+          + " https://gateway.qits.wohlben.eu/q/health/ready || exit 1";
+
+  private static final String PLAIN_CURL = "curl -fsS http://localhost:8080/q/health/ready || exit 1";
+
+  /** A `tls: wildcard` gateway serving {@code hosts}, with or without its certificate. */
+  private DeploymentDriver.ServiceSpec tlsGateway(
+      List<DeploymentDriver.ResourceBinding> resources, List<String> hosts) {
+    return spec(DeploymentDriver.UpdateOrder.START_FIRST, resources)
+        .withAccess(
+            new AccessShape(AccessShape.Ingress.EDGE, true, false, false, null)
+                .withCertificateReload(AccessShape.CertificateReload.RESTART)
+                .withServedHosts(hosts));
+  }
+
+  @Test
+  void aServiceThatTerminatesTlsIsProbedOnItsOwn443ForTheFirstServedName() {
+    // qits-3558: an OOM inside Netty's TLS engine left every TLS response `bad record MAC` while
+    // 8080 answered, so the gate stayed green. The plain probe stays; the 443 one is ANDed on.
+    SwarmDeploymentDriver driver = driver();
+    DeploymentDriver.ServiceSpec spec =
+        tlsGateway(List.of(CERTIFICATE), List.of("gateway.qits.wohlben.eu", "other.qits.wohlben.eu"));
+
+    List<String> create = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+    assertEquals(List.of(TWO_CURLS), after(create, "--health-cmd"), create.toString());
+
+    // The update restates the gate, so a live service gains the probe on its next deployment.
+    List<String> update = driver.buildUpdateArgv(spec, "dev-qits-gateway");
+    assertEquals(List.of(TWO_CURLS), after(update, "--health-cmd"), update.toString());
+  }
+
+  /** {@code spec} with the repository's own {@code publishes:} (and nothing else) declared. */
+  private static DeploymentDriver.ServiceSpec publishing(
+      DeploymentDriver.ServiceSpec spec, String... publishes) {
+    return spec.withShape(
+        new DeclaredShape(List.of(), List.of(publishes), List.of(), spec.shape().capAdd()));
+  }
+
+  @Test
+  void thePublicHostIsProbedForAHandshakeOnTheContainerPortItsTlsListensOn() {
+    // qits-3523: qits-public publishes 443:8443 in host mode, so TLS listens on 8443 inside the
+    // container; and its public port never serves health (`/q` is reserved there, every unclaimed
+    // path is 404, another port in Host is 421). So: any HTTP status, no -f; a failed handshake
+    // still fails the check. The plain probe is unchanged.
+    SwarmDeploymentDriver driver = driver();
+    DeploymentDriver.ServiceSpec spec = publishing(isolatedPublicHost(), "443:8443");
+    String expected =
+        "curl -fsS http://localhost:8080/q/health/ready"
+            + " && curl -sSk -o /dev/null --max-time 5 --resolve public.qits.wohlben.eu:8443:127.0.0.1"
+            + " https://public.qits.wohlben.eu:8443/ || exit 1";
+
+    List<String> create = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+    assertEquals(List.of(expected), after(create, "--health-cmd"), create.toString());
+    List<String> update = driver.buildUpdateArgv(spec, "dev-qits-gateway");
+    assertEquals(List.of(expected), after(update, "--health-cmd"), update.toString());
+  }
+
+  @Test
+  void aPublicHostWithoutAMappingIsProbedForAHandshakeOn443() {
+    SwarmDeploymentDriver driver = driver();
+    DeploymentDriver.ServiceSpec spec = isolatedPublicHost();
+    List<String> create = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+    assertEquals(
+        List.of(
+            "curl -fsS http://localhost:8080/q/health/ready"
+                + " && curl -sSk -o /dev/null --max-time 5 --resolve public.qits.wohlben.eu:443:127.0.0.1"
+                + " https://public.qits.wohlben.eu/ || exit 1"),
+        after(create, "--health-cmd"),
+        create.toString());
+  }
+
+  @Test
+  void anOrdinaryTlsServiceThatMaps443IsProbedForHealthOnItsTargetPort() {
+    SwarmDeploymentDriver driver = driver();
+    DeploymentDriver.ServiceSpec spec =
+        publishing(tlsGateway(List.of(CERTIFICATE), List.of("gateway.qits.wohlben.eu")), "443:8443");
+    List<String> create = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+    assertEquals(
+        List.of(
+            "curl -fsS http://localhost:8080/q/health/ready"
+                + " && curl -fsSk --max-time 5 --resolve gateway.qits.wohlben.eu:8443:127.0.0.1"
+                + " https://gateway.qits.wohlben.eu:8443/q/health/ready || exit 1"),
+        after(create, "--health-cmd"),
+        create.toString());
+  }
+
+  @Test
+  void anOrdinaryTlsServiceKeepsItsProbeByteForByteWhatever443DoesNotMap() {
+    // Every other tls: wildcard service: the probe qits-3603 shipped, unchanged — also with ports
+    // published that are not 443, and with 443 published straight through or over udp.
+    SwarmDeploymentDriver driver = driver();
+    DeploymentDriver.ServiceSpec base =
+        tlsGateway(List.of(CERTIFICATE), List.of("gateway.qits.wohlben.eu"));
+    for (DeploymentDriver.ServiceSpec spec :
+        List.of(
+            base,
+            publishing(base, "8443:8443"),
+            publishing(base, "443:443"),
+            publishing(base, "443:8443/udp"))) {
+      List<String> create = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+      assertEquals(List.of(TWO_CURLS), after(create, "--health-cmd"), create.toString());
+    }
+  }
+
+  @Test
+  void aTlsWildcardServiceWithoutACertificateIsProbedOnThePlainPortAlone() {
+    // qits-3261: without a certificate the service starts without TLS, so there is no 443.
+    SwarmDeploymentDriver driver = driver();
+    DeploymentDriver.ServiceSpec spec = tlsGateway(List.of(), List.of("gateway.qits.wohlben.eu"));
+
+    List<String> create = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+    assertEquals(List.of(PLAIN_CURL), after(create, "--health-cmd"), create.toString());
+  }
+
+  @Test
+  void aTlsWildcardServiceThatServesNoNameIsProbedOnThePlainPortAlone() {
+    SwarmDeploymentDriver driver = driver();
+    DeploymentDriver.ServiceSpec spec = tlsGateway(List.of(CERTIFICATE), List.of());
+
+    List<String> create = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+    assertEquals(List.of(PLAIN_CURL), after(create, "--health-cmd"), create.toString());
+  }
+
+  @Test
+  void aHealthCmdStillReplacesTheProbeOfATlsService() {
+    SwarmDeploymentDriver driver = driver();
+    DeploymentDriver.ServiceSpec base = spec();
+    DeploymentDriver.ServiceSpec spec =
+        new DeploymentDriver.ServiceSpec(
+                base.environmentId(),
+                base.environmentName(),
+                base.applicationId(),
+                base.applicationName(),
+                base.deploymentId(),
+                base.commitSha(),
+                base.version(),
+                base.deploymentName(),
+                base.wireAlias(),
+                base.networks(),
+                base.imageRef(),
+                null,
+                "pg_isready -U postgres || exit 1",
+                base.availableOnEnv(),
+                base.updateOrder(),
+                base.publishMode(),
+                List.of(CERTIFICATE),
+                base.volumes())
+            .withAccess(
+                new AccessShape(AccessShape.Ingress.EDGE, true, false, false, null)
+                    .withCertificateReload(AccessShape.CertificateReload.RESTART)
+                    .withServedHosts(List.of("gateway.qits.wohlben.eu")));
+
+    List<String> create = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+    assertEquals(
+        List.of("pg_isready -U postgres || exit 1"), after(create, "--health-cmd"), create.toString());
+  }
+
+  @Test
+  void aServiceWhoseSettingsSwitchTlsOffIsProbedOnThePlainPortAlone() {
+    // qits-ingress-core's DirectIngress.active: off when the value, stripped and lower-cased, is
+    // `false`. The settings store is the deployment config the driver already reads per argv.
+    for (String off : List.of("false", " FALSE ", "False")) {
+      SwarmDeploymentDriver driver =
+          driver(
+              Map.of(
+                  DeploymentDriver.EXTRAS_PREFIX + "qits-gateway.env.QITS_INGRESS_TLS_ENABLED", off));
+      DeploymentDriver.ServiceSpec spec =
+          tlsGateway(List.of(CERTIFICATE), List.of("gateway.qits.wohlben.eu"));
+
+      List<String> create = driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec));
+      assertEquals(List.of(PLAIN_CURL), after(create, "--health-cmd"), off + ": " + create);
+      List<String> update = driver.buildUpdateArgv(spec, "dev-qits-gateway");
+      assertEquals(List.of(PLAIN_CURL), after(update, "--health-cmd"), off + ": " + update);
+    }
+    // Any other value leaves TLS on, and the probe with it.
+    SwarmDeploymentDriver on =
+        driver(
+            Map.of(DeploymentDriver.EXTRAS_PREFIX + "qits-gateway.env.QITS_INGRESS_TLS_ENABLED", "true"));
+    DeploymentDriver.ServiceSpec spec =
+        tlsGateway(List.of(CERTIFICATE), List.of("gateway.qits.wohlben.eu"));
+    List<String> create = on.buildCreateArgv(spec, "dev-qits-gateway", on.collapse(spec));
+    assertEquals(List.of(TWO_CURLS), after(create, "--health-cmd"), create.toString());
+  }
+
+  @Test
+  void aServedHostThatCouldCarryAShellCommandIsRefusedBeforeTheProbeIsBuilt() {
+    // The host lands inside a string a shell in the container runs: an allowlist, no exceptions.
+    SwarmDeploymentDriver driver = driver();
+    for (String hostile :
+        List.of("gateway.qits.wohlben.eu; id", "gate way.qits.wohlben.eu", "$(id).qits.wohlben.eu")) {
+      DeploymentDriver.ServiceSpec spec = tlsGateway(List.of(CERTIFICATE), List.of(hostile));
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> driver.buildCreateArgv(spec, "dev-qits-gateway", driver.collapse(spec)),
+          hostile);
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> driver.buildUpdateArgv(spec, "dev-qits-gateway"),
+          hostile);
+    }
+  }
+
+  @Test
+  void aMemoryServiceIsLabelledSoAndStillHandedTheCertificate() {
+    // qits-3258: the label tells the rollout to leave it alone; it still boots from the secrets.
+    SwarmDeploymentDriver driver = driver();
+    AccessShape tls = new AccessShape(AccessShape.Ingress.EDGE, true, false, false, null);
+    DeploymentDriver.ServiceSpec memory =
+        spec(DeploymentDriver.UpdateOrder.START_FIRST, List.of(CERTIFICATE))
+            .withAccess(tls.withCertificateReload(AccessShape.CertificateReload.MEMORY));
+
+    List<String> argv = driver.buildCreateArgv(memory, "dev-qits-gateway", driver.collapse(memory));
+
+    assertTrue(
+        after(argv, "--label").contains("qits.platform.deployments.certificate-reload=memory"),
+        argv.toString());
+    assertEquals(2, afterEach(argv, "--secret").size(), argv.toString());
+    assertFalse(
+        SwarmDeploymentDriver.absentLabels(memory).contains(DeploymentDriver.CERTIFICATE_RELOAD_LABEL));
+    assertFalse(
+        SwarmDeploymentDriver.absentLabels(
+                memory.withAccess(tls.withCertificateReload(AccessShape.CertificateReload.RESTART)))
+            .contains(DeploymentDriver.CERTIFICATE_RELOAD_LABEL));
+  }
+
+  @Test
+  void aServiceThatNoLongerStatesTheKeyLosesTheReloadLabel() {
+    SwarmDeploymentDriver driver = driver();
+    DeploymentDriver.ServiceSpec unset =
+        spec(DeploymentDriver.UpdateOrder.START_FIRST, List.of(CERTIFICATE))
+            .withAccess(new AccessShape(AccessShape.Ingress.EDGE, true, false, false, null));
+
+    List<String> argv = driver.buildCreateArgv(unset, "dev-qits-gateway", driver.collapse(unset));
+
+    assertTrue(
+        after(argv, "--label").stream().noneMatch(l -> l.startsWith(DeploymentDriver.CERTIFICATE_RELOAD_LABEL)),
+        argv.toString());
+    assertTrue(
+        SwarmDeploymentDriver.absentLabels(unset).contains(DeploymentDriver.CERTIFICATE_RELOAD_LABEL));
   }
 
   /** No env entry of the argv holds key material, by name or by content. */

@@ -7,13 +7,11 @@ import eu.wohlben.qits.deployments.deployments.control.ArtifactPurge;
 import eu.wohlben.qits.deployments.deployments.control.DeployService;
 import eu.wohlben.qits.deployments.deployments.control.DeploymentDriver;
 import eu.wohlben.qits.deployments.deployments.control.DeploymentSpecParser;
-import eu.wohlben.qits.deployments.deployments.control.EdgeRoutePusher;
 import eu.wohlben.qits.deployments.deployments.control.EdgeRouteTables;
 import eu.wohlben.qits.deployments.deployments.control.EgressDeclarations;
 import eu.wohlben.qits.deployments.deployments.control.EgressGrantTables;
 import eu.wohlben.qits.deployments.deployments.control.FakeArtifactPurge;
 import eu.wohlben.qits.deployments.deployments.control.FakeDeploymentDriver;
-import eu.wohlben.qits.deployments.deployments.control.FakeEdgeRouteClient;
 import eu.wohlben.qits.deployments.deployments.control.FakeProjectDirectory;
 import eu.wohlben.qits.deployments.deployments.control.FakeSpecSource;
 import eu.wohlben.qits.deployments.deployments.control.ProjectEgressGrants;
@@ -102,6 +100,13 @@ public class ProviderStates {
       "an application whose only deployment failed";
   public static final String A_DECOMMISSIONED_APPLICATION =
       "an application decommissioned with its artifacts purged";
+
+  /**
+   * One application name nothing ever deployed — a daemon's — whose image qits-artifacts (the
+   * suite's double) still holds (qits-3629). {@code repositoryName} is the repository the
+   * decommission names, which is what lets it through to the purge.
+   */
+  public static final String AN_APPLICATION_NEVER_DEPLOYED = "an application that was never deployed";
   public static final String A_SERVICE_LINKED_INTO_AN_ENVIRONMENT =
       "a service linked into an environment";
   public static final String AN_ENVIRONMENT_TO_TEAR_DOWN = "an environment to tear down";
@@ -180,15 +185,6 @@ public class ProviderStates {
    * edge's fetch at its start is the one consumer of {@code getEdgeRoutes}.
    */
   public static final String TWO_EDGES_WITH_ROUTES = "two edges with routes";
-
-  /**
-   * {@link #TWO_EDGES_WITH_ROUTES}'s tables, then pushed to both push targets (qits-3186), the
-   * private and the overlay edge, each of which stores the private table it was sent: every target
-   * is {@code HEALTHY} at that table's version. What {@code getEdgeRouteStatus} answers once the
-   * edges hold what qits-deployments sent them.
-   */
-  public static final String TWO_EDGES_HOLDING_THEIR_ROUTE_TABLES =
-      "two edges holding their route tables";
 
   /**
    * The egress grant table (epic qits-2523) holding one route: {@code qits-edge}, deployed ACTIVE at
@@ -358,8 +354,6 @@ public class ProviderStates {
   @Inject FakeArtifactPurge artifacts;
   @Inject DeployService deployService;
   @Inject EdgeRouteTables edgeRouteTables;
-  @Inject EdgeRoutePusher edgeRoutePusher;
-  @Inject FakeEdgeRouteClient edgeRouteClient;
   @Inject EgressDeclarations egressDeclarations;
   @Inject EgressGrantTables egressGrants;
   @Inject eu.wohlben.qits.deployments.deployments.control.PublicDeclarations publicDeclarations;
@@ -399,6 +393,7 @@ public class ProviderStates {
     states.put(AN_APPLICATION_RUNNING, this::anApplicationRunning);
     states.put(AN_APPLICATION_WITH_A_FAILED_DEPLOYMENT, this::anApplicationWithAFailedDeployment);
     states.put(A_DECOMMISSIONED_APPLICATION, this::aDecommissionedApplication);
+    states.put(AN_APPLICATION_NEVER_DEPLOYED, this::anApplicationNeverDeployed);
     states.put(A_SERVICE_LINKED_INTO_AN_ENVIRONMENT, this::aServiceLinkedIntoAnEnvironment);
     states.put(AN_ENVIRONMENT_TO_TEAR_DOWN, this::anEnvironmentToTearDown);
     states.put(A_RELEASE_WITH_A_VARIANT, this::aReleaseWithAVariant);
@@ -410,7 +405,6 @@ public class ProviderStates {
     states.put(A_FINISHED_DATABASE_MOVE, this::aFinishedDatabaseMove);
     states.put(A_RUNNING_DATABASE_MOVE, this::aRunningDatabaseMove);
     states.put(TWO_EDGES_WITH_ROUTES, this::twoEdgesWithRoutes);
-    states.put(TWO_EDGES_HOLDING_THEIR_ROUTE_TABLES, this::twoEdgesHoldingTheirRouteTables);
     states.put(AN_EGRESS_GRANT_TABLE_WITH_A_PROJECT_ROUTE, this::anEgressGrantTableWithAProjectRoute);
     states.put(AN_EGRESS_GRANT_TABLE_WITH_ONE_ROUTE, this::anEgressGrantTableWithOneRoute);
     states.put(AN_EMPTY_EGRESS_GRANT_TABLE, this::anEmptyEgressGrantTable);
@@ -509,19 +503,6 @@ public class ProviderStates {
     Map<String, String> params = new TreeMap<>();
     params.put("edge", EdgeRouteTables.PRIVATE);
     return new Setup(params, List.of());
-  }
-
-  /**
-   * See {@link #TWO_EDGES_HOLDING_THEIR_ROUTE_TABLES}: {@link #twoEdgesWithRoutes}, then each push
-   * target's own edge reaching healthy pushes it the stored table. The fake edge starts empty, so
-   * each push is stored and replaces whatever the pusher last observed of that target.
-   */
-  private Setup twoEdgesHoldingTheirRouteTables() {
-    Setup setup = twoEdgesWithRoutes();
-    edgeRouteClient.reset();
-    edgeRoutePusher.afterDeploy(EdgeRouteTables.PRIVATE_EDGE_APPLICATION);
-    edgeRoutePusher.afterDeploy(EdgeRouteTables.OVERLAY_EDGE_APPLICATION);
-    return new Setup(new TreeMap<>(), setup.uniqueTokens());
   }
 
   /**
@@ -1135,6 +1116,25 @@ public class ProviderStates {
     params.put("applicationId", environmentId + ":" + application);
     params.put("applicationName", application);
     params.put("environmentId", environmentId);
+    return new Setup(params, List.of(token));
+  }
+
+  /** {@link #AN_APPLICATION_NEVER_DEPLOYED}: a tier, and one published image of a name with no rows. */
+  private Setup anApplicationNeverDeployed() {
+    String token = token();
+    String environmentId = createEnvironment("contract-" + token, false);
+    removable.add(environmentId);
+    String application = "contract-app-" + token;
+    artifacts.publish(
+        application,
+        List.of(
+            new ArtifactPurge.RemovedArtifact(
+                "oci", "oci", "qits/" + application, List.of(VERSION))));
+    Map<String, String> params = new TreeMap<>();
+    params.put("applicationId", environmentId + ":" + application);
+    params.put("applicationName", application);
+    params.put("environmentId", environmentId);
+    params.put("repositoryName", application + "-daemon");
     return new Setup(params, List.of(token));
   }
 

@@ -25,8 +25,7 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
  *
  * <p>qits-egress is public and this service private, so this side PUSHES: qits-egress cannot
  * reach {@code GET /deployments/api/egress-grants}. It is dialled at its public name ({@code
- * qits.deployments.egress.url}, {@code https://egress.qits.${QITS_DOMAIN}/egress/api}), the way the
- * public edge is in {@code HttpEdgeRouteClient}.
+ * qits.deployments.egress.url}, {@code https://egress.qits.${QITS_DOMAIN}/egress/api}).
  */
 @ApplicationScoped
 public class HttpEgressGrantClient implements EgressGrantClient {
