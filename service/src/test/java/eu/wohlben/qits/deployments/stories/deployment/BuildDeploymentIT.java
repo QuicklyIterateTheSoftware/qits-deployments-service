@@ -421,10 +421,11 @@ public class BuildDeploymentIT {
     // declaration and (qits-3262) the public claims — eight questions to the orchestrator, one
     // read back and one store behind all of it (the settings the argv carries are rows in it).
     // Nothing else: this component asks nobody who qits-ci is — the bearer is judged on keys
-    // fetched once, at startup. Two more since qits-3259 and qits-3262: the public claims' read and
-    // the local digest read. The route tables' read after a deployment is gone with the tables
-    // (qits-3261).
-    ReportAssertions.assertEdgeCount(CATEGORY, CREATED_SLUG, 15);
+    // fetched once, at startup. One more since qits-2174: a `service ls` of the services' labels.
+    // Since qits-3261 the host rule reads them before the apply; the route tables that read them
+    // after it are gone. Two more since qits-3259 and qits-3262: the public claims' read and the
+    // local digest read.
+    ReportAssertions.assertEdgeCount(CATEGORY, CREATED_SLUG, 16);
     ReportAssertions.assertOnlyEdgesFrom(
         CATEGORY,
         CREATED_SLUG,
@@ -453,8 +454,8 @@ public class BuildDeploymentIT {
         CATEGORY, UPDATED_SLUG, NetworkEdge.JDBC, StoryTarget.SERVICE, STORE, STORE_LABEL);
     // Two more than the create: the drift check's question about qits-private (epic qits-1976),
     // and the drift check's question about every OTHER attached network (qits-2174, qits-2197) —
-    // here the stand-in's one fabricated task network id, which never resolves to a name — and the
-    // route tables' `service ls` once it is live (qits-2174, task qits-2198), as for the create.
+    // here the stand-in's one fabricated task network id, which never resolves to a name. The
+    // labels' `service ls` is counted as for the create.
     ReportAssertions.assertEdgeCount(CATEGORY, UPDATED_SLUG, 18);
     ReportAssertions.assertOnlyEdgesFrom(
         CATEGORY,
