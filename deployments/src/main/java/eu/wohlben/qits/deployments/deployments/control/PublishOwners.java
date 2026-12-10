@@ -1,8 +1,11 @@
 package eu.wohlben.qits.deployments.deployments.control;
 
+import eu.wohlben.qits.deployments.deployments.entity.PdDeploymentStatus;
 import eu.wohlben.qits.deployments.deployments.entity.PdPublishOwner;
+import eu.wohlben.qits.deployments.deployments.persistence.PdDeploymentRepository;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -29,11 +32,29 @@ import org.jboss.logging.Logger;
  * AccessShape#heldPorts}), and adds it to the original owner's live service on its next update,
  * which the deployer queues at once. The original owner's own ACTIVE deployment then deletes the
  * row: nothing is taken any more.
+ *
+ * <p><b>An owner that is gone gets nothing back</b> (qits-3261). When the application a port was
+ * taken from has no standing deployment ({@link #STANDING}) — it was retired, or never deployed in
+ * this environment — the port is not given back. If the taker still publishes it, the port stays
+ * the taker's and the row stays, so an unwanted release of the retired owner still cannot take it.
+ * If the taker no longer publishes it, the row is deleted. The check runs at each settle, so it
+ * also repairs rows left by retirements before this rule.
  */
 @ApplicationScoped
 public class PublishOwners {
 
   private static final Logger LOG = Logger.getLogger(PublishOwners.class);
+
+  /** The statuses that mean an application is still deployed in a place, or about to be. */
+  static final Set<PdDeploymentStatus> STANDING =
+      Set.of(
+          PdDeploymentStatus.QUEUED,
+          PdDeploymentStatus.STARTING,
+          PdDeploymentStatus.ACTIVE,
+          PdDeploymentStatus.SCALED_TO_ZERO,
+          PdDeploymentStatus.GONE);
+
+  @Inject PdDeploymentRepository deployments;
 
   /** Records {@code application} as the holder of each port its {@code publishes} name. */
   public void record(
@@ -77,7 +98,9 @@ public class PublishOwners {
    *   <li>A port given back to it is deleted: this deployment published it again.
    *   <li>A port it took over and still takes over ({@code takesOverFrom} set and the port in
    *       {@code publishes}) stays its own; new ones are recorded.
-   *   <li>Any other port it took over is given back to the application it was taken from.
+   *   <li>Any other port it took over is given back to the application it was taken from, if that
+   *       application still stands. If not, the port stays its own while it publishes it, and the
+   *       row is deleted when it does not.
    * </ul>
    *
    * @return the applications something was given back to, each with its ports; empty for nearly
@@ -89,15 +112,16 @@ public class PublishOwners {
       return Map.of();
     }
     try {
-      Set<String> keys = new TreeSet<>();
-      if (takesOverFrom != null && publishes != null) {
+      Set<String> published = new TreeSet<>();
+      if (publishes != null) {
         for (String publish : publishes) {
           String key = portKey(publish);
           if (key != null) {
-            keys.add(key);
+            published.add(key);
           }
         }
       }
+      Set<String> keys = takesOverFrom == null ? Set.of() : published;
       Map<String, List<String>> givenBack =
           QuarkusTransaction.requiringNew()
               .call(
@@ -112,6 +136,19 @@ public class PublishOwners {
                       if (returned(row)) {
                         row.delete();
                         LOG.infof("%s publishes %s again itself", application, row.portKey);
+                      } else if (!keys.contains(row.portKey)
+                          && !standing(environmentId, row.yieldedBy)) {
+                        if (published.contains(row.portKey)) {
+                          LOG.infof(
+                              "%s keeps %s: %s, which it was taken from, is not deployed any more",
+                              application, row.portKey, row.yieldedBy);
+                        } else {
+                          LOG.infof(
+                              "%s no longer publishes %s, and %s, which it was taken from, is not"
+                                  + " deployed any more: the record is deleted",
+                              application, row.portKey, row.yieldedBy);
+                          row.delete();
+                        }
                       } else if (!keys.contains(row.portKey)) {
                         LOG.infof(
                             "%s no longer takes %s over: it goes back to %s",
@@ -132,6 +169,15 @@ public class PublishOwners {
       LOG.warnf(e, "Could not settle the ports %s holds", application);
       return Map.of();
     }
+  }
+
+  /**
+   * Whether {@code application} has a deployment in {@code environmentId} that still stands. A
+   * retired application's rows all say {@code DECOMMISSIONED}; one never deployed has none.
+   */
+  private boolean standing(String environmentId, String application) {
+    return deployments.listByApplication(application, environmentId).stream()
+        .anyMatch(row -> STANDING.contains(row.status));
   }
 
   /** Whether {@code row} is a port given back to its original owner. */
@@ -185,10 +231,11 @@ public class PublishOwners {
   }
 
   /**
-   * {@code application} was decommissioned in {@code environmentId}: every port it took over goes
-   * back to the application it was taken from ({@link #settle} with nothing taken over), and a
-   * port given back to it is forgotten. The original owner gets the port on its next update.
-   * Never throws.
+   * {@code application} was retired in {@code environmentId}: every port it took over goes back to
+   * the application it was taken from ({@link #settle} with nothing taken over), and a port given
+   * back to it is forgotten. The original owner gets the port on its next update; a row whose
+   * original owner is not deployed any more is deleted. Ports other applications took from it stay
+   * theirs. Never throws.
    */
   public void release(String environmentId, String application) {
     if (environmentId == null || application == null) {
