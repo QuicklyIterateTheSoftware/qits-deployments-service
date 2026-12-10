@@ -87,7 +87,7 @@
              (extract, ingest, the private server's psql) are built and run through it rather than
              through a hand-assembled argv, the owner's ruling of 2026-11-13. Published by
              qits-containers-javalib; no Quarkus and no CDI in it, so it is native-image neutral. -->
-        <qits.containers-driver.version>2026.1209.173751</qits.containers-driver.version>
+        <qits.containers-driver.version>2026.1210.152124</qits.containers-driver.version>
         <qits.telemetry-core.version>2026.1210.75731</qits.telemetry-core.version>
         <!-- qits-trust-core (epic qits-2524, qits-2633): TrustAnchors polls qits-certificates for the
              platform CA bundle, which every swarm service this deployer creates or updates receives
