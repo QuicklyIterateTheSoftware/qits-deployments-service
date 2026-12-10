@@ -2791,9 +2791,8 @@ public class DatabaseMoves {
   /**
    * Queue a redeploy of the version serving {@code application} in {@code tier} — found the way
    * the move door finds it ({@link #live}) — through {@link DeployService#redeploy}, the manual
-   * door's semantics, behind whatever the worker already holds. The egress secret hand-over's
-   * second step ({@link EgressSecretHandOvers}, qits-2523): the next update {@code --env-rm}s a
-   * setting the store no longer holds. A place with nothing serving is a {@link ConflictException}.
+   * door's semantics, behind whatever the worker already holds: the next update {@code --env-rm}s
+   * a setting the store no longer holds. A place with nothing serving is a {@link ConflictException}.
    *
    * @return the version queued
    */

@@ -33,8 +33,6 @@ public class EgressGrantPusher {
 
   @Inject EgressGrantClient client;
 
-  @Inject EgressSecretHandOvers handOvers;
-
   @Inject ProjectEgressGrants projects;
 
   @Inject EgressSecretRedeploys secretRedeploys;
@@ -50,14 +48,13 @@ public class EgressGrantPusher {
   /**
    * Re-read the projects' wrapper files when the poll interval has passed ({@link
    * ProjectEgressGrants#refreshIfDue}, qits-2659), build the table in force, read what qits-egress
-   * holds, and push when the versions differ; then run the secret hand-overs the table triggers
-   * ({@link EgressSecretHandOvers}), whatever the push answered, and the redeploys a changed
-   * qits-egress secret owes ({@link EgressSecretRedeploys}). Whether qits-egress now holds this
+   * holds, and push when the versions differ; then, whatever the push answered, the redeploys a
+   * changed qits-egress secret owes ({@link EgressSecretRedeploys}). Whether qits-egress now holds this
    * table (or a newer one). Never throws.
    *
    * <p><b>No push before the project listing has answered once</b>: a fresh process that could not
    * reach qits-projects would otherwise push a table without any project's routes, and revoke every
-   * agent's grants on an outage. The hand-overs still run.
+   * agent's grants on an outage. The owed redeploys still run.
    */
   public boolean reconcile() {
     try {
@@ -83,12 +80,6 @@ public class EgressGrantPusher {
           "egress grant table %d not pushed: the projects' grants were never read yet",
           table.version());
     }
-    try {
-      handOvers.apply(table);
-    } catch (RuntimeException e) {
-      LOG.warnf(e, "The egress secret hand-overs failed; the next pass tries again");
-    }
-    // After the hand-overs, which absorb a pending secret write into their own redeploy (qits-2666).
     try {
       secretRedeploys.settle();
     } catch (RuntimeException e) {

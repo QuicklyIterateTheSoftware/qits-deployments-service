@@ -685,7 +685,7 @@ WARN, not a refusal, and a runtime whose labels cannot be read is not checked.
 first application in `qits.deployments.swarm.private-edge.resolver-applications`
 (`qits-dns` alone since qits-3261) that has exactly one swarm service with one, then this
 process's own upstreams — or, when its resolv.conf names none besides the VIP, the upstreams
-derived from a running resolver edge's own `/etc/resolv.conf` (read with `docker cp`; no edge is
+derived from a running resolver's own `/etc/resolv.conf` (read with `docker cp`; no resolver is
 handed `--dns`, so it holds what the daemon gives a container), cached for a minute per VIP. All or
 nothing, as before — except that a VIP with no upstream from either now REFUSES a private create or
 recreate, leaving the live service untouched (qits-2586).
@@ -730,7 +730,7 @@ reason it gave nothing: `gets no private-edge resolver: …; resolver edges: [<e
   The same alignment runs on its own after a resolver's deployment moved the resolver VIP, so a
   deployer that restarted (and forgot what it deployed) still moves every private service.
 - **`GET /deployments/api/resolver-drift`** (read-only; agents and the desk may read it) lists every
-  private service that is not an edge, its live `--dns`, the list a deployment would hand it now,
+  private service that is not a resolver, its live `--dns`, the list a deployment would hand it now,
   and the verdict for its next deployment: `match`, `rolling`, `recreate`, `none` (no `--dns` at
   all), `unreadable`, or `unknown` (no wanted list; `why` says why).
 - **The other two readers must agree.** qits-containers' `PrivateEdgeResolver` (workspace
@@ -921,43 +921,13 @@ differ. A `409` means qits-egress holds a newer version — nothing to do. Any f
 never fails a deployment. `GET /deployments/api/egress-grants` stays the source of truth and the
 CLI's door.
 
-### The secret hand-over
-
-A credential an application held as its own setting moves to qits-egress once a route injecting it
-is in force, so the gateway holds the secret and the application no longer does. The moves are
-declared, one entry each, in `EgressSecretHandOvers.DECLARED` — a later move is another entry, not
-new code. There is one:
-
-| from (application, setting) | to (application, setting) | triggered by a route of | whose `secret` is |
-| --- | --- | --- | --- |
-| `qits-edge`, `QITS_EDGE_ACME_HETZNER_TOKEN` | `qits-egress`, `QITS_EGRESS_SECRET_HETZNER_DNS` | `qits-edge` | `HETZNER_DNS` |
-
-It runs with every reconcile above, on the deploy worker, after the table is built. For each entry
-and each tier whose table in force holds the trigger route, while the source `pd_setting` row
-exists:
-
-1. **one transaction** — the target row is inserted with the same value, `secret=true`,
-   `updated_by` `egress hand-over from <application>`, unless it already exists (an existing target
-   wins and is not overwritten); the source row is deleted;
-2. **after the commit** — both applications' live versions are redeployed
-   (`DatabaseMoves.queueRedeployOfLive`, `DeployService.redeploy`, the manual door's semantics):
-   `toApplication` so its next argv is rebuilt from the settings store and carries the moved secret
-   — a restart replaces the tasks on the unchanged swarm service spec and never rebuilds the argv,
-   so it would never carry it — and `fromApplication` so its update `--env-rm`s the moved key.
-
-One INFO line names the applications, the tier and the keys, never the value. Nothing moves while a
-deployment of either application in that tier is `QUEUED` or `STARTING`; the next pass tries again.
-Once the source row is gone the trigger never fires again. A failure is a WARN and the next pass
-retries (a redeploy that could not be queued after the commit is owed in memory); it never fails a
-deployment.
-
 ### A changed egress secret redeploys qits-egress
 
 qits-egress reads every `QITS_EGRESS_SECRET_*` once, at boot, and a setting reaches a container only
 through a deployment that rebuilds its argv. So when a setting of application `qits-egress` whose key
 starts with `QITS_EGRESS_SECRET_` is created, changed or deleted through `/deployments/api/settings`
 (`PUT`/`DELETE`), its **live version in that tier is redeployed** (qits-2666,
-`EgressSecretRedeploys`) — `DatabaseMoves.queueRedeployOfLive`, as the hand-over does, never a
+`EgressSecretRedeploys`) — `DatabaseMoves.queueRedeployOfLive`, never a
 restart, which would keep the old swarm spec and never carry the new value. qits-egress runs two
 replicas, start-first, one at a time, so the redeploy drops no call.
 
@@ -970,8 +940,8 @@ replicas, start-first, one at a time, so the redeploy drops no call.
 - **Owed**: a redeploy that cannot be queued is kept in memory and retried on the next tick. A tier
   qits-egress was never deployed in owes nothing — its first deployment reads the rows.
 - **Not triggered** by other applications' settings, by qits-egress keys outside the prefix, by a
-  `PUT` that restates the stored value and flag, or by the hand-over's own move, which redeploys
-  qits-egress itself and absorbs any write pending in that tier.
+  `PUT` that restates the stored value and flag. (The secret hand-over that moved qits-edge's
+  Hetzner token to qits-egress is gone with the edges, qits-3261.)
 
 One INFO line, `egress secret <KEY> changed in <tier>; redeploying qits-egress <live version>`
 (several keys comma-separated), never the value.
@@ -1040,9 +1010,8 @@ CDI beans, which attach the `qits` oidc client's bearer on every export — `qit
 is gone.
 
 **What every container is told about the idp** is `QITS_RESOURCE_IDP_URL=https://idp.qits.<domain>/idp`
-— with ONE exception: **qits-edge** is told the internal `http://<env>-qits-idp:8080/idp`. The edge
-is what every public address goes through, so its own idp dials stay on qits-net, and it reads that
-variable for its own oidc client. A deployment that would need the public address on a platform with
+for every application, with no exception: the edge that was told the internal address is retired
+(qits-3261). A deployment that would need the public address on a platform with
 no dotted domain is refused, naming `QITS_DOMAIN`.
 
 **No call can fall back to an internal address.** The deployer is `private` (qits-1980, qits-2119:

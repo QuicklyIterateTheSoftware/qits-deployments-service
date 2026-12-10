@@ -9,7 +9,7 @@ import org.junit.jupiter.api.Test;
 
 /**
  * The {@code QITS_RESOURCE_IDP_URL} every provisioned container is told (epic qits-428): the idp's
- * edge host on the platform's domain, the internal wire alias for qits-edge alone (E1), and a refusal
+ * host on the platform's domain for every application, and a refusal
  * naming {@code QITS_DOMAIN} when there is no dotted domain to derive it from. Plain JUnit over the
  * static derivation, the {@link RegistryHostTest} shape.
  */
@@ -37,17 +37,14 @@ class IdpUrlTest {
   }
 
   @Test
-  void theEdgeKeepsTheInternalAddress() {
+  void theEdgeHasNoInternalAddressAnyMore() {
+    // qits-3261: the edges are retired, so no application is told the idp's wire alias.
     assertEquals(
-        "http://dev-qits-idp:8080/idp",
+        "https://idp.qits.wohlben.eu/idp",
         ResourceProvisioning.idpUrl("qits-edge", "dev", Optional.of("wohlben.eu")));
-  }
-
-  @Test
-  void theEdgesInternalAddressNeedsNoDomain() {
-    assertEquals(
-        "http://prod-qits-idp:8080/idp",
-        ResourceProvisioning.idpUrl("qits-edge", "prod", Optional.empty()));
+    assertThrows(
+        ResourceException.class,
+        () -> ResourceProvisioning.idpUrl("qits-edge", "prod", Optional.empty()));
   }
 
   @Test

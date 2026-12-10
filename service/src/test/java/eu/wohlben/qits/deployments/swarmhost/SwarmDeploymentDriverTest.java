@@ -5102,10 +5102,11 @@ class SwarmDeploymentDriverTest {
   }
 
   @Test
-  void theEdgesThemselvesGetNoResolver() {
+  void theResolverApplicationsAndPublicServicesGetNoResolver() {
     SwarmDeploymentDriver driver = driverWithUpstreams();
     scriptPrivateEdge("10.231.0.5");
 
+    // The two private ones are this driver's resolver applications; the third is public.
     for (DeploymentDriver.ServiceSpec edge :
         List.of(
             shaped("qits-edge-private", "dev-qits-edge-private", DeploymentDriver.Exposure.PRIVATE),
@@ -5118,25 +5119,41 @@ class SwarmDeploymentDriverTest {
   }
 
   @Test
-  void theEdgeVariantsGetNoResolverOnceTheyAreNoResolver() {
-    // qits-3261: shipped, only qits-dns is a resolver; a variant still running is an edge by its
-    // name and must not be handed qits-dns, which would be a change of its own resolvers.
+  void anApplicationNamedLikeAnEdgeIsAnOrdinaryPrivateService() {
+    // qits-3261: the edges are retired, so no name is special any more. A private service called
+    // qits-edge-<something> resolves through qits-dns like every other one.
     SwarmDeploymentDriver driver = dnsFirstDriver();
     driver.resolverApplications = Optional.of(List.of("qits-dns"));
+    cli.script(
+        "network inspect --format {{.Id}} qits-private", result(0, PRIVATE_NET_ID + "\n"));
     scriptQitsDns("10.231.0.12");
-    // The network's id; the private edge's own answers are never asked.
-    scriptPrivateEdge("10.231.0.5");
 
-    for (String variant : List.of("qits-edge-private", "qits-edge-overlay", "qits-edge-next")) {
-      DeploymentDriver.ServiceSpec edge =
-          shaped(variant, "dev-" + variant, DeploymentDriver.Exposure.PRIVATE);
-      List<String> argv = driver.buildCreateArgv(edge, edge.wireAlias(), driver.collapse(edge));
-      assertEquals(List.of(), dnsArguments(argv, "--dns"), variant);
-      assertFalse(driver.wantsPrivateEdgeResolvers(edge), variant);
+    for (String name : List.of("qits-edge-private", "qits-edge-overlay", "qits-edge-next")) {
+      DeploymentDriver.ServiceSpec spec =
+          shaped(name, "dev-" + name, DeploymentDriver.Exposure.PRIVATE);
+      assertTrue(driver.wantsPrivateEdgeResolvers(spec), name);
+      List<String> argv = driver.buildCreateArgv(spec, spec.wireAlias(), driver.collapse(spec));
+      assertEquals("10.231.0.12", dnsArguments(argv, "--dns").get(0), name + " " + argv);
     }
-    DeploymentDriver.ServiceSpec other = exposed(DeploymentDriver.Exposure.PRIVATE);
-    List<String> argv = driver.buildCreateArgv(other, "dev-qits-gateway", driver.collapse(other));
-    assertEquals("10.231.0.12", dnsArguments(argv, "--dns").get(0), argv.toString());
+  }
+
+  @Test
+  void theUpstreamsAreDerivedFromTheResolverApplicationsAloneNeverFromTheEdge() {
+    // qits-3261: before, qits-edge's own resolv.conf was the last place asked.
+    SwarmDeploymentDriver driver = driver();
+    driver.resolverApplications = Optional.of(List.of("qits-dns"));
+    driver.resolvConf = resolvConf("nameserver 127.0.0.11\n").toString();
+    cli.script(
+        "service ls -q --filter label=qits.platform.deployments.app-name=qits-dns", result(0, ""));
+
+    SwarmDeploymentDriver.UpstreamDerivation derived =
+        driver.derivedUpstreams(
+            new SwarmDeploymentDriver.EdgeVip("10.231.0.12", null, false, "qits-dns"));
+
+    assertEquals(List.of(), derived.servers());
+    assertEquals(1, derived.misses().size(), derived.misses().toString());
+    assertTrue(derived.misses().get(0).startsWith("qits-dns:"), derived.misses().toString());
+    assertEquals(0, cli.count("app-name=qits-edge"), cli.calls.toString());
   }
 
   // --- qits-2304: the overlay edge is the preferred resolver -----------------------------------

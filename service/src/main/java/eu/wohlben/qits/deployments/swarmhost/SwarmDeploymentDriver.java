@@ -347,13 +347,6 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
   /** The comment line docker writes into a container's resolv.conf naming its upstream servers. */
   static final String EXT_SERVERS = "# ExtServers:";
 
-  /**
-   * The public edge's application name. It and its variants ({@code qits-edge-<variant>}) never
-   * get resolvers: the edge resolves the world for the world, and its variants resolve for
-   * themselves until they are retired (qits-3261).
-   */
-  static final String PUBLIC_EDGE_APPLICATION = "qits-edge";
-
   /** A docker object id as {@code network inspect} and {@code service ls -q} print one. */
   private static final Pattern DOCKER_ID = Pattern.compile("[0-9a-z]{1,128}");
 
@@ -3343,23 +3336,11 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
   }
 
   /**
-   * Whether this spec takes the private edge as resolver: {@code private}, and not an edge. An
-   * edge on the overlay would resolve through itself or its sibling, and the public edge resolves
-   * the world for the world — none of the three gets one.
+   * Whether this spec gets the resolver list: {@code private}, and not a resolver itself, which
+   * would resolve through itself. No name is special since the edges are retired (qits-3261).
    */
   boolean wantsPrivateEdgeResolvers(ServiceSpec spec) {
-    return spec.exposure() == Exposure.PRIVATE && !isEdge(spec);
-  }
-
-  private boolean isEdge(ServiceSpec spec) {
-    return isEdgeApplication(spec.applicationName()) || isResolverEdge(spec);
-  }
-
-  /** {@code qits-edge} or one of its variants, {@code qits-edge-<variant>}. */
-  static boolean isEdgeApplication(String application) {
-    return application != null
-        && (application.equals(PUBLIC_EDGE_APPLICATION)
-            || application.startsWith(PUBLIC_EDGE_APPLICATION + "-"));
+    return spec.exposure() == Exposure.PRIVATE && !isResolverEdge(spec);
   }
 
   /**
@@ -3481,7 +3462,6 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
       String application = service.label(APP_NAME_LABEL);
       if (application == null
           || edges.contains(application)
-          || isEdgeApplication(application)
           || Exposure.PUBLIC.wire().equals(service.label(EXPOSURE_LABEL))
           || Exposure.ISOLATED.wire().equals(service.label(EXPOSURE_LABEL))) {
         continue;
@@ -3700,9 +3680,8 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
    * #resolvConf} names none besides {@code edge}'s VIP — the deployer's own state once it resolves
    * through the private edge and docker wrote only the VIP into its {@code ExtServers}. No edge is
    * ever handed {@code --dns}, so each one's {@code /etc/resolv.conf} holds exactly what the daemon
-   * gives a container: the host's upstreams. Asked of the edge whose VIP was chosen first, then the
-   * other {@link #resolverApplications}, then {@link #PUBLIC_EDGE_APPLICATION}; the first that
-   * names one wins. Per edge: its one swarm service ({@code service ls -q --filter
+   * gives a container: the host's upstreams. Asked of the resolver whose VIP was chosen first, then the
+   * other {@link #resolverApplications}; the first that names one wins. Per edge: its one swarm service ({@code service ls -q --filter
    * label=<APP_NAME_LABEL>=<app>}), that service's NAME ({@code service inspect --format
    * {{.Spec.Name}}}, {@link #SERVICE_NAME_FORMAT}) — {@code service ls -q} answers a TRUNCATED
    * 12-character id, while the {@code com.docker.swarm.service.name} label swarm puts on every task
@@ -3735,9 +3714,6 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
       if (!applications.contains(application)) {
         applications.add(application);
       }
-    }
-    if (!applications.contains(PUBLIC_EDGE_APPLICATION)) {
-      applications.add(PUBLIC_EDGE_APPLICATION);
     }
     List<String> misses = new ArrayList<>();
     for (String application : applications) {
@@ -4455,11 +4431,9 @@ public class SwarmDeploymentDriver implements DeploymentDriver {
    */
   List<String> undeclaredCertificateMounts(ServiceSpec spec, String tlsVolume, List<String> live) {
     List<String> found = new ArrayList<>();
-    // An edge owns the volume: never touched here, whatever a snapshot read says.
+    // A resolver is never touched here, whatever a snapshot read says.
     String application = spec.applicationName();
-    if (application == null
-        || isEdgeApplication(application)
-        || resolverApplications().contains(application)) {
+    if (application == null || resolverApplications().contains(application)) {
       return found;
     }
     for (String line : live) {

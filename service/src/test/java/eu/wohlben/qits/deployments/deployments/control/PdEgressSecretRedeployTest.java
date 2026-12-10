@@ -62,7 +62,6 @@ class PdEgressSecretRedeployTest {
   @Inject FakeEgressGrantClient egress;
   @Inject DeployService deployService;
   @Inject EgressSecretRedeploys redeploys;
-  @Inject EgressSecretHandOvers handOvers;
   @Inject PdDeploymentRepository deployments;
 
   private String tier;
@@ -91,7 +90,6 @@ class PdEgressSecretRedeployTest {
   void restore() throws Exception {
     settle();
     redeploys.queueWith(null);
-    handOvers.declare(EgressSecretHandOvers.DECLARED);
   }
 
   @Test
@@ -220,29 +218,6 @@ class PdEgressSecretRedeployTest {
     settlePastDebounce();
 
     assertEquals(2, rows(EGRESS).size(), "the next tick queued it");
-    assertFalse(redeploys.owed().containsKey(tier));
-  }
-
-  @Test
-  void theHandOversOwnMoveQueuesNoExtraRedeploy() throws Exception {
-    String from = "egsecret-edge-" + token;
-    handOvers.declare(
-        List.of(
-            new EgressSecretHandOvers.HandOver(
-                from, "HO_EDGE_TOKEN", EGRESS, "QITS_EGRESS_SECRET_HO", from, "HETZNER_DNS")));
-    release(EGRESS, VERSION);
-    putSetting(from, "HO_EDGE_TOKEN", VALUE);
-    // A door write pending in the tier when the hand-over moves rides the hand-over's redeploy.
-    putSetting(EGRESS, SECRET, VALUE);
-
-    specs.scriptText(from, SpecSource.EGRESS_PATH, ROUTE);
-    release(from, VERSION);
-    assertEquals(2, rows(EGRESS).size(), "the hand-over redeployed qits-egress");
-
-    settlePastDebounce();
-    settlePastDebounce();
-
-    assertEquals(2, rows(EGRESS).size(), "no second redeploy");
     assertFalse(redeploys.owed().containsKey(tier));
   }
 

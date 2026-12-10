@@ -29,7 +29,7 @@ import org.jboss.logging.Logger;
  * a deployment that rebuilds its argv from the settings store. So when a setting of {@value
  * #APPLICATION} whose key starts with {@value #PREFIX} is created, changed or deleted, its live
  * version in that tier is redeployed — {@link DatabaseMoves#queueRedeployOfLive}, {@link
- * DeployService#redeploy}, exactly as {@link EgressSecretHandOvers} does. Never a restart ({@code
+ * DeployService#redeploy}. Never a restart ({@code
  * ApplicationScaling#restart}): it replaces the tasks on the unchanged swarm spec, so the new value
  * would never reach the container.
  *
@@ -38,9 +38,7 @@ import org.jboss.logging.Logger;
  * a lone row. The store's other writers each ride a deployment of the application they write
  * ({@code copyForRename} in the successor's cutover, {@code retireImageDefaults} after the
  * deployment that stopped stating the rows, {@code retire} for a decommissioned predecessor), so
- * there is nothing to redeploy. The hand-over writes through the repository and redeploys
- * qits-egress itself; it also calls {@link #absorbed}, so a door write pending in that tier rides
- * its redeploy rather than queueing a second one.
+ * there is nothing to redeploy.
  *
  * <p><b>When</b>: {@link #settle}, on the reconcile tick ({@link EgressGrantPusher#reconcile}, on the
  * deploy worker), once {@code qits.deployments.egress.secret-redeploy-debounce} (10 s) has passed
@@ -119,16 +117,6 @@ public class EgressSecretRedeploys {
           keys.add(key);
           return new Owed(Set.copyOf(keys), now);
         });
-  }
-
-  /**
-   * The hand-over queued a redeploy of {@code application} in {@code tier}: every write noted so far
-   * rides it, so nothing more is owed for them.
-   */
-  void absorbed(String application, String tier) {
-    if (APPLICATION.equals(application)) {
-      owed.remove(tier);
-    }
   }
 
   /** What is owed now, by tier — for the suite. */

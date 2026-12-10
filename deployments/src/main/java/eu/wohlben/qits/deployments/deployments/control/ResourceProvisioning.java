@@ -87,17 +87,8 @@ public class ResourceProvisioning {
 
   static final String IDP_RESOURCE_TYPE = "idp-client";
 
-  /** The application the idp deploys under, and the port it listens on inside qits-net. */
+  /** The application the idp deploys under. */
   static final String IDP_APPLICATION = "qits-idp";
-
-  static final int IDP_PORT = 8080;
-
-  /**
-   * The one application told the idp's INTERNAL address (epic qits-428, exception E1): the edge's
-   * own idp dials stay on qits-net — it is the thing every public address goes through, so it cannot
-   * reach the idp through itself — and it reads {@code QITS_RESOURCE_IDP_URL} for its oidc client.
-   */
-  static final String EDGE_APPLICATION = "qits-edge";
 
   /** 128 bits, hex — argv-safe, URL-safe, and it needs no quoting in a SQL string literal. */
   private static final int PASSWORD_BYTES = 16;
@@ -1135,9 +1126,7 @@ public class ResourceProvisioning {
    * the plane-era {@code http://qits-platform-idp:8080/idp}. The platform project {@code qits}
    * carries no environment label, so the tier no longer enters the address at all.
    *
-   * <p><b>One exception, and it is the edge (E1).</b> {@code qits-edge} keeps the internal {@code
-   * http://<tier>-qits-idp:8080/idp}: its idp dials stay on qits-net — the edge cannot reach the idp
-   * through itself — and it reads this same variable for its own oidc client.
+   * <p>No exception: the edge, which was told the internal address, is retired (qits-3261).
    *
    * <p><b>No dotted domain, no address, and the deployment is refused</b> naming {@code QITS_DOMAIN}.
    * A domain-less platform cannot exist any more — every public address is composed from it — so
@@ -1145,13 +1134,6 @@ public class ResourceProvisioning {
    * dot ({@code localhost}) is a clone, not an installation anything could be reached on.
    */
   static String idpUrl(String applicationName, String environmentName, Optional<String> domain) {
-    if (EDGE_APPLICATION.equals(applicationName)) {
-      return "http://"
-          + PdNetworks.alias(environmentName, IDP_APPLICATION)
-          + ":"
-          + IDP_PORT
-          + "/idp";
-    }
     String stated = domain.map(String::strip).orElse("");
     if (stated.isEmpty() || !stated.contains(".")) {
       throw new ResourceException(
