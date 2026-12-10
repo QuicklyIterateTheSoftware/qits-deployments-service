@@ -4435,7 +4435,7 @@ class SwarmDeploymentDriverTest {
     return exposed(DeploymentDriver.Exposure.ISOLATED)
         .withResources(List.of(CERTIFICATE))
         .withAccess(
-            new AccessShape(AccessShape.Ingress.EDGE, true, true, false, null)
+            new AccessShape(AccessShape.Ingress.UNSET, true, true, false, null)
                 .withCertificateReload(AccessShape.CertificateReload.RESTART)
                 .withServedHosts(List.of("public.qits.wohlben.eu")));
   }
@@ -7279,7 +7279,7 @@ class SwarmDeploymentDriverTest {
     DeploymentDriver.ServiceSpec spec =
         spec(DeploymentDriver.UpdateOrder.START_FIRST, List.of(CERTIFICATE))
             .withAccess(
-                new AccessShape(AccessShape.Ingress.EDGE, true, false, false, null)
+                new AccessShape(AccessShape.Ingress.UNSET, true, false, false, null)
                     .withCertificateReload(AccessShape.CertificateReload.RESTART)
                     .withServedHosts(List.of("gateway.qits.wohlben.eu")));
 
@@ -7325,7 +7325,7 @@ class SwarmDeploymentDriverTest {
       List<DeploymentDriver.ResourceBinding> resources, List<String> hosts) {
     return spec(DeploymentDriver.UpdateOrder.START_FIRST, resources)
         .withAccess(
-            new AccessShape(AccessShape.Ingress.EDGE, true, false, false, null)
+            new AccessShape(AccessShape.Ingress.UNSET, true, false, false, null)
                 .withCertificateReload(AccessShape.CertificateReload.RESTART)
                 .withServedHosts(hosts));
   }
@@ -7463,7 +7463,7 @@ class SwarmDeploymentDriverTest {
                 List.of(CERTIFICATE),
                 base.volumes())
             .withAccess(
-                new AccessShape(AccessShape.Ingress.EDGE, true, false, false, null)
+                new AccessShape(AccessShape.Ingress.UNSET, true, false, false, null)
                     .withCertificateReload(AccessShape.CertificateReload.RESTART)
                     .withServedHosts(List.of("gateway.qits.wohlben.eu")));
 
@@ -7521,7 +7521,7 @@ class SwarmDeploymentDriverTest {
   void aMemoryServiceIsLabelledSoAndStillHandedTheCertificate() {
     // qits-3258: the label tells the rollout to leave it alone; it still boots from the secrets.
     SwarmDeploymentDriver driver = driver();
-    AccessShape tls = new AccessShape(AccessShape.Ingress.EDGE, true, false, false, null);
+    AccessShape tls = new AccessShape(AccessShape.Ingress.UNSET, true, false, false, null);
     DeploymentDriver.ServiceSpec memory =
         spec(DeploymentDriver.UpdateOrder.START_FIRST, List.of(CERTIFICATE))
             .withAccess(tls.withCertificateReload(AccessShape.CertificateReload.MEMORY));
@@ -7545,7 +7545,7 @@ class SwarmDeploymentDriverTest {
     SwarmDeploymentDriver driver = driver();
     DeploymentDriver.ServiceSpec unset =
         spec(DeploymentDriver.UpdateOrder.START_FIRST, List.of(CERTIFICATE))
-            .withAccess(new AccessShape(AccessShape.Ingress.EDGE, true, false, false, null));
+            .withAccess(new AccessShape(AccessShape.Ingress.UNSET, true, false, false, null));
 
     List<String> argv = driver.buildCreateArgv(unset, "dev-qits-gateway", driver.collapse(unset));
 
@@ -7592,7 +7592,7 @@ class SwarmDeploymentDriverTest {
                     "-----BEGIN CERTIFICATE-----\nchain\n-----END CERTIFICATE-----\n",
                     PRIVATE_KEY_PEM,
                     serial)))
-        .withAccess(new AccessShape(AccessShape.Ingress.EDGE, true, false, false, null));
+        .withAccess(new AccessShape(AccessShape.Ingress.UNSET, true, false, false, null));
   }
 
   @Test
@@ -7711,7 +7711,7 @@ class SwarmDeploymentDriverTest {
     return spec(
             DeploymentDriver.UpdateOrder.STOP_FIRST,
             List.of(DeploymentDriver.ResourceBinding.heldCertificate(serial)))
-        .withAccess(new AccessShape(AccessShape.Ingress.EDGE, true, false, false, null));
+        .withAccess(new AccessShape(AccessShape.Ingress.UNSET, true, false, false, null));
   }
 
   @Test
@@ -7820,7 +7820,7 @@ class SwarmDeploymentDriverTest {
   @Test
   void anUpdateWithoutAFetchedCertificateKeepsTheSerialLabel() {
     DeploymentDriver.ServiceSpec without =
-        spec().withAccess(new AccessShape(AccessShape.Ingress.EDGE, true, false, false, null));
+        spec().withAccess(new AccessShape(AccessShape.Ingress.UNSET, true, false, false, null));
     List<String> absent = SwarmDeploymentDriver.absentLabels(without);
     assertFalse(absent.contains(DeploymentDriver.CERTIFICATE_SERIAL_LABEL), absent.toString());
     assertTrue(absent.contains(DeploymentDriver.CERTIFICATE_RELOAD_LABEL), absent.toString());

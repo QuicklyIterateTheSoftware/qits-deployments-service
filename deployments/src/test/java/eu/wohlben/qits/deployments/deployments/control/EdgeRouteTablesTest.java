@@ -248,7 +248,7 @@ class EdgeRouteTablesTest {
   @Test
   void onlyAPrivateRoutedServiceOnTheEdgeDependsOnThePrivateEdge() {
     var routed = new DeploymentDriver.RouteLabels(List.of("x"), List.of("/x"), 0, null, null);
-    var edge = AccessShape.Ingress.EDGE;
+    var edge = AccessShape.Ingress.UNSET;
     var priv = DeploymentDriver.Exposure.PRIVATE;
 
     assertTrue(DeployService.servedOnlyByThePrivateEdge("qits-x", priv, edge, routed));

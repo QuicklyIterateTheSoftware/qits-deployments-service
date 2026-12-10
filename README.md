@@ -94,7 +94,7 @@ inherit_settings: QITS_EDGE_ACME_EMAIL   # variant file only: the main applicati
 routes: /artifacts,/artifacts/api    # optional public path prefixes, ordered
 upstream_port: 8080                  # default; target port behind every declared route
 navigation: Artifacts:3              # optional label:positive-position for the first route
-ingress: direct                      # default edge; direct = qits-dns answers its names with its own VIP; needs tls: wildcard
+ingress: direct                      # the only value: qits-dns answers its names with its own VIP; needs tls: wildcard
 tls: wildcard                        # the service serves TLS itself: the certificate as swarm secrets
 public_name: true                    # qits-public only: qits-dns writes its host as a public name
 dns_resolver: true                   # the service IS a resolver (qits-dns): never handed --dns
@@ -106,8 +106,10 @@ certificate_reload: restart          # needs tls: wildcard; memory: the service 
 **The direct-access keys** (qits-3256 .. qits-3262). Each is absent in every file before them, and
 then nothing changes.
 
-- `ingress: edge|direct` travels as the label `qits.platform.deployments.ingress` and as
-  `DeploymentActive.ingress`, both absent for `edge`. `direct` without `tls: wildcard` is refused.
+- `ingress: direct` travels as the label `qits.platform.deployments.ingress` and as
+  `DeploymentActive.ingress`. Without the key both are absent, and qits-dns answers no name with
+  the service. `direct` without `tls: wildcard` is refused. `ingress: edge` is refused too: the
+  edges are retired (qits-3261). No repository declares it.
 - `tls: wildcard` hands the service the public certificate from qits-certificates (below) and
   labels it `qits.platform.deployments.tls=wildcard`. No volume is mounted (qits-3261). An update
   removes, by a rolling `--mount-rm`, the mount of `qits-edge-letsencrypt` at `/run/qits/tls` that

@@ -6,10 +6,10 @@ package eu.wohlben.qits.deployments.deployments.control;
  * file without them, and it changes nothing.
  *
  * <ul>
- *   <li>{@code ingress} — {@link Ingress#EDGE} (default): the edges route its names. {@link
- *       Ingress#DIRECT}: qits-dns answers its names with the service's own VIP (qits-3260). It
- *       travels as the swarm label {@code qits.platform.deployments.ingress} and as {@code
- *       DeploymentActive.ingress}, both absent when {@code edge}.
+ *   <li>{@code ingress} — {@link Ingress#DIRECT}: qits-dns answers its names with the service's
+ *       own VIP (qits-3260). It travels as the swarm label {@code qits.platform.deployments.ingress}
+ *       and as {@code DeploymentActive.ingress}. {@link Ingress#UNSET}: the key is absent, and both
+ *       are absent too. {@code edge} is refused since the edges are retired (qits-3261).
  *   <li>{@code tlsWildcard} — {@code tls: wildcard}: the service serves TLS on 443 itself. The
  *       deployer mounts the platform certificate read-only at {@code /run/qits/tls} and sets {@code
  *       QITS_TLS_CERT_FILE} and {@code QITS_TLS_KEY_FILE}. {@code ingress: direct} needs it.
@@ -58,7 +58,7 @@ public record AccessShape(
     String takesHostFrom) {
 
   /** A file that names none of the keys. */
-  public static final AccessShape NONE = new AccessShape(Ingress.EDGE, false, false, false, null);
+  public static final AccessShape NONE = new AccessShape(Ingress.UNSET, false, false, false, null);
 
   /** The file's keys alone: no port yielded. */
   public AccessShape(
@@ -96,7 +96,7 @@ public record AccessShape(
     yieldedPorts = yieldedPorts == null ? java.util.Set.of() : java.util.Set.copyOf(yieldedPorts);
     heldPorts = heldPorts == null ? java.util.Set.of() : java.util.Set.copyOf(heldPorts);
     servedHosts = servedHosts == null ? java.util.List.of() : java.util.List.copyOf(servedHosts);
-    ingress = ingress == null ? Ingress.EDGE : ingress;
+    ingress = ingress == null ? Ingress.UNSET : ingress;
     certificateReload = certificateReload == null ? CertificateReload.UNSET : certificateReload;
     takesOverPublishesFrom =
         takesOverPublishesFrom == null || takesOverPublishesFrom.isBlank()
@@ -115,9 +115,9 @@ public record AccessShape(
     return tlsWildcard && certificateReload == CertificateReload.MEMORY;
   }
 
-  /** {@code ingress} as {@code DeploymentActive} carries it: null for {@code edge}. */
+  /** {@code ingress} as {@code DeploymentActive} carries it: null when unset. */
   public String ingressWire() {
-    return ingress == Ingress.EDGE ? null : ingress.wire();
+    return ingress.wire();
   }
 
   /** {@code publicName} as {@code DeploymentActive} carries it: null for false. */
@@ -204,10 +204,11 @@ public record AccessShape(
     }
   }
 
-  /** Who routes a service's names. */
+  /** Who answers a service's names: qits-dns, with the service's own VIP, or nobody. */
   public enum Ingress {
-    EDGE("edge"),
-    DIRECT("direct");
+    DIRECT("direct"),
+    /** The key is absent: qits-dns answers no name with this service. */
+    UNSET(null);
 
     private final String wire;
 
@@ -219,17 +220,15 @@ public record AccessShape(
       return wire;
     }
 
-    /** The value for a wire or label spelling; null and blank are {@link #EDGE}, unknown is null. */
+    /**
+     * The value for a wire or label spelling; null and blank are {@link #UNSET}, anything else but
+     * {@code direct} is null. {@code edge} too: the edges are retired (qits-3261).
+     */
     public static Ingress of(String value) {
       if (value == null || value.isBlank()) {
-        return EDGE;
+        return UNSET;
       }
-      for (Ingress candidate : values()) {
-        if (candidate.wire.equals(value.strip())) {
-          return candidate;
-        }
-      }
-      return null;
+      return DIRECT.wire.equals(value.strip()) ? DIRECT : null;
     }
   }
 }

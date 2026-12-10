@@ -52,7 +52,7 @@ import java.util.regex.Pattern;
  * navigation: Artifacts:3              # the one-entry predecessor of the key above, kept forever
  * api-docs: /artifacts/q/swagger-ui    # optional; where the browsable API document lives
  * deploy_branches: environment/prod    # RETIRED, accepted and ignored — see below
- * ingress: direct                      # default edge; direct = qits-dns answers the service's VIP
+ * ingress: direct                      # the only value: qits-dns answers the service's VIP
  * tls: wildcard                        # the service serves TLS on 443 with the platform certificate
  * public_name: true                    # default false; qits-dns writes the host as a public name
  * dns_resolver: true                   # default false; the service IS a resolver, never given --dns
@@ -773,7 +773,7 @@ public final class DeploymentSpecParser {
     String host = null;
     List<NavigationEntry> navigationEntries = List.of();
     String apiDocs = null;
-    AccessShape.Ingress ingress = AccessShape.Ingress.EDGE;
+    AccessShape.Ingress ingress = AccessShape.Ingress.UNSET;
     boolean tlsWildcard = false;
     boolean publicName = false;
     boolean dnsResolver = false;
@@ -990,7 +990,7 @@ public final class DeploymentSpecParser {
                   ? ALIASES + "` (it is on no network to be named on)"
                   : !resources.isEmpty()
                       ? RESOURCES + "` (it can reach no database and no idp)"
-                      : ingress != AccessShape.Ingress.EDGE
+                      : ingress != AccessShape.Ingress.UNSET
                           ? INGRESS + "` (it has no address for qits-dns to answer)"
                           : dnsResolver ? DNS_RESOLVER + "` (no service can reach it)" : null;
       if (needsANetwork != null) {
@@ -2647,9 +2647,23 @@ public final class DeploymentSpecParser {
 
   /** {@code ingress}: {@code edge} or {@code direct}. */
   private static AccessShape.Ingress ingress(String value, String source, int line) {
+    if ("edge".equals(value)) {
+      throw error(
+          source,
+          line,
+          "`"
+              + INGRESS
+              + ": edge` is retired: no edge routes a name any more (qits-3261). Declare `"
+              + INGRESS
+              + ": direct` with `"
+              + TLS
+              + ": "
+              + TLS_WILDCARD
+              + "`, or drop the line");
+    }
     AccessShape.Ingress parsed = value.isBlank() ? null : AccessShape.Ingress.of(value);
     if (parsed == null) {
-      throw error(source, line, "`" + INGRESS + "` must be `edge` or `direct`, got: " + value);
+      throw error(source, line, "`" + INGRESS + "` must be `direct`, got: " + value);
     }
     return parsed;
   }

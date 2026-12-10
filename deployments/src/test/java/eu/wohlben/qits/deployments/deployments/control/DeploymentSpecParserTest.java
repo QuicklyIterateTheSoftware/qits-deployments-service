@@ -1840,7 +1840,7 @@ class DeploymentSpecParserTest {
   // --- the direct-access keys (qits-3260, qits-3262) ---------------------------------------------
 
   @Test
-  void aFileWithoutTheAccessKeysIsRoutedByTheEdge() {
+  void aFileWithoutTheAccessKeysHasNoIngress() {
     assertEquals(AccessShape.NONE, parse("").access());
     assertEquals(AccessShape.NONE, parse("routes: /ci\n").access());
     assertNull(parse("").access().ingressWire());
@@ -1857,10 +1857,19 @@ class DeploymentSpecParserTest {
     assertEquals("direct", access.ingressWire());
     assertEquals(Boolean.TRUE, access.publicNameWire());
 
-    AccessShape edge = parse("ingress: edge\ntls: wildcard\n").access();
-    assertEquals(AccessShape.Ingress.EDGE, edge.ingress());
-    assertNull(edge.ingressWire(), "edge is the default and travels as nothing");
-    assertTrue(edge.tlsWildcard(), "release A: TLS served, the name still on the edge");
+    AccessShape tlsOnly = parse("tls: wildcard\n").access();
+    assertEquals(AccessShape.Ingress.UNSET, tlsOnly.ingress());
+    assertNull(tlsOnly.ingressWire(), "no ingress travels as nothing");
+  }
+
+  @Test
+  void ingressEdgeIsRefusedNowThatTheEdgesAreRetired() {
+    // qits-3261: no edge routes a name any more, so `direct` is the only ingress.
+    String message = messageOf("routes: /ci\ningress: edge\ntls: wildcard\n");
+    assertTrue(message.contains("line 2"), message);
+    assertTrue(message.contains("`ingress: edge` is retired"), message);
+    assertTrue(message.contains("`ingress: direct`"), message);
+    assertNull(AccessShape.Ingress.of("edge"), "a label saying edge is no ingress either");
   }
 
   @Test
@@ -1900,11 +1909,11 @@ class DeploymentSpecParserTest {
 
   @Test
   void theAccessKeysTakeOnlyTheirWords() {
-    assertTrue(messageOf("ingress: tunnel\n").contains("`ingress` must be `edge` or `direct`"));
-    assertTrue(messageOf("ingress:\n").contains("`ingress` must be `edge` or `direct`"));
+    assertTrue(messageOf("ingress: tunnel\n").contains("`ingress` must be `direct`"));
+    assertTrue(messageOf("ingress:\n").contains("`ingress` must be `direct`"));
     assertTrue(messageOf("tls: letsencrypt\n").contains("`tls` must be `wildcard`"));
     assertTrue(messageOf("public_name: yes\n").contains("`public_name` must be `true` or `false`"));
-    assertTrue(messageOf("ingress: edge\ningress: edge\n").contains("duplicate key `ingress`"));
+    assertTrue(messageOf("ingress: direct\ningress: direct\n").contains("duplicate key `ingress`"));
   }
 
   @Test

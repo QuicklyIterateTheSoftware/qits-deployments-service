@@ -4069,7 +4069,7 @@ public class DeployService implements ReleaseAnnouncements {
       AccessShape.Ingress ingress,
       DeploymentDriver.RouteLabels routing) {
     return exposure == DeploymentDriver.Exposure.PRIVATE
-        && (ingress == null || ingress == AccessShape.Ingress.EDGE)
+        && (ingress == null || ingress == AccessShape.Ingress.UNSET)
         && routing != null
         && !routing.routes().isEmpty()
         && !EdgeRouteTables.isEdgeApplication(application);
