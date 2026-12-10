@@ -186,9 +186,17 @@ then nothing changes.
   ports it takes over now. A port it no longer takes over — the key is gone, or the port is — is
   given back: the row names the original owner, and the deployer queues a redeploy of that owner at
   its live version. The owner's ACTIVE deployment then deletes the row. So the gateway's standby
-  deploy frees 47812 and the edge gets it back with no step by hand. An owner not deployed in that
-  tier gets the port at its next deployment. A decommission of the taker gives its ports back too,
-  but queues no redeploy: the owner gets them at its next deployment.
+  deploy frees 47812 and the edge gets it back with no step by hand. A decommission or retirement
+  of the taker gives its ports back too, but queues no redeploy: the owner gets them at its next
+  deployment.
+
+  **An owner that is gone gets nothing back** (qits-3261). If the original owner has no deployment
+  that stands (QUEUED, STARTING, ACTIVE, SCALED_TO_ZERO or GONE) in that tier — it was retired, or
+  never deployed there — the port is not given back. While the taker still publishes it, it stays
+  the taker's, with or without the key, and the row stays, so a stray release of the old owner
+  cannot take it. When the taker stops publishing it, the row is deleted. The check runs at every
+  deployment, so it also repairs rows left by earlier retirements: the gateway may drop
+  `takes_over_publishes_from: qits-edge-private` and keep 47812.
 
 - **Published ports follow the spec on every update** (2026-12-07). An update reads the live ports
   and makes them exactly what a create would publish: a live port nothing declares goes, a declared

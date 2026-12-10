@@ -312,13 +312,99 @@ public class PdDirectAccessDeployTest {
         "publishes: 47813:47813/udp\npublish_mode: host\nupdate_order: stop-first\n"
             + "takes_over_publishes_from: repo-drop-edge\n");
     postRelease("run-drop-2", "repo-drop-gw", "2026.1207.120001");
-    // The original owner was never deployed here: nothing to redeploy, the row waits for it.
+    // The original owner was never deployed here (qits-3261): nobody gets the dropped port back,
+    // so its record goes. The port the taker still takes over stays its own.
     awaitSettled(environmentId, 2, "ACTIVE");
-    assertEquals(
-        Map.of("47812/udp", "repo-drop-edge", "47813/udp", "repo-drop-gw"),
-        owners.ownersIn(environmentId));
+    assertEquals(Map.of("47813/udp", "repo-drop-gw"), owners.ownersIn(environmentId));
     assertEquals(Set.of("47813/udp"), owners.takenFrom(environmentId, "repo-drop-edge"));
-    assertEquals(Set.of("47812/udp"), owners.heldBy(environmentId, "repo-drop-edge"));
+    assertEquals(Set.of(), owners.heldBy(environmentId, "repo-drop-edge"));
+  }
+
+  @Test
+  public void aTakerKeepsAPortTakenFromARetiredOwner() {
+    // qits-3261: qits-edge-private was retired after the gateway took 47812/udp from it.
+    String environmentId = takenThenOwnerRetired("ports-retired", 47816);
+
+    // The taker deploys again, still naming the retired owner.
+    script(
+        "repo-retired-gw",
+        "update_order: stop-first\npublishes: 47816:47816/udp\npublish_mode: host\n"
+            + "takes_over_publishes_from: repo-retired-edge\n");
+    postRelease("run-retired-3", "repo-retired-gw", "2026.1210.100002");
+    awaitSettled(environmentId, 3, "ACTIVE");
+
+    DeploymentDriver.ServiceSpec last = driver.applied().getLast();
+    assertEquals("repo-retired-gw", last.applicationName());
+    assertEquals(List.of("47816:47816/udp"), last.shape().publishes());
+    assertEquals(Map.of("47816/udp", "repo-retired-gw"), owners.ownersIn(environmentId));
+  }
+
+  @Test
+  public void aTakerThatDropsTheKeyAfterItsOwnerRetiredKeepsThePublish() {
+    String environmentId = takenThenOwnerRetired("ports-dropkey", 47817);
+
+    // The taker drops `takes_over_publishes_from` but still publishes the port.
+    script("repo-dropkey-gw", "update_order: stop-first\npublishes: 47817:47817/udp\npublish_mode: host\n");
+    postRelease("run-dropkey-3", "repo-dropkey-gw", "2026.1210.100002");
+    awaitSettled(environmentId, 3, "ACTIVE");
+
+    List<DeploymentDriver.ServiceSpec> applied = driver.applied();
+    DeploymentDriver.ServiceSpec last = applied.getLast();
+    assertEquals("repo-dropkey-gw", last.applicationName(), "the retired owner is not redeployed");
+    assertEquals(List.of("47817:47817/udp"), last.shape().publishes(), "the publish is kept");
+    assertEquals(
+        Map.of("47817/udp", "repo-dropkey-gw"),
+        owners.ownersIn(environmentId),
+        "the port is the taker's own; the record still keeps a returning owner off it");
+
+    // The next deployment of the taker keeps it too.
+    postRelease("run-dropkey-4", "repo-dropkey-gw", "2026.1210.100003");
+    awaitSettled(environmentId, 4, "ACTIVE");
+    assertEquals(List.of("47817:47817/udp"), driver.applied().getLast().shape().publishes());
+    assertEquals(Map.of("47817/udp", "repo-dropkey-gw"), owners.ownersIn(environmentId));
+
+    // Retiring the taker forgets the record: nobody is left to give the port to.
+    retire(environmentId, "repo-dropkey-gw");
+    assertEquals(Map.of(), owners.ownersIn(environmentId));
+  }
+
+  /**
+   * {@code repo-<prefix>-edge} publishes {@code port}, {@code repo-<prefix>-gw} takes it over, and
+   * the edge is then retired through the retire API. The tier holds two deployment rows after.
+   */
+  private String takenThenOwnerRetired(String name, int port) {
+    String prefix = name.substring("ports-".length());
+    String edge = "repo-" + prefix + "-edge";
+    String gw = "repo-" + prefix + "-gw";
+    String publish = port + ":" + port + "/udp";
+    String environmentId = createEnvironment(name);
+    script(edge, "update_order: stop-first\npublishes: " + publish + "\npublish_mode: host\n");
+    postRelease("run-" + prefix + "-1", edge, "2026.1210.100000");
+    awaitSettled(environmentId, 1, "ACTIVE");
+    script(
+        gw,
+        "update_order: stop-first\npublishes: " + publish + "\npublish_mode: host\n"
+            + "takes_over_publishes_from: " + edge + "\n");
+    postRelease("run-" + prefix + "-2", gw, "2026.1210.100001");
+    awaitSettled(environmentId, 2, "ACTIVE");
+    assertEquals(Map.of(port + "/udp", gw), owners.ownersIn(environmentId));
+
+    retire(environmentId, edge);
+    return environmentId;
+  }
+
+  private void retire(String environmentId, String application) {
+    given()
+        .header("Authorization", SuiteBearers.bearer("pd-operator", "qits:admin"))
+        .when()
+        .post("/deployments/api/applications/" + environmentId + ":" + application + "/retire")
+        .then()
+        .statusCode(202);
+    try {
+      deployService.awaitIdle();
+    } catch (Exception e) {
+      throw new IllegalStateException("the deploy worker did not drain", e);
+    }
   }
 
   @Test

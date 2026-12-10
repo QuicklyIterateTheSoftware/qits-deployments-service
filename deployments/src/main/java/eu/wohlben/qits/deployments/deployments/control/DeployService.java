@@ -5438,6 +5438,8 @@ public class DeployService implements ReleaseAnnouncements {
           "Retired %s in %s, asked for by %s: nothing deploys under this name any more, and its"
               + " databases are kept",
           predecessor, retirement.environmentName(), retirement.actor());
+      // The host ports it took over go back, or are forgotten (qits-3261). Never throws.
+      publishOwners.release(retirement.environmentId(), predecessor);
     }
     return true;
   }
