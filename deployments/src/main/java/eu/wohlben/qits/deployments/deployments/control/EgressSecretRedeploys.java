@@ -57,7 +57,7 @@ public class EgressSecretRedeploys {
   private static final Logger LOG = Logger.getLogger(EgressSecretRedeploys.class);
 
   /** The application whose secrets this watches. */
-  static final String APPLICATION = "qits-egress";
+  static final String APPLICATION = "qits-egress-goservice";
 
   /** The keys that are its secrets. */
   static final String PREFIX = "QITS_EGRESS_SECRET_";
