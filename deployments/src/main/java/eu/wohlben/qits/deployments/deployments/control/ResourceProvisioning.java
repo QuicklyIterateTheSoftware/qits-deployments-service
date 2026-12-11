@@ -89,6 +89,8 @@ public class ResourceProvisioning {
 
   /** The application the idp deploys under. */
   static final String IDP_APPLICATION = "qits-idp";
+  static final java.util.Set<String> IDP_APPLICATIONS =
+      java.util.Set.of("qits-idp", "qits-idp-goservice");
 
   /** 128 bits, hex — argv-safe, URL-safe, and it needs no quoting in a SQL string literal. */
   private static final int PASSWORD_BYTES = 16;
@@ -898,7 +900,7 @@ public class ResourceProvisioning {
     // after one — must not ask the stopped idp about it, or the deploy that would start idp again
     // can never get past its own provisioning. A stored row for the derived client is the answer
     // the presence check would give on the no-op arm, so it is used as it is.
-    if (IDP_APPLICATION.equals(applicationName) && stored != null) {
+    if (IDP_APPLICATIONS.contains(applicationName) && stored != null) {
       LOG.infof(
           "Resource %s of %s (%s) is the idp client %s, stored — idp's own client is not asked of"
               + " idp",

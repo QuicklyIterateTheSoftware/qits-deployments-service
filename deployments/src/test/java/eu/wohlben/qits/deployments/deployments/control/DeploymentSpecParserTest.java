@@ -2008,6 +2008,11 @@ class DeploymentSpecParserTest {
         messageOf(direct + "host: idp\ntakes_host_from: qits-x\n").contains("never allowed"));
     assertTrue(
         messageOf(direct + "host: login\ntakes_host_from: qits-idp\n").contains("never allowed"));
+    assertEquals(
+        "qits-idp",
+        parse("application: qits-idp-goservice\n" + direct + "host: idp\ntakes_host_from: qits-idp\n")
+            .access()
+            .takesHostFrom());
     assertTrue(
         messageOf("application: qits-a\n" + direct + "host: a\ntakes_host_from: qits-a\n")
             .contains("names the application itself"));

@@ -114,7 +114,7 @@
         <qits.idp-golden-masters.version>2026.1209.123506</qits.idp-golden-masters.version>
         <qits.githost-golden-masters.version>2026.1210.192612</qits.githost-golden-masters.version>
         <qits.artifacts-goservice-golden-masters.version>2026.1210.113845</qits.artifacts-goservice-golden-masters.version>
-        <qits.egress-golden-masters.version>2026.1130.155946</qits.egress-golden-masters.version>
+        <qits.egress-golden-masters.version>2026.1211.93816</qits.egress-golden-masters.version>
         <qits.certificates-golden-masters.version>2026.1211.95247</qits.certificates-golden-masters.version>
         <qits.projects-golden-masters.version>2026.1209.200940</qits.projects-golden-masters.version>
         <!-- THE CONSUMER PACTS ConsumerPactVerificationTest verifies (qits-1149): one jar per consumer

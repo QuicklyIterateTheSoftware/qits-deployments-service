@@ -48,6 +48,9 @@ public class HttpHoldIssueDesk implements HoldIssueDesk {
   @ConfigProperty(name = "qits.deployments.projects.url")
   String url;
 
+  @ConfigProperty(name = "qits.deployments.release.url")
+  Optional<String> releaseUrl = Optional.empty();
+
   @ConfigProperty(name = "qits.deployments.projects.timeout-seconds")
   long timeoutSeconds;
 
@@ -83,7 +86,7 @@ public class HttpHoldIssueDesk implements HoldIssueDesk {
             + segment(repoId)
             + "/release-requests/"
             + segment(releaseRequestQualifiedId);
-    HttpResponse<String> response = send("GET", path, null);
+    HttpResponse<String> response = send(releaseBase(), "GET", path, null);
     if (response.statusCode() == 404) {
       return Optional.empty();
     }
@@ -137,7 +140,11 @@ public class HttpHoldIssueDesk implements HoldIssueDesk {
   }
 
   private HttpResponse<String> send(String method, String path, JsonNode body) {
-    String target = base() + path;
+    return send(base(), method, path, body);
+  }
+
+  private HttpResponse<String> send(String baseUrl, String method, String path, JsonNode body) {
+    String target = baseUrl + path;
     String token =
         bearer
             .token()
@@ -205,6 +212,16 @@ public class HttpHoldIssueDesk implements HoldIssueDesk {
       throw new ProjectDirectoryException("no address is configured for qits-projects");
     }
     return url.strip().replaceAll("/+$", "");
+  }
+
+  private String releaseBase() {
+    if (releaseUrl != null) {
+      String configured = releaseUrl.map(String::strip).filter(s -> !s.isBlank()).orElse(null);
+      if (configured != null) {
+        return configured.replaceAll("/+$", "");
+      }
+    }
+    return base();
   }
 
   private static String segment(String value) {
