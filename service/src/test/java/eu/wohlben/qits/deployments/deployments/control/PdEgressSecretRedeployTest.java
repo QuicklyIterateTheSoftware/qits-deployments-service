@@ -40,7 +40,7 @@ import org.junit.jupiter.api.Test;
 @QuarkusTest
 class PdEgressSecretRedeployTest {
 
-  private static final String EGRESS = "qits-egress";
+  private static final String EGRESS = "qits-egress-goservice";
   private static final String VERSION = "2026.1202.111111";
   private static final String SECRET = "QITS_EGRESS_SECRET_X";
   private static final String VALUE = "egress-secret-value-must-never-be-logged";
