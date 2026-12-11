@@ -43,11 +43,14 @@ public class PublicCertificates {
   @Inject DeploymentDriver driver;
 
   /**
-   * The application that serves the certificate (qits-3261) — {@code qits-certificates} shipped.
-   * Its own deployment never needs a fetch from itself: see {@link #forDeploy}.
+   * The application that serves the certificate (qits-3261, qits-3708) — {@code
+   * qits-certificates-goservice} shipped. Its own deployment never needs a fetch from itself: see
+   * {@link #forDeploy}.
    */
-  @ConfigProperty(name = "qits.deployments.certificates.application", defaultValue = "qits-certificates")
-  String certificatesApplication = "qits-certificates";
+  @ConfigProperty(
+      name = "qits.deployments.certificates.application",
+      defaultValue = "qits-certificates-goservice")
+  String certificatesApplication = "qits-certificates-goservice";
 
   @ConfigProperty(name = "qits.deployments.platform-domain")
   Optional<String> platformDomain;
