@@ -124,7 +124,7 @@ public class PdDirectAccessDeployTest {
     certificates.hold(HELD);
     script(
         "repo-cert-self",
-        "application: qits-certificates\nroutes: /certificates\nhost: certificates\n"
+        "application: qits-certificates-goservice\nroutes: /certificates\nhost: certificates\n"
             + "tls: wildcard\nupdate_order: stop-first\ncertificate_reload: restart\n");
     postRelease("run-cert-self-1", "repo-cert-self", "2026.1208.100002");
     awaitSettled(environmentId, 1, "ACTIVE");
@@ -149,7 +149,7 @@ public class PdDirectAccessDeployTest {
     // The same repository as above: an application belongs to one repository.
     script(
         "repo-cert-self",
-        "application: qits-certificates\nroutes: /certificates\nhost: certificates\n"
+        "application: qits-certificates-goservice\nroutes: /certificates\nhost: certificates\n"
             + "tls: wildcard\nupdate_order: stop-first\n");
 
     postRelease("run-cert-self-none", "repo-cert-self", "2026.1208.100004");
