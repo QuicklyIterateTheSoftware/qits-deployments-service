@@ -122,18 +122,28 @@ public class HostClaims {
     }
   }
 
-  /** The host no link may ever share (qits-3560): the identity provider's. */
+  /** The host no arbitrary link may share (qits-3560); only qits-idp-goservice may take it from qits-idp (qits-3710). */
   static final String NEVER_SHARED_HOST = "idp";
+  static final String IDP_GOSERVICE = "qits-idp-goservice";
 
   /**
-   * Whether two claims of one host may stand side by side (qits-3560): both direct, the host not
-   * {@link #NEVER_SHARED_HOST}, and one names the other in {@code takes_host_from}.
+   * Whether two claims of one host may stand side by side (qits-3560, qits-3710): both direct,
+   * one naming the other in {@code takes_host_from}, and for {@code idp} only the
+   * {@code qits-idp} -> {@code qits-idp-goservice} transition.
    */
   static boolean linked(HostClaim a, HostClaim b, String host) {
-    return a.direct()
-        && b.direct()
-        && !NEVER_SHARED_HOST.equals(host)
-        && (a.application().equals(b.takesHostFrom()) || b.application().equals(a.takesHostFrom()));
+    if (!a.direct() || !b.direct()) {
+      return false;
+    }
+    if (NEVER_SHARED_HOST.equals(host)) {
+      boolean pair =
+          ("qits-idp".equals(a.application()) && IDP_GOSERVICE.equals(b.application()))
+              || ("qits-idp".equals(b.application()) && IDP_GOSERVICE.equals(a.application()));
+      if (!pair) {
+        return false;
+      }
+    }
+    return a.application().equals(b.takesHostFrom()) || b.application().equals(a.takesHostFrom());
   }
 
   /**
@@ -205,11 +215,14 @@ public class HostClaims {
             "the host `" + host + "` of " + name + " is an environment name, whose door it would hide");
       }
       String owner = PLATFORM_LABELS.get(host);
+      boolean isPlatformOwner =
+          owner != null
+              && (owner.equals(name) || ("idp".equals(host) && IDP_GOSERVICE.equals(name)));
       // A linked direct claim beside the label's owner (qits-3560): qits-dns answers the owner first.
       HostClaim ownerClaim =
           owner == null ? null : byApplication.get(app.environment() + "\n" + host + "\n" + owner);
       boolean besideOwner = ownerClaim != null && linked(app, ownerClaim, host);
-      if (ours && owner != null && !owner.equals(name) && !besideOwner) {
+      if (ours && owner != null && !isPlatformOwner && !besideOwner) {
         found.add("the host `" + host + "` is " + owner + "'s platform name, and " + name + " claims it");
       }
       HostClaim first = claimed.putIfAbsent(app.environment() + "\n" + host, app);

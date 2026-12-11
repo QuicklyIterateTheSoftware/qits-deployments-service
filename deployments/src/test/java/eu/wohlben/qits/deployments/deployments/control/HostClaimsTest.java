@@ -205,4 +205,15 @@ class HostClaimsTest {
             "the dev host `idp` is claimed by both qits-idp and qits-idp-go"),
         clashes("qits-idp-go", idp, taker));
   }
+
+  @Test
+  void qitsIdpGoserviceMayTakeIdpFromQitsIdpAndOwnItAfterCutover() {
+    var idp = service("dev-qits-idp", "qits-idp", "private", "/idp", "idp", DIRECT);
+    var goIdpLinked = service("dev-qits-idp-goservice", "qits-idp-goservice", "private", "/idp", "idp",
+        Map.of(DeploymentDriver.INGRESS_LABEL, "direct", DeploymentDriver.TAKES_HOST_FROM_LABEL, "qits-idp"));
+    assertEquals(List.of(), clashes("qits-idp-goservice", idp, goIdpLinked));
+
+    var goIdpAlone = service("dev-qits-idp-goservice", "qits-idp-goservice", "private", "/idp", "idp", DIRECT);
+    assertEquals(List.of(), clashes("qits-idp-goservice", goIdpAlone));
+  }
 }

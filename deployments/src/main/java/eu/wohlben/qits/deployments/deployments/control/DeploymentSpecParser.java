@@ -1023,7 +1023,10 @@ public final class DeploymentSpecParser {
       } else if (ingress != AccessShape.Ingress.DIRECT || publicName) {
         why = "needs `" + INGRESS + ": direct` and no `" + PUBLIC_NAME + "`: only qits-dns can hand a"
             + " name over, the edges cannot";
-      } else if ("idp".equals(host) || "qits-idp".equals(takesHostFrom)) {
+      } else if (("idp".equals(host) || "qits-idp".equals(takesHostFrom))
+          && !("idp".equals(host)
+              && "qits-idp".equals(takesHostFrom)
+              && "qits-idp-goservice".equals(application))) {
         why = "is never allowed for the identity provider";
       }
       if (why != null) {
