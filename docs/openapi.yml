@@ -983,6 +983,41 @@ paths:
         - qits:system
         - qits:admin
         - qits:agent
+  /deployments/api/repositories/{repositoryName}/active:
+    get:
+      summary: Whether a repository currently has any active deployment or pending
+        deployment request
+      operationId: getRepositoryActiveDeployments
+      parameters:
+      - name: repositoryName
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          description: Active deployed applications and pending deployment requests
+            associated with the repository
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RepositoryActiveDeploymentsDto"
+        "400":
+          description: repositoryName is blank
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Repository Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+        - qits:system
+        - qits:agent
   /deployments/api/resolver-drift:
     get:
       summary: Private services whose resolvers differ from what a deployment hands
@@ -1323,6 +1358,15 @@ paths:
         - qits:agent
 components:
   schemas:
+    ActiveApplication:
+      type: object
+      properties:
+        applicationName:
+          type: string
+        environmentName:
+          type: string
+        status:
+          type: string
     ApplicationSpec:
       type: object
       deprecated: true
@@ -1874,6 +1918,17 @@ components:
         unchanged:
           type: integer
           format: int32
+    PendingRequest:
+      type: object
+      properties:
+        id:
+          type: string
+        applicationName:
+          type: string
+        environmentName:
+          type: string
+        status:
+          type: string
     PreviewChange:
       type: object
       properties:
@@ -1969,6 +2024,21 @@ components:
           type: array
           items:
             type: string
+    RepositoryActiveDeploymentsDto:
+      type: object
+      properties:
+        repository:
+          type: string
+        active:
+          type: boolean
+        applications:
+          type: array
+          items:
+            $ref: "#/components/schemas/ActiveApplication"
+        pendingRequests:
+          type: array
+          items:
+            $ref: "#/components/schemas/PendingRequest"
     ResolverDriftDto:
       type: object
       properties:
@@ -2120,4 +2190,4 @@ components:
       description: Authentication
 info:
   title: qits-platform-deployments API
-  version: 2026.1209.115509
+  version: 2026.1211.114136

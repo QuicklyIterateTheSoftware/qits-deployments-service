@@ -367,6 +367,24 @@
           "kind" : "mapper",
           "via" : null,
           "site" : "PublicClaimTables.contentOf(List, Map, Map, List)"
+        },
+        {
+          "type" : "eu.wohlben.qits.deployments.deployments.dto.RepositoryActiveDeploymentsDto",
+          "kind" : "via",
+          "via" : "eu.wohlben.qits.deployments.deployments.dto.RepositoryActiveDeploymentsDto$ActiveApplication",
+          "site" : "RepositoryActiveDeploymentsDto.<init>(String, boolean, List, List)"
+        },
+        {
+          "type" : "eu.wohlben.qits.deployments.deployments.dto.RepositoryActiveDeploymentsDto$ActiveApplication",
+          "kind" : "assembler",
+          "via" : null,
+          "site" : "RepositoryActiveDeployments.findActiveApplications(Set, Map)"
+        },
+        {
+          "type" : "eu.wohlben.qits.deployments.deployments.dto.RepositoryActiveDeploymentsDto$PendingRequest",
+          "kind" : "assembler",
+          "via" : null,
+          "site" : "RepositoryActiveDeployments.findPendingRequests(String, Set, Set, Map)"
         }
       ],
       "operations" : [
@@ -416,6 +434,14 @@
           "path" : "/public-claims",
           "dto" : "eu.wohlben.qits.deployments.deployments.dto.PublicClaimTableDto",
           "kind" : "schema",
+          "cardinality" : "collection"
+        },
+        {
+          "operationId" : "getRepositoryActiveDeployments",
+          "method" : "GET",
+          "path" : "/repositories/{repositoryName}/active",
+          "dto" : "eu.wohlben.qits.deployments.deployments.dto.RepositoryActiveDeploymentsDto",
+          "kind" : "returns",
           "cardinality" : "collection"
         },
         {
@@ -591,6 +617,24 @@
           "kind" : "mapper",
           "via" : null,
           "site" : "DeploymentMapper.toDto(PdDeploymentRequest, PdDeployment)"
+        },
+        {
+          "type" : "eu.wohlben.qits.deployments.deployments.dto.RepositoryActiveDeploymentsDto",
+          "kind" : "assembler",
+          "via" : null,
+          "site" : "RepositoryActiveDeployments.inspect(String)"
+        },
+        {
+          "type" : "eu.wohlben.qits.deployments.deployments.dto.RepositoryActiveDeploymentsDto$ActiveApplication",
+          "kind" : "via",
+          "via" : "eu.wohlben.qits.deployments.deployments.dto.RepositoryActiveDeploymentsDto",
+          "site" : "RepositoryActiveDeploymentsDto.applications()"
+        },
+        {
+          "type" : "eu.wohlben.qits.deployments.deployments.dto.RepositoryActiveDeploymentsDto$PendingRequest",
+          "kind" : "assembler",
+          "via" : null,
+          "site" : "RepositoryActiveDeployments.findPendingRequests(String, Set, Set, Map)"
         }
       ],
       "operations" : [
@@ -615,6 +659,14 @@
           "method" : "GET",
           "path" : "/deployment-requests/{id}",
           "dto" : "eu.wohlben.qits.deployments.api.PdDeploymentRequestController$DeploymentRequestResponse",
+          "kind" : "returns",
+          "cardinality" : "single"
+        },
+        {
+          "operationId" : "getRepositoryActiveDeployments",
+          "method" : "GET",
+          "path" : "/repositories/{repositoryName}/active",
+          "dto" : "eu.wohlben.qits.deployments.deployments.dto.RepositoryActiveDeploymentsDto",
           "kind" : "returns",
           "cardinality" : "single"
         },
@@ -787,9 +839,35 @@
           "kind" : "mapper",
           "via" : null,
           "site" : "ReleaseAcceptance.owedOf(PdOwedRelease)"
+        },
+        {
+          "type" : "eu.wohlben.qits.deployments.deployments.dto.RepositoryActiveDeploymentsDto",
+          "kind" : "assembler",
+          "via" : null,
+          "site" : "RepositoryActiveDeployments.inspect(String)"
+        },
+        {
+          "type" : "eu.wohlben.qits.deployments.deployments.dto.RepositoryActiveDeploymentsDto$ActiveApplication",
+          "kind" : "via",
+          "via" : "eu.wohlben.qits.deployments.deployments.dto.RepositoryActiveDeploymentsDto",
+          "site" : "RepositoryActiveDeploymentsDto.applications()"
+        },
+        {
+          "type" : "eu.wohlben.qits.deployments.deployments.dto.RepositoryActiveDeploymentsDto$PendingRequest",
+          "kind" : "via",
+          "via" : "eu.wohlben.qits.deployments.deployments.dto.RepositoryActiveDeploymentsDto",
+          "site" : "RepositoryActiveDeploymentsDto.pendingRequests()"
         }
       ],
       "operations" : [
+        {
+          "operationId" : "getRepositoryActiveDeployments",
+          "method" : "GET",
+          "path" : "/repositories/{repositoryName}/active",
+          "dto" : "eu.wohlben.qits.deployments.deployments.dto.RepositoryActiveDeploymentsDto",
+          "kind" : "returns",
+          "cardinality" : "single"
+        },
         {
           "operationId" : "moveDatabase",
           "method" : "POST",
@@ -1197,6 +1275,24 @@
           "site" : "PdSettingsPreviewDto.added()"
         },
         {
+          "type" : "eu.wohlben.qits.deployments.deployments.dto.RepositoryActiveDeploymentsDto",
+          "kind" : "assembler",
+          "via" : null,
+          "site" : "RepositoryActiveDeployments.inspect(String)"
+        },
+        {
+          "type" : "eu.wohlben.qits.deployments.deployments.dto.RepositoryActiveDeploymentsDto$ActiveApplication",
+          "kind" : "via",
+          "via" : "eu.wohlben.qits.deployments.deployments.dto.RepositoryActiveDeploymentsDto",
+          "site" : "RepositoryActiveDeploymentsDto.applications()"
+        },
+        {
+          "type" : "eu.wohlben.qits.deployments.deployments.dto.RepositoryActiveDeploymentsDto$PendingRequest",
+          "kind" : "via",
+          "via" : "eu.wohlben.qits.deployments.deployments.dto.RepositoryActiveDeploymentsDto",
+          "site" : "RepositoryActiveDeploymentsDto.pendingRequests()"
+        },
+        {
           "type" : "eu.wohlben.qits.deployments.environments.control.ServiceCatalog$ApplicationView",
           "kind" : "mapper",
           "via" : null,
@@ -1287,6 +1383,14 @@
           "method" : "GET",
           "path" : "/environments/{environmentId}",
           "dto" : "eu.wohlben.qits.deployments.api.PdEnvironmentController$EnvironmentResponse",
+          "kind" : "returns",
+          "cardinality" : "single"
+        },
+        {
+          "operationId" : "getRepositoryActiveDeployments",
+          "method" : "GET",
+          "path" : "/repositories/{repositoryName}/active",
+          "dto" : "eu.wohlben.qits.deployments.deployments.dto.RepositoryActiveDeploymentsDto",
           "kind" : "returns",
           "cardinality" : "single"
         },

@@ -57,6 +57,7 @@ class MachineGuardEnforcedTest {
   private static final String PINS = "/deployments/api/pins";
   private static final String CLAIMS = "/deployments/api/claims/idp-clients";
   private static final String REQUESTS = "/deployments/api/deployment-requests";
+  private static final String REPOSITORY_ACTIVE = "/deployments/api/repositories/guarded-repo/active";
 
   /** An application nothing here ever deployed — the operator levers' own three paths. */
   private static final String APPLICATION = "/deployments/api/applications/platform:guarded-app";
@@ -138,6 +139,7 @@ class MachineGuardEnforcedTest {
     given().when().get("/deployments/api/deployments?environmentId=whatever").then().statusCode(401);
     given().when().get(PINS).then().statusCode(401);
     given().when().get(CLAIMS).then().statusCode(401);
+    given().when().get(REPOSITORY_ACTIVE).then().statusCode(401);
   }
 
   // --- a token minted for another service: refused at validation --------------------------------
@@ -201,6 +203,7 @@ class MachineGuardEnforcedTest {
         .statusCode(403);
     given().header("Authorization", roleless).when().get(PINS).then().statusCode(403);
     given().header("Authorization", roleless).when().get(CLAIMS).then().statusCode(403);
+    given().header("Authorization", roleless).when().get(REPOSITORY_ACTIVE).then().statusCode(403);
   }
 
   // --- the right token: every machine-facing call goes through ----------------------------------
@@ -294,6 +297,7 @@ class MachineGuardEnforcedTest {
 
     given().header("Authorization", machineBearer).when().get(PINS).then().statusCode(200);
     given().header("Authorization", machineBearer).when().get(CLAIMS).then().statusCode(200);
+    given().header("Authorization", machineBearer).when().get(REPOSITORY_ACTIVE).then().statusCode(200);
 
     given()
         .header("Authorization", machineBearer)

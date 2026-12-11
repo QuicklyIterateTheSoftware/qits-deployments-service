@@ -487,6 +487,19 @@
       "dependsOn": [],
       "operations": [
         {
+          "operationId": "getRepositoryActiveDeployments",
+          "method": "GET",
+          "path": "/deployments/api/repositories/{repoId}/active",
+          "status": 200,
+          "file": "a-release-with-no-deployment-requests/getRepositoryActiveDeployments.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
           "operationId": "listDeploymentRequests",
           "method": "GET",
           "path": "/deployments/api/deployment-requests",
@@ -712,6 +725,23 @@
       },
       "dependsOn": [],
       "operations": [
+        {
+          "operationId": "getRepositoryActiveDeployments",
+          "method": "GET",
+          "path": "/deployments/api/repositories/{repoId}/active",
+          "status": 200,
+          "file": "an-application-deployed-in-an-environment/getRepositoryActiveDeployments.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [
+              "$.repository",
+              "$.applications[*].applicationName",
+              "$.applications[*].environmentName"
+            ],
+            "listFilteredTo": null
+          }
+        },
         {
           "operationId": "listDeploymentRequests",
           "method": "GET",

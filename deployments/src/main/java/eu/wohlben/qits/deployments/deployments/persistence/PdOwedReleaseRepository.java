@@ -62,6 +62,36 @@ public class PdOwedReleaseRepository implements PanacheRepositoryBase<PdOwedRele
   }
 
   /**
+   * Every application name a release of this repository was accepted under, distinct and sorted
+   * (qits-3743). Matches either {@code repoName} (kept current on rename) or {@code repoId}.
+   */
+  public List<String> applicationNamesOfRepository(String repositoryName) {
+    return getEntityManager()
+        .createQuery(
+            "select distinct o.applicationName from PdOwedRelease o"
+                + " where o.repoName = :repositoryName or o.repoId = :repositoryName"
+                + " order by o.applicationName",
+            String.class)
+        .setParameter("repositoryName", repositoryName)
+        .getResultList();
+  }
+
+  /**
+   * Every storage id ({@code repoId}) recorded alongside this repository name, distinct — used to
+   * join deployment requests written before {@code repo_name} existed or for variants of the same
+   * repository (qits-3743).
+   */
+  public List<String> repoIdsOfRepositoryName(String repositoryName) {
+    return getEntityManager()
+        .createQuery(
+            "select distinct o.repoId from PdOwedRelease o"
+                + " where o.repoName = :repositoryName and o.repoId is not null",
+            String.class)
+        .setParameter("repositoryName", repositoryName)
+        .getResultList();
+  }
+
+  /**
    * The newest accepted release of this repository that carries its name, settled or not — what a
    * database move reads the repository's address from when the live deployment's own release
    * opened no obligation (qits-2175). The rename subscriber keeps every row of one repository on its

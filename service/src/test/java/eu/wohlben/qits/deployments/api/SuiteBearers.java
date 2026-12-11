@@ -96,6 +96,7 @@ public class SuiteBearers implements HttpAuthenticationMechanism {
         path.contains("/events/")
             || path.contains("/pins")
             || path.contains("/claims/")
+            || path.contains("/repositories/")
             || path.endsWith("/public-claims")
             || path.contains("/edge-routes/")
             || (path.contains("/environments")

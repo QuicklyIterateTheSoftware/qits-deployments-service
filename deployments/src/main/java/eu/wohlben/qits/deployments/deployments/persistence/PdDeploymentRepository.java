@@ -106,6 +106,16 @@ public class PdDeploymentRepository implements PanacheRepositoryBase<PdDeploymen
     return list("applicationName = ?1 order by seq desc", applicationName);
   }
 
+  /**
+   * Every deployment of a set of applications, newest-first — batch read for {@code
+   * RepositoryActiveDeployments} (qits-3743).
+   */
+  public List<PdDeployment> listByApplicationsNewestFirst(Collection<String> applicationNames) {
+    return applicationNames.isEmpty()
+        ? List.of()
+        : list("applicationName in ?1 order by seq desc", applicationNames);
+  }
+
   public List<PdDeployment> listByStatus(PdDeploymentStatus status) {
     return list("status = ?1", status);
   }

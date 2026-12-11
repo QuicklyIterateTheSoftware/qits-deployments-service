@@ -573,6 +573,23 @@ class GoldenMasterRecordingTest {
               "/deployments/api/resolver-drift/align",
               202,
               null),
+          // qits-3743: whether a repository has any active deployments or pending requests.
+          new Interaction(
+              ProviderStates.AN_APPLICATION_DEPLOYED,
+              "getRepositoryActiveDeployments",
+              "GET",
+              "/deployments/api/repositories/{repoId}/active",
+              200,
+              null,
+              null),
+          new Interaction(
+              ProviderStates.A_RELEASE_WITH_NO_DEPLOYMENT_REQUESTS,
+              "getRepositoryActiveDeployments",
+              "GET",
+              "/deployments/api/repositories/{repoId}/active",
+              200,
+              null,
+              null),
           // Recorded by GatedGoldenMasterRecordingTest: only a gated application answers 401.
           write(
               ProviderStates.THE_MACHINE_GATE_IS_ON,

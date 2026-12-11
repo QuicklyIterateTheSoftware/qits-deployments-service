@@ -16,6 +16,7 @@ import eu.wohlben.qits.deployments.deployments.dto.PdPinDto;
 import eu.wohlben.qits.deployments.deployments.dto.PdSettingDto;
 import eu.wohlben.qits.deployments.deployments.dto.PdSettingsPreviewDto;
 import eu.wohlben.qits.deployments.deployments.dto.PublicClaimTableDto;
+import eu.wohlben.qits.deployments.deployments.dto.RepositoryActiveDeploymentsDto;
 import eu.wohlben.qits.deployments.deployments.entity.PdQualityGate;
 import eu.wohlben.qits.deployments.environments.dto.PdApplicationDto;
 import eu.wohlben.qits.deployments.environments.dto.PdEnvironmentDto;
@@ -96,7 +97,10 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
       SplitCheckDto.class,
       SplitCheckDto.Bridged.class,
       SplitCheckDto.Misplaced.class,
-      SplitCheckDto.PrivateApp.class
+      SplitCheckDto.PrivateApp.class,
+      RepositoryActiveDeploymentsDto.class,
+      RepositoryActiveDeploymentsDto.ActiveApplication.class,
+      RepositoryActiveDeploymentsDto.PendingRequest.class
     })
 final class ApiWireReflection {
 

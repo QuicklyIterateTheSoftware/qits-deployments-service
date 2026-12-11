@@ -48,7 +48,7 @@ public final class RequestLifecycle {
    * listing's own set, restated here rather than reached for: this is a question about a REQUEST,
    * and it must keep its answer if that set ever grows an entry that is not one.
    */
-  private static final Set<PdDeploymentStatus> IN_FLIGHT =
+  static final Set<PdDeploymentStatus> IN_FLIGHT =
       Set.of(
           PdDeploymentStatus.QUEUED,
           PdDeploymentStatus.STARTING,

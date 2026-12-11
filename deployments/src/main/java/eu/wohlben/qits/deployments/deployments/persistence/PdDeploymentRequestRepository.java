@@ -305,4 +305,87 @@ public class PdDeploymentRequestRepository
   public List<PdDeploymentRequest> listWithOpenHoldIssue() {
     return list("holdIssue is not null and holdIssueResolvedAt is null order by seq");
   }
+
+  /** Every storage id ({@code repoId}) recorded alongside this repository name, distinct. */
+  public List<String> repoIdsOfRepositoryName(String repositoryName) {
+    return getEntityManager()
+        .createQuery(
+            "select distinct r.repoId from PdDeploymentRequest r"
+                + " where r.repoName = :repositoryName and r.repoId is not null",
+            String.class)
+        .setParameter("repositoryName", repositoryName)
+        .getResultList();
+  }
+
+  /**
+   * Every application name requested for this repository (by {@code repoName}, {@code repoId}, or
+   * any resolved {@code repoId}), distinct and sorted (qits-3743). Covers both {@code application:}
+   * overrides and declared variants.
+   */
+  public List<String> applicationNamesOfRepository(
+      String repositoryName, Collection<String> repoIds) {
+    if (repoIds.isEmpty()) {
+      return getEntityManager()
+          .createQuery(
+              "select distinct r.applicationName from PdDeploymentRequest r"
+                  + " where r.repoName = :repositoryName or r.repoId = :repositoryName"
+                  + " order by r.applicationName",
+              String.class)
+          .setParameter("repositoryName", repositoryName)
+          .getResultList();
+    }
+    return getEntityManager()
+        .createQuery(
+            "select distinct r.applicationName from PdDeploymentRequest r"
+                + " where r.repoName = :repositoryName or r.repoId = :repositoryName"
+                + " or r.repoId in :repoIds"
+                + " order by r.applicationName",
+            String.class)
+        .setParameter("repositoryName", repositoryName)
+        .setParameter("repoIds", repoIds)
+        .getResultList();
+  }
+
+  /**
+   * Every pending deployment request associated with this repository or its applications,
+   * newest-first (qits-3743): either the gate has not settled ({@code gateSettledAt is null}) or
+   * the deployment it produced is still in flight.
+   */
+  public List<PdDeploymentRequest> listPendingForRepository(
+      String repositoryName,
+      Collection<String> repoIds,
+      Collection<String> applicationNames,
+      Collection<PdDeploymentStatus> inFlightStatuses) {
+    StringBuilder jpql =
+        new StringBuilder(
+            "select r from PdDeploymentRequest r"
+                + " where (r.repoName = :repositoryName or r.repoId = :repositoryName");
+    if (!repoIds.isEmpty()) {
+      jpql.append(" or r.repoId in :repoIds");
+    }
+    if (!applicationNames.isEmpty()) {
+      jpql.append(" or r.applicationName in :applicationNames");
+    }
+    jpql.append(") and (r.gateSettledAt is null");
+    if (!inFlightStatuses.isEmpty()) {
+      jpql.append(
+          " or exists (select d.id from PdDeployment d"
+              + " where d.id = r.deploymentId and d.status in :inFlight)");
+    }
+    jpql.append(") order by r.seq desc");
+    var query =
+        getEntityManager()
+            .createQuery(jpql.toString(), PdDeploymentRequest.class)
+            .setParameter("repositoryName", repositoryName);
+    if (!repoIds.isEmpty()) {
+      query.setParameter("repoIds", repoIds);
+    }
+    if (!applicationNames.isEmpty()) {
+      query.setParameter("applicationNames", applicationNames);
+    }
+    if (!inFlightStatuses.isEmpty()) {
+      query.setParameter("inFlight", inFlightStatuses);
+    }
+    return query.getResultList();
+  }
 }

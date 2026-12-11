@@ -91,6 +91,12 @@ class AgentReadAccessTest {
   }
 
   @Test
+  void anAgentAndTheDeskReadRepositoryActiveDeployments() {
+    asAgent().when().get(BASE + "/repositories/agt-repo/active").then().statusCode(200);
+    asDesk().when().get(BASE + "/repositories/agt-repo/active").then().statusCode(200);
+  }
+
+  @Test
   void anAgentCannotWrite() {
     String environmentId = createEnvironment("agt-refused");
     asAgent()
